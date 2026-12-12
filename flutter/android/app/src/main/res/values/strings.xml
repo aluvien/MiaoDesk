@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">MiaoDesk</string>
+    <string name="input_service_label">MiaoDesk Input</string>
+    <string name="accessibility_service_description">Allow other devices to control your phone using virtual touch, when MiaoDesk screen sharing is established</string>
+    <string name="foreground_service_special_use_subtype">Keeps the MiaoDesk remote desktop host available for authorized unattended connections and foreground notifications without starting screen capture before user approval.</string>
+    <string name="service_channel_name">MiaoDesk Service</string>
+    <string name="service_channel_description">MiaoDesk Service Channel</string>
+    <string name="app_open_toast">%1$s is open</string>
+</resources>

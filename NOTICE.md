@@ -1,0 +1,15 @@
+# MiaoDesk（妙连）开源声明 · Open source notice
+
+MiaoDesk 是基于 [RustDesk](https://github.com/rustdesk/rustdesk/tree/305f716da1ec1e4449176858a50d2f0363ea9cc9) 修改的独立发行版，与 RustDesk 官方无隶属或背书关系。
+
+RustDesk 及其原始代码的版权归 Purslane Tech Pte. Ltd. 和各自贡献者所有。原版权信息、第三方许可及免责声明继续有效。MiaoDesk 以 [GNU Affero General Public License v3](LICENCE) 发布，不提供任何担保。你可以依据该许可证使用、研究、修改和再分发本程序。
+
+2026-12-12，MiaoDesk 项目修改了应用标识与图标、移动端和桌面端工作区、远程会话界面、设备壁纸传输、屏幕采集、连接提示、服务器预设和版本更新流程。
+
+MiaoDesk is an independent modified distribution of RustDesk, copyright Purslane Tech Pte. Ltd. and respective contributors. The MiaoDesk project changed branding, user interfaces, session controls, desktop wallpaper transfer, capture, optional server configuration and release delivery on 2026-12-12. Original notices and third-party licenses remain in effect. This software is licensed under the GNU AGPL version 3 and comes without warranty.
+
+## 获取源码 · Corresponding source
+
+所有用户，包括通过网络与此版本交互的用户，均可免费获取[对应源码及构建说明](https://github.com/aluvien/MiaoDesk)。在[发行页](https://github.com/aluvien/MiaoDesk/releases)选择与应用版本和构建号相同的标签，下载带子模块的源码包或递归克隆该标签。私有签名密钥不用于构建源代码。
+
+All users, including those interacting remotely, can obtain the corresponding source at no charge from the matching release tag. Use the source archive including submodules or clone the tag recursively. See the repository README for build instructions.
