@@ -22,6 +22,13 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+      - name: Provide unzip for the Windows Flutter SDK
+        if: inputs.target == 'windows'
+        run: |
+          if (!(Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
