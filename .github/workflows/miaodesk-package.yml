@@ -107,6 +107,8 @@ jobs:
           if ($app.ExitCode -ne 0) { throw 'Installer failed' }
           $exe = "$env:LOCALAPPDATA\Programs\MiaoDesk\MiaoDesk.exe"
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$dir/MiaoDesk.exe").Hash) { throw 'Installed binary mismatch' }
+          $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\me.aluvien.miaodesk_is1'
+          if ($entry.DisplayIcon -ne $exe -or $entry.InstallLocation.TrimEnd('\') -ne (Split-Path $exe)) { throw 'Incorrect per-user install path' }
           foreach ($lib in @('librustdesk.dll','dylib_virtual_display.dll')) {
             if ((Get-FileHash "$env:LOCALAPPDATA\Programs\MiaoDesk\$lib").Hash -ne (Get-FileHash "native/$lib").Hash) { throw "Installed $lib mismatch" }
           }
@@ -114,6 +116,19 @@ jobs:
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\MiaoDesk\NOTICE.md")) { throw 'Notice missing' }
           $installed = (Get-Item $exe).VersionInfo
           if ($installed.ProductName -ne 'MiaoDesk' -or $installed.ProductVersion.Replace('+','.') -ne $version) { throw 'Installed version mismatch' }
+          # Reproduce the old assistance card's setup request. It must open the client.
+          $client = Start-Process $exe -ArgumentList '--install','--no-server' -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $client.Refresh()
+              if ($client.HasExited) { throw 'Installed client exited during startup' }
+              if ($client.MainWindowTitle -eq 'MiaoDesk') { break }
+            }
+            if ($client.MainWindowTitle -ne 'MiaoDesk') { throw 'Expected the client window instead of legacy setup' }
+          } finally {
+            if (!$client.HasExited) { Stop-Process -Id $client.Id -Force }
+          }
           Write-Host "Verified MiaoDesk installation $version"
       - name: Android ARM64 unsigned package
         if: inputs.target == 'android'
