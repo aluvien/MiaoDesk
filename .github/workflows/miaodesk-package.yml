@@ -7,7 +7,7 @@ on:
         options: [windows, android]
         required: true
       native_run:
-        description: Successful native job run ID in this repository
+        description: Native workflow run ID from main in this repository
         type: string
         required: true
 permissions:
@@ -22,28 +22,6 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
-      - name: Verify native build provenance
-        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
-        env:
-          RUN_ID: ${{ inputs.native_run }}
-          TARGET: ${{ inputs.target }}
-        with:
-          script: |
-            const params = {...context.repo, run_id: Number(process.env.RUN_ID)};
-            const {data: run} = await github.rest.actions.getWorkflowRun(params);
-            const {data: jobs} = await github.rest.actions.listJobsForWorkflowRun(params);
-            if (run.path !== '.github/workflows/miaodesk-native.yml' ||
-                run.head_repository.full_name !== context.payload.repository.full_name ||
-                run.head_branch !== 'main' || run.event !== 'workflow_dispatch' ||
-                !jobs.jobs.some(j => j.name === process.env.TARGET && j.conclusion === 'success')) {
-              core.setFailed('Expected a successful native job from the main branch.');
-            }
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-        with:
-          name: ${{ inputs.target == 'windows' && 'MiaoDesk-Windows-native' || 'MiaoDesk-Android-native' }}
-          run-id: ${{ inputs.native_run }}
-          github-token: ${{ github.token }}
-          path: native
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2
         with:
           channel: stable
@@ -69,17 +47,49 @@ jobs:
           with open('flutter/miaodesk-build.json','w') as f:
               json.dump({k: os.environ[k] for k in ['MIAODESK_SERVER','MIAODESK_SERVER_KEY']}, f)
           PY
+      - name: Compile Windows UI while the native job runs
+        if: inputs.target == 'windows'
+        shell: bash
+        run: |
+          set -eu
+          cd flutter
+          # The host DLL is loaded at runtime. Stage it only after the native job has passed.
+          sed -i 's/COMPONENT Runtime RENAME librustdesk.dll)/COMPONENT Runtime RENAME librustdesk.dll OPTIONAL)/' windows/CMakeLists.txt
+          flutter build windows --release --no-pub --dart-define-from-file=miaodesk-build.json
+      - name: Verify native build provenance
+        uses: actions/github-script@d7906e4ad0b1822421a7e6a35d5ca353c962f410
+        env:
+          RUN_ID: ${{ inputs.native_run }}
+          TARGET: ${{ inputs.target }}
+        with:
+          script: |
+            const params = {...context.repo, run_id: Number(process.env.RUN_ID)};
+            const {data: run} = await github.rest.actions.getWorkflowRun(params);
+            if (run.path !== '.github/workflows/miaodesk-native.yml' ||
+                run.head_repository.full_name !== context.payload.repository.full_name ||
+                run.head_branch !== 'main' || run.event !== 'workflow_dispatch') {
+              throw new Error('Expected a native build from the main branch.');
+            }
+            for (let attempt = 0; ; attempt++) {
+              const {data: jobs} = await github.rest.actions.listJobsForWorkflowRun(params);
+              const job = jobs.jobs.find(j => j.name === process.env.TARGET);
+              if (job?.conclusion === 'success') break;
+              if (job?.conclusion || !job || attempt >= 70) {
+                throw new Error('No successful native build for this platform.');
+              }
+              await new Promise(resolve => setTimeout(resolve, 30000));
+            }
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ inputs.target == 'windows' && 'MiaoDesk-Windows-native' || 'MiaoDesk-Android-native' }}
+          run-id: ${{ inputs.native_run }}
+          github-token: ${{ github.token }}
+          path: native
       - name: Windows setup
         if: inputs.target == 'windows'
         run: |
-          New-Item -Type Directory -Path target/release -Force
-          Copy-Item native/librustdesk.dll target/release/
-          Push-Location flutter
-          flutter build windows --release --no-pub --dart-define-from-file=miaodesk-build.json
-          if ($LASTEXITCODE -ne 0) { exit 1 }
-          Pop-Location
           $dir = "flutter/build/windows/x64/runner/Release"
-          Copy-Item native/dylib_virtual_display.dll "$dir/"
+          Copy-Item native/librustdesk.dll,native/dylib_virtual_display.dll "$dir/"
           Rename-Item "$dir/rustdesk.exe" MiaoDesk.exe
           $version = ((Get-Content flutter/pubspec.yaml | Select-String '^version:').Line -split ' ')[1] -replace '\+', '.'
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -90,6 +100,9 @@ jobs:
           if ($app.ExitCode -ne 0) { throw 'Installer failed' }
           $exe = "$env:LOCALAPPDATA\Programs\MiaoDesk\MiaoDesk.exe"
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$dir/MiaoDesk.exe").Hash) { throw 'Installed binary mismatch' }
+          foreach ($lib in @('librustdesk.dll','dylib_virtual_display.dll')) {
+            if ((Get-FileHash "$env:LOCALAPPDATA\Programs\MiaoDesk\$lib").Hash -ne (Get-FileHash "native/$lib").Hash) { throw "Installed $lib mismatch" }
+          }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\MiaoDesk\LICENCE")) { throw 'License missing' }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\MiaoDesk\NOTICE.md")) { throw 'Notice missing' }
           $installed = (Get-Item $exe).VersionInfo
