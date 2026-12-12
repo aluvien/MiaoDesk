@@ -1,6 +1,11 @@
 name: MiaoDesk native libraries
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        default: both
+        options: [both, windows, android]
   push:
     branches: ['codex/build-native-*']
 permissions:
@@ -10,6 +15,7 @@ env:
   CARGO_TERM_COLOR: never
 jobs:
   windows:
+    if: inputs.target != 'android'
     runs-on: windows-2022
     timeout-minutes: 110
     steps:
@@ -24,7 +30,7 @@ jobs:
         shell: bash
         run: |
           set -eu
-          git clone --no-checkout --filter=blob:none https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
+          git clone --no-checkout https://github.com/microsoft/vcpkg.git "$RUNNER_TEMP/vcpkg"
           git -C "$RUNNER_TEMP/vcpkg" checkout "$VCPKG_COMMIT"
           "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.bat" -disableMetrics
           export VCPKG_ROOT="$(cygpath -w "$RUNNER_TEMP/vcpkg")"
@@ -45,6 +51,7 @@ jobs:
           path: native/*.dll
           if-no-files-found: error
   android:
+    if: inputs.target != 'windows'
     runs-on: ubuntu-22.04
     timeout-minutes: 100
     steps:
@@ -70,7 +77,7 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y clang libclang-dev nasm ninja-build pkg-config libasound2-dev libpulse-dev libgtk-3-dev
           export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
-          git clone --no-checkout --filter=blob:none https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
+          git clone --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           ./flutter/build_android_deps.sh arm64-v8a

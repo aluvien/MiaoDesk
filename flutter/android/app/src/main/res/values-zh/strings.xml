@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_name">妙连</string>
+    <string name="input_service_label">妙连输入</string>
+    <string name="accessibility_service_description">在你授权妙连共享屏幕后，允许远端通过虚拟触控操作这台手机。</string>
+    <string name="service_channel_name">妙连服务</string>
+    <string name="service_channel_description">妙连服务通知</string>
+</resources>
