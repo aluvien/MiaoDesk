@@ -516,6 +516,10 @@ pub fn set_option(key: String, value: String) {
 #[inline]
 pub fn install_path() -> String {
     #[cfg(windows)]
+    if let Some(dir) = crate::platform::windows::miaodesk_user_install_dir() {
+        return dir.to_string_lossy().into_owned();
+    }
+    #[cfg(windows)]
     return crate::platform::windows::get_install_info().1;
     #[cfg(not(windows))]
     return "".to_owned();

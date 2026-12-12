@@ -248,6 +248,15 @@ pub fn core_main() -> Option<CoreMainAction> {
         #[cfg(windows)]
         {
             use crate::platform;
+            if matches!(
+                args[0].as_str(),
+                "--after-install" | "--before-uninstall" | "--uninstall"
+                    | "--install-service" | "--uninstall-service"
+            ) && platform::windows::miaodesk_user_install_dir().is_some()
+            {
+                log::warn!("Use the MiaoDesk per-user installer for installation and removal");
+                return None;
+            }
             if args[0] == "--uninstall" {
                 if let Err(err) = platform::uninstall_me(true) {
                     log::error!("Failed to uninstall: {}", err);

@@ -2029,7 +2029,23 @@ pub fn add_recent_document(path: &str) {
     }
 }
 
+// Inno installs the Flutter client for the current user. Its directory is not
+// a trusted machine service path, even if a separate RustDesk service exists.
+pub fn miaodesk_user_install_dir() -> Option<PathBuf> {
+    if !cfg!(feature = "flutter") || crate::is_custom_client() {
+        return None;
+    }
+    let exe = std::env::current_exe().ok()?;
+    if !exe.file_name()?.to_str()?.eq_ignore_ascii_case("MiaoDesk.exe") {
+        return None;
+    }
+    Some(exe.parent()?.to_path_buf())
+}
+
 pub fn is_installed() -> bool {
+    if miaodesk_user_install_dir().is_some() {
+        return false;
+    }
     let (_, _, _, exe) = get_install_info();
     std::fs::metadata(exe).is_ok()
 }
@@ -2244,6 +2260,13 @@ pub fn is_win_10_or_greater() -> bool {
 }
 
 pub fn bootstrap() -> bool {
+    if miaodesk_user_install_dir().is_some() {
+        // The runner, command-line dispatcher and assistance card share this option.
+        config::HARD_SETTINGS
+            .write()
+            .unwrap()
+            .insert("disable-installation".to_owned(), "Y".to_owned());
+    }
     if let Ok(lic) = get_license_from_exe_name() {
         *config::EXE_RENDEZVOUS_SERVER.write().unwrap() = lic.host.clone();
     }
@@ -4350,7 +4373,7 @@ fn get_uninstall_amyuni_idd() -> String {
 
 #[inline]
 pub fn is_self_service_running() -> bool {
-    is_service_running(&crate::get_app_name())
+    miaodesk_user_install_dir().is_none() && is_service_running(&crate::get_app_name())
 }
 
 pub fn is_service_running(service_name: &str) -> bool {
