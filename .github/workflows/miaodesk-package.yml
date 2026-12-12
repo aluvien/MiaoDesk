@@ -62,7 +62,10 @@ jobs:
           MIAODESK_SERVER_KEY: ${{ secrets.MIAODESK_SERVER_KEY }}
         run: |
           python - <<'PY'
-          import json, os
+          import base64, json, os
+          for name in ['MIAODESK_SERVER','MIAODESK_SERVER_KEY']:
+              if os.environ[name]:
+                  print('::add-mask::' + base64.b64encode((name + '=' + os.environ[name]).encode()).decode())
           with open('flutter/miaodesk-build.json','w') as f:
               json.dump({k: os.environ[k] for k in ['MIAODESK_SERVER','MIAODESK_SERVER_KEY']}, f)
           PY
@@ -87,6 +90,10 @@ jobs:
           if ($app.ExitCode -ne 0) { throw 'Installer failed' }
           $exe = "$env:LOCALAPPDATA\Programs\MiaoDesk\MiaoDesk.exe"
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash "$dir/MiaoDesk.exe").Hash) { throw 'Installed binary mismatch' }
+          if (!(Test-Path "$env:LOCALAPPDATA\Programs\MiaoDesk\LICENCE")) { throw 'License missing' }
+          if (!(Test-Path "$env:LOCALAPPDATA\Programs\MiaoDesk\NOTICE.md")) { throw 'Notice missing' }
+          $installed = (Get-Item $exe).VersionInfo
+          if ($installed.ProductName -ne 'MiaoDesk' -or $installed.ProductVersion.Replace('+','.') -ne $version) { throw 'Installed version mismatch' }
           Write-Host "Verified MiaoDesk installation $version"
       - name: Android ARM64 unsigned package
         if: inputs.target == 'android'
@@ -95,9 +102,32 @@ jobs:
           mkdir -p flutter/android/app/src/main/jniLibs/arm64-v8a dist
           cp native/*.so flutter/android/app/src/main/jniLibs/arm64-v8a/
           cd flutter
-          flutter config --jdk-dir "$JAVA_HOME_17_X64"
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          export PATH="$JAVA_HOME/bin:$PATH"
+          sed -i 's/-Xmx1024M/-Xmx2g/' android/gradle.properties
+          flutter config --jdk-dir "$JAVA_HOME"
           flutter build apk --release --no-pub --target-platform android-arm64 --dart-define-from-file=miaodesk-build.json
           cp build/app/outputs/flutter-apk/app-release.apk ../dist/MiaoDesk-Android-arm64-unsigned.apk
+      - name: Check the packaged app and optional defaults
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json, pathlib, zipfile
+          config = json.loads(pathlib.Path('flutter/miaodesk-build.json').read_text())
+          apk = pathlib.Path('dist/MiaoDesk-Android-arm64-unsigned.apk')
+          if apk.exists():
+              with zipfile.ZipFile(apk) as archive:
+                  assert 'lib/arm64-v8a/librustdesk.so' in archive.namelist()
+                  assert 'assets/flutter_assets/assets/AGPL-3.0.txt' in archive.namelist()
+                  code = archive.read('lib/arm64-v8a/libapp.so')
+          else:
+              data = pathlib.Path('flutter/build/windows/x64/runner/Release/data')
+              assert (data / 'flutter_assets/assets/AGPL-3.0.txt').exists()
+              code = (data / 'app.so').read_bytes()
+          if any(config.values()) and not all(value and value.encode() in code for value in config.values()):
+              raise SystemExit('Incomplete server preset in release')
+          print('Application assets and optional configuration verified')
+          PY
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: MiaoDesk-${{ inputs.target }}-installer

@@ -22,3 +22,21 @@ cd flutter && flutter pub get --enforce-lockfile && cd ..
 - 可选构建变量 `MIAODESK_SERVER` 和 `MIAODESK_SERVER_KEY` 仅用于指定服务器域名和服务器公钥。现有连接配置优先，切勿将服务器私钥写入应用。
 
 Any remote user can obtain the [corresponding source](https://github.com/aluvien/MiaoDesk/releases) for free. This independent modified distribution of RustDesk is licensed under the GNU AGPL v3 without warranty.
+
+## 安装与更新
+
+| 系统 | 安装方式 |
+| --- | --- |
+| macOS · Apple 芯片 | [MiaoDesk-macOS-arm64.dmg](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-macOS-arm64.dmg) |
+| Windows · x64 | [MiaoDesk-Windows-x64.exe](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-Windows-x64.exe) |
+| Android · ARM64 | [MiaoDesk-Android-arm64.apk](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-Android-arm64.apk) |
+| iOS | 已获邀的测试者可在 [TestFlight](https://apps.apple.com/app/id899247664) 内安装或更新。 |
+
+请先阅读发行说明中的签名状态，校对同版的 SHA-256 文件。macOS、Windows 在右上角菜单检查更新，Android 在「我的」检查更新。应用只为对应平台提示更新，确认后打开 GitHub 下载，结束会话后按系统提示安装。iOS 由 TestFlight 管理更新。
+
+### 复现构建与发布新版本
+
+1. 在 `flutter/pubspec.yaml` 更新版本及递增的构建号，例如 `0.0.1+3`。运行 `flutter test`。从干净工作树构建，保留各平台相同的应用标识及签名身份。
+2. 在 Actions 手动启动 [MiaoDesk native libraries](.github/workflows/miaodesk-native.yml)，成功后在同一仓库为相应平台启动 [MiaoDesk installers](.github/workflows/miaodesk-package.yml)，填入原生构建的运行 ID。使用同一版原生代码。Windows 产物是当前用户安装包，Android 产物必须先用发行密钥执行 zipalign 和 apksigner 对齐、签名及验签。
+3. 可选服务器地址与公钥通过同名 Actions Secrets 注入。自行构建时将两项放入仓库外的 JSON，给 Flutter 传入 `--dart-define-from-file=/path/to/config.json`。macOS 与 iOS 还需在编译 Rust 前导出同名环境变量。在应用里切换到自定义服务器会打开空白表单。打包配置可被客户端分析获得，不能作为凭据。
+4. 使用形如 `v0.0.1-build.3` 的稳定标签发布最新 Release，安装包文件名保持上表所示。附上对应源码、子模块、许可证、修改声明及 SHA-256 清单。草稿和预发布版本不触发客户端更新。iOS 单独通过 App Store Connect 上传。
