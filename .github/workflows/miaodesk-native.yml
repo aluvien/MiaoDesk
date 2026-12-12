@@ -75,13 +75,14 @@ jobs:
         run: |
           set -eu
           sudo apt-get update -qq
-          sudo apt-get install -y clang libclang-dev nasm ninja-build pkg-config libasound2-dev libpulse-dev libgtk-3-dev
+          sudo apt-get install -y clang libclang-dev gcc-multilib g++-multilib libc6-dev nasm ninja-build pkg-config libasound2-dev libpulse-dev libgtk-3-dev
           export VCPKG_ROOT="$RUNNER_TEMP/vcpkg"
           git clone --no-checkout https://github.com/microsoft/vcpkg.git "$VCPKG_ROOT"
           git -C "$VCPKG_ROOT" checkout "$VCPKG_COMMIT"
           "$VCPKG_ROOT/bootstrap-vcpkg.sh" -disableMetrics
           ./flutter/build_android_deps.sh arm64-v8a
           cargo install cargo-ndk --version 3.1.2 --locked
+          export BINDGEN_EXTRA_CLANG_ARGS_aarch64_linux_android="--target=aarch64-linux-android21 --sysroot=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
           ./flutter/ndk_arm64.sh
           mkdir native
           cp target/aarch64-linux-android/release/liblibrustdesk.so native/librustdesk.so
