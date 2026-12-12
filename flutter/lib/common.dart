@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter_hbb/common/miaodesk_release.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -4115,6 +4116,18 @@ void earlyAssert() {
 }
 
 void checkUpdate() {
+  if (!isWeb && (isIOS || isAndroid || isWindows || isMacOS) &&
+      !bind.isCustomClient()) {
+    if (!isIOS && mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)) {
+      Timer(const Duration(seconds: 3), () {
+        final context = globalKey.currentState?.overlay?.context;
+        if (context != null && context.mounted) {
+          checkMiaoDeskUpdate(context, automatic: true);
+        }
+      });
+    }
+    return;
+  }
   if (!isWeb) {
     if (!bind.isCustomClient()) {
       platformFFI.registerEventHandler(
@@ -4243,7 +4256,10 @@ String get appName {
 
 String get appDisplayName {
   final name = appName;
-  return name == 'RustDesk' ? 'MiaoDesk' : name;
+  if (name != 'RustDesk' && name != 'MiaoDesk') return name;
+  return WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh'
+      ? '妙连'
+      : 'MiaoDesk';
 }
 
 String getConnectionText(bool secure, bool direct, String streamType) {

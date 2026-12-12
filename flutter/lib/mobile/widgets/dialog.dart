@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/miaodesk_server.dart';
 import 'package:flutter_hbb/common/widgets/api_server_warning.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
@@ -60,7 +61,30 @@ Future<void> showServerSettings(OverlayDialogManager dialogManager,
   try {
     options = jsonDecode(await bind.mainGetOptions());
   } catch (e) {
-    print("Invalid server config: $e");
+    debugPrint('Could not load server settings');
+    showToast(translate('Failed'));
+    return;
+  }
+  if (usesMiaoDeskPreset(options)) {
+    final change = await dialogManager.show<bool>((_, close, context) {
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      return CustomAlertDialog(
+        title: Text(zh ? '妙连默认服务器' : 'MiaoDesk default server'),
+        content: Text(zh
+            ? '当前使用内置配置。更换服务器后，原有设备可能无法连接。'
+            : 'Using the built-in configuration. Switching servers may disconnect existing devices.'),
+        actions: [
+          dialogButton('Cancel', onPressed: () => close(false), isOutline: true),
+          TextButton(
+            onPressed: () => close(true),
+            child: Text(zh ? '使用自定义服务器' : 'Use custom server'),
+          ),
+        ],
+      );
+    }, backDismiss: true, clickMaskDismiss: true);
+    if (change != true) return;
+    // Never populate copyable text fields or the export action with the preset.
+    options = {};
   }
   await showServerSettingsWithValue(
       ServerConfig.fromOptions(options), dialogManager, setState);

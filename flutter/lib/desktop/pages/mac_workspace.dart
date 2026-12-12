@@ -353,15 +353,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                 action(
                                     'About',
                                     Icons.info_outline,
-                                    () => MacSettingsWindow.open(
-                                        SettingsTabKey.about)),
+                                    () => showMiaoDeskAbout(context)),
                                 action('Manage devices', Icons.devices_outlined,
                                     () => _go(HomeDestination.manage)),
                                 const Divider(height: 9),
                                 action('Check for updates',
                                     Icons.arrow_circle_up_outlined, () {
-                                  bind.mainGetSoftwareUpdateUrl();
-                                  _popover(1);
+                                  checkMiaoDeskUpdate(context);
                                 }),
                               ]
                             ]))))

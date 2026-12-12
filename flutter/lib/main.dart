@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/miaodesk_server.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'desktop/pages/desktop_setting_page.dart';
@@ -133,6 +134,16 @@ Future<void> main(List<String> args) async {
 Future<void> initEnv(String appType) async {
   // global shared preference
   await platformFFI.init(appType);
+  // Apple targets also run as hosts before Flutter starts and seed in Rust.
+  if (!isWeb && (isWindows || isAndroid) && appType == kAppTypeMain &&
+      hasMiaoDeskPreset && !bind.isCustomClient()) {
+    try {
+      final options = initialMiaoDeskOptions(jsonDecode(await bind.mainGetOptions()));
+      if (options != null) await bind.mainSetOptions(json: jsonEncode(options));
+    } catch (_) {
+      debugPrint('Could not initialize MiaoDesk network settings');
+    }
+  }
   // global FFI, use this **ONLY** for global configuration
   // for convenience, use global FFI on mobile platform
   // focus on multi-ffi on desktop first

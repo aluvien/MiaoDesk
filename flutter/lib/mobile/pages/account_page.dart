@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/miaodesk_release.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/mobile/pages/settings_page.dart';
 import 'package:get/get.dart';
@@ -187,9 +188,19 @@ class MobileAccountPage extends StatelessWidget {
           borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
           child: Column(children: [
               _IosAccountAction(
+                icon: Icons.system_update_alt_outlined,
+                title: isIOS
+                    ? (Localizations.localeOf(context).languageCode == 'zh'
+                        ? '在 TestFlight 中更新'
+                        : 'Update in TestFlight')
+                    : translate('Check for updates'),
+                onTap: () => checkMiaoDeskUpdate(context),
+              ),
+              _IosAccountDivider(),
+              _IosAccountAction(
                 icon: Icons.info_outline,
                 title: translate('About'),
-                onTap: () => showAbout(gFFI.dialogManager),
+                onTap: () => showMiaoDeskAbout(context),
               ),
               _IosAccountDivider(),
               _IosAccountAction(
