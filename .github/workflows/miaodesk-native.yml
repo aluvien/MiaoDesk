@@ -39,12 +39,15 @@ jobs:
           "$RUNNER_TEMP/vcpkg/vcpkg.exe" install --triplet x64-windows-static --host-triplet x64-windows-static --x-install-root="$VCPKG_ROOT/installed"
       - name: Build the Flutter host library
         run: |
+          cargo build --locked --release -p dylib_virtual_display
+          if ($LASTEXITCODE -ne 0) { exit 1 }
           $features = python ./build.py --portable --flutter --skip-portable-pack --hwcodec --print-features
           if ($LASTEXITCODE -ne 0) { exit 1 }
           cargo build --release --locked --lib --features "$features"
           if ($LASTEXITCODE -ne 0) { exit 1 }
           New-Item -ItemType Directory -Path native
-          Copy-Item target/release/librustdesk.dll,target/release/deps/dylib_virtual_display.dll native/
+          Copy-Item target/release/librustdesk.dll native/
+          Copy-Item target/release/dylib_virtual_display.dll native/
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: MiaoDesk-Windows-native
