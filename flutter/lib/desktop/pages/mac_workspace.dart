@@ -452,12 +452,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
   List<Peer> _peers({bool favorites = false, bool includePending = false}) {
     final visible = gFFI.peerTabModel.isVisibleEnabled;
     final seen = <String>{trimID(gFFI.serverModel.serverId.text)};
+    final known = [
+      if (visible[PeerTabIndex.recent.index]) ...gFFI.recentPeersModel.peers,
+      if (visible[PeerTabIndex.lan.index]) ...gFFI.lanPeersModel.peers,
+    ];
     final peers = [
       if (widget.favorites) ...gFFI.favoritePeersModel.peers,
-      if (!favorites && visible[PeerTabIndex.recent.index])
-        ...gFFI.recentPeersModel.peers,
-      if (!favorites && visible[PeerTabIndex.lan.index])
-        ...gFFI.lanPeersModel.peers,
+      if (!favorites) ...known,
     ].where((p) => p.id.isNotEmpty && seen.add(p.id)).toList();
     if (favorites) {
       peers.removeWhere((peer) => !storedFavorites.contains(peer.id));
@@ -469,7 +470,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
         }
       }
     }
-    return peers;
+    return widget.favorites ? withFavoriteDeviceDetails(peers, known) : peers;
   }
 
   String _name(Peer p) {

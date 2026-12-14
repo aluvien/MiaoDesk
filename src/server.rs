@@ -772,6 +772,11 @@ pub async fn start_server(is_server: bool, no_server: bool) {
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 crate::ipc::client_get_hwcodec_config_thread(0);
             }
+            // A live listener with another profile must not trigger server takeover.
+            #[cfg(target_os = "macos")]
+            Err(err) if err.is::<crate::ipc::MainProfileUnverified>() => {
+                log::error!("{err:#}");
+            }
             Err(err) => {
                 log::info!("server not started: {err:?}, no_server: {no_server}");
                 if no_server {

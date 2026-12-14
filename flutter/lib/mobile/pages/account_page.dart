@@ -19,7 +19,7 @@ class MobileAccountPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if ((isIOS || isAndroid) && !isWeb) return _buildIosPage(context);
+    if (isMobile && !isWeb) return _buildIosPage(context);
 
     final canShowChat = isAndroid && !bind.isOutgoingOnly() && onChat != null;
     final canShowShare =
@@ -201,7 +201,7 @@ class MobileAccountPage extends StatelessWidget {
               _IosAccountAction(
                 icon: Icons.help_outline,
                 title: translate('Help and feedback'),
-                onTap: null,
+                onTap: () => openMiaoDeskFeedback(context),
               ),
               _IosAccountDivider(),
               _IosAccountAction(

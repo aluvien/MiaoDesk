@@ -15,7 +15,7 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
     'End remote control immediately': kShortcutActionCloseTab,
     'Switch remote sessions': kShortcutActionSwitchTabNext,
     'Show or hide network status': kShortcutActionToggleQualityMonitor,
-    'Enter or exit mini window mode': null,
+    'Enter or exit mini window mode': kShortcutActionToggleMiniWindow,
     'Switch between viewing and controlling': kShortcutActionToggleViewOnly,
     'Show or hide the toolbar in view mode': kShortcutActionToggleToolbar,
     'Toggle annotations in view mode': null,

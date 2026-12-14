@@ -3030,6 +3030,11 @@ pub fn main_set_common(_key: String, _value: String) {
 
 pub fn session_set_common(session_id: SessionID, key: String, value: String) {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if key == "playback-volume" {
+            s.lc.read().unwrap().playback_volume.set(&value);
+            return;
+        }
         if key == "continue-insecure-connection"
         {
             s.continue_insecure_connection(value == "Y");
@@ -3052,7 +3057,13 @@ pub fn session_get_common(
     #[allow(unused_variables)] param: String,
 ) -> Option<String> {
     if let Some(s) = sessions::get_session_by_session_id(&session_id) {
-        let v = if key == "is_screenshot_supported" {
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if key == "playback-volume" {
+            return Some(s.lc.read().unwrap().playback_volume.get().to_string());
+        }
+        let v = if key == "session-fps-limit" {
+            s.lc.read().unwrap().session_fps_limit().to_string()
+        } else if key == "is_screenshot_supported" {
             s.is_screenshot_supported().to_string()
         } else if key == "login_method" {
             s.lc.read().unwrap().get_login_method().to_owned()

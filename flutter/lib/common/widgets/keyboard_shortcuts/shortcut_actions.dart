@@ -115,6 +115,8 @@ final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
     KeyboardShortcutActionEntry(
         kShortcutActionToggleZoomCursor, 'Zoom cursor'),
     KeyboardShortcutActionEntry(
+        kShortcutActionToggleMiniWindow, 'Enter or exit mini window mode'),
+    KeyboardShortcutActionEntry(
         kShortcutActionToggleQualityMonitor, 'Show quality monitor'),
     KeyboardShortcutActionEntry(kShortcutActionToggleMute, 'Mute'),
     KeyboardShortcutActionEntry(

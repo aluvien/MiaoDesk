@@ -23,6 +23,25 @@ void main() {
     expect(result.label, '0.0.1 (10)');
     expect(result.download.toString(), url);
   });
+  test('selects the matching Mac architecture from the same release', () {
+    final mac = {
+      ...data,
+      'assets': [
+        for (final arch in ['arm64', 'x64'])
+          {
+            ...asset,
+            'name': 'MiaoDesk-macOS-$arch.dmg',
+            'browser_download_url':
+                url.replaceFirst(name, 'MiaoDesk-macOS-$arch.dmg'),
+          }
+      ]
+    };
+    for (final platform in ['macos', 'macos_x64']) {
+      final arch = platform == 'macos' ? 'arm64' : 'x64';
+      final result = MiaoRelease.newer(mac, platform, '0.0.1', '9')!;
+      expect(result.download.pathSegments.last, 'MiaoDesk-macOS-$arch.dmg');
+    }
+  });
   test('does not downgrade or offer a beta, draft, or iOS binary', () {
     expect(MiaoRelease.newer(data, 'windows', '0.0.1', '10'), isNull);
     expect(MiaoRelease.newer(data, 'windows', '0.1.0', '1'), isNull);

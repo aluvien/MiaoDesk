@@ -19,6 +19,8 @@ import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
     as mod_menu;
 import 'package:flutter_hbb/desktop/widgets/popup_menu.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/utils/session_mini_window.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:bot_toast/bot_toast.dart';
@@ -390,6 +392,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       // If you click other buttons and close in msgbox within a very short period of time, the close may fail.
       // `await WindowController.fromWindowId(windowId()).close();`.
       Future<void> loopCloseWindow() async {
+        if (SessionMiniWindow.active) await SessionMiniWindow.restore();
         int c = 0;
         final windowController = WindowController.fromWindowId(windowId());
         while (c < 20 &&
@@ -469,6 +472,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       final displays = args['displays'];
       final screenRect = parseParamScreenRect(args);
       final prePeerCount = tabController.length;
+      if (prePeerCount == 0 && (isMacOS || isWindows)) {
+        if (SessionMiniWindow.active) await SessionMiniWindow.restore();
+        unawaited(RdPlatformChannel.instance.sessionWindowOpacity(100));
+      }
       Future.delayed(Duration.zero, () async {
         if (stateGlobal.fullscreen.isTrue) {
           await WindowController.fromWindowId(windowId()).setFullscreen(false);

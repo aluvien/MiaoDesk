@@ -105,6 +105,34 @@ class MacSettingsWindow extends StatefulWidget {
   static int? _id;
   static bool _opening = false;
 
+  static const sessionShortcutsMethod = 'openSessionShortcuts';
+
+  static bool get _sessionShortcutsAllowed =>
+      (isMacOS || isWindows) &&
+      !bind.isDisableSettings() &&
+      DesktopHomePage.usesWorkspace &&
+      bind.mainGetBuildinOption(key: kOptionHideToolbarKeyboardSettings) != 'Y';
+
+  static bool get canConfigureSessionShortcuts =>
+      stateGlobal.usesSessionHeader && _sessionShortcutsAllowed;
+
+  static Future<void> requestSessionShortcuts() async {
+    if (!canConfigureSessionShortcuts) return;
+    // Only the main engine owns the shared settings window ID.
+    try {
+      await DesktopMultiWindow.invokeMethod(
+          kMainWindowId, sessionShortcutsMethod, null);
+    } catch (e) {
+      debugPrint('Cannot request shortcut settings: $e');
+      showToast(translate('Operation failed'));
+    }
+  }
+
+  static Future<void> openSessionShortcuts() async {
+    if (desktopType != DesktopType.main || !_sessionShortcutsAllowed) return;
+    await _openPage('keyboard');
+  }
+
   static Map<String, (String, IconData, double)> compactTabs(
           List<SettingsTabKey> visible, {required bool settingsDisabled}) =>
       <String, (String, IconData, double)>{

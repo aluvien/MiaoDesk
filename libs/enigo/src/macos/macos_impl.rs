@@ -168,6 +168,98 @@ impl Enigo {
         event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, ENIGO_INPUT_EXTRA_VALUE);
         event.post(CGEventTapLocation::HID);
     }
+
+    /// Press a button at an absolute position in Quartz display coordinates.
+    pub fn mouse_down_at(
+        &mut self,
+        button: MouseButton,
+        position: (i32, i32),
+    ) -> crate::ResultType {
+        let now = std::time::Instant::now();
+        if let Some(t) = self.last_click_time {
+            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
+                self.multiple_click += 1;
+            } else {
+                self.multiple_click = 1;
+            }
+        }
+        self.last_click_time = Some(now);
+        let (current_x, current_y) = position;
+        let (button, event_type, btn_value) = match button {
+            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
+            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
+            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseDown, None),
+            MouseButton::Back => (
+                CGMouseButton::Left,
+                CGEventType::OtherMouseDown,
+                Some(MOUSE_EVENT_BUTTON_NUMBER_BACK),
+            ),
+            MouseButton::Forward => (
+                CGMouseButton::Left,
+                CGEventType::OtherMouseDown,
+                Some(MOUSE_EVENT_BUTTON_NUMBER_FORWARD),
+            ),
+            _ => {
+                log::info!("Unsupported button {:?}", button);
+                return Ok(());
+            }
+        };
+        let dest = CGPoint::new(current_x as f64, current_y as f64);
+        if let Some(src) = self.event_source.as_ref() {
+            if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
+                if self.multiple_click > 1 {
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_CLICK_STATE,
+                        self.multiple_click,
+                    );
+                }
+                if let Some(v) = btn_value {
+                    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
+                }
+                self.post(event, None);
+            }
+        }
+        Ok(())
+    }
+
+    /// Release a button at an absolute position in Quartz display coordinates.
+    pub fn mouse_up_at(&mut self, button: MouseButton, position: (i32, i32)) {
+        let (current_x, current_y) = position;
+        let (button, event_type, btn_value) = match button {
+            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
+            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
+            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseUp, None),
+            MouseButton::Back => (
+                CGMouseButton::Left,
+                CGEventType::OtherMouseUp,
+                Some(MOUSE_EVENT_BUTTON_NUMBER_BACK),
+            ),
+            MouseButton::Forward => (
+                CGMouseButton::Left,
+                CGEventType::OtherMouseUp,
+                Some(MOUSE_EVENT_BUTTON_NUMBER_FORWARD),
+            ),
+            _ => {
+                log::info!("Unsupported button {:?}", button);
+                return;
+            }
+        };
+        let dest = CGPoint::new(current_x as f64, current_y as f64);
+        if let Some(src) = self.event_source.as_ref() {
+            if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
+                if self.multiple_click > 1 {
+                    event.set_integer_value_field(
+                        EventField::MOUSE_EVENT_CLICK_STATE,
+                        self.multiple_click,
+                    );
+                }
+                if let Some(v) = btn_value {
+                    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
+                }
+                self.post(event, None);
+            }
+        }
+    }
 }
 
 impl Default for Enigo {
@@ -262,89 +354,11 @@ impl MouseControllable for Enigo {
     }
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
-        let now = std::time::Instant::now();
-        if let Some(t) = self.last_click_time {
-            if t.elapsed().as_millis() as u32 <= self.double_click_interval {
-                self.multiple_click += 1;
-            } else {
-                self.multiple_click = 1;
-            }
-        }
-        self.last_click_time = Some(now);
-        let (current_x, current_y) = Self::mouse_location();
-        let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseDown, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseDown, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseDown, None),
-            MouseButton::Back => (
-                CGMouseButton::Left,
-                CGEventType::OtherMouseDown,
-                Some(MOUSE_EVENT_BUTTON_NUMBER_BACK),
-            ),
-            MouseButton::Forward => (
-                CGMouseButton::Left,
-                CGEventType::OtherMouseDown,
-                Some(MOUSE_EVENT_BUTTON_NUMBER_FORWARD),
-            ),
-            _ => {
-                log::info!("Unsupported button {:?}", button);
-                return Ok(());
-            }
-        };
-        let dest = CGPoint::new(current_x as f64, current_y as f64);
-        if let Some(src) = self.event_source.as_ref() {
-            if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
-                if let Some(v) = btn_value {
-                    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
-                }
-                self.post(event, None);
-            }
-        }
-        Ok(())
+        self.mouse_down_at(button, Self::mouse_location())
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        let (current_x, current_y) = Self::mouse_location();
-        let (button, event_type, btn_value) = match button {
-            MouseButton::Left => (CGMouseButton::Left, CGEventType::LeftMouseUp, None),
-            MouseButton::Middle => (CGMouseButton::Center, CGEventType::OtherMouseUp, None),
-            MouseButton::Right => (CGMouseButton::Right, CGEventType::RightMouseUp, None),
-            MouseButton::Back => (
-                CGMouseButton::Left,
-                CGEventType::OtherMouseUp,
-                Some(MOUSE_EVENT_BUTTON_NUMBER_BACK),
-            ),
-            MouseButton::Forward => (
-                CGMouseButton::Left,
-                CGEventType::OtherMouseUp,
-                Some(MOUSE_EVENT_BUTTON_NUMBER_FORWARD),
-            ),
-            _ => {
-                log::info!("Unsupported button {:?}", button);
-                return;
-            }
-        };
-        let dest = CGPoint::new(current_x as f64, current_y as f64);
-        if let Some(src) = self.event_source.as_ref() {
-            if let Ok(event) = CGEvent::new_mouse_event(src.clone(), event_type, dest, button) {
-                if self.multiple_click > 1 {
-                    event.set_integer_value_field(
-                        EventField::MOUSE_EVENT_CLICK_STATE,
-                        self.multiple_click,
-                    );
-                }
-                if let Some(v) = btn_value {
-                    event.set_integer_value_field(EventField::MOUSE_EVENT_BUTTON_NUMBER, v);
-                }
-                self.post(event, None);
-            }
-        }
+        self.mouse_up_at(button, Self::mouse_location());
     }
 
     fn mouse_click(&mut self, button: MouseButton) {

@@ -283,6 +283,8 @@ struct InputMouse {
 enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
+    #[cfg(target_os = "macos")]
+    ReleaseMouse(i32),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -870,6 +872,10 @@ impl Connection<'_> {
                                 continue;
                             }
                             if &name == "keyboard" {
+                                #[cfg(target_os = "macos")]
+                                if !enabled && conn.keyboard {
+                                    conn.release_mac_buttons();
+                                }
                                 conn.keyboard = enabled;
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
@@ -1359,6 +1365,8 @@ impl Connection<'_> {
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
+                    #[cfg(target_os = "macos")]
+                    MessageInput::ReleaseMouse(conn) => release_mac_mouse(conn),
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
                             &mouse_input.msg,
@@ -2627,6 +2635,18 @@ impl Connection<'_> {
         let mut msg_out = Message::new();
         msg_out.set_misc(misc);
         s.send((Instant::now(), Arc::new(msg_out))).ok();
+    }
+
+    #[cfg(target_os = "macos")]
+    fn release_mac_buttons(&self) {
+        // Drain already accepted input before releasing this session's buttons.
+        if self
+            .tx_input
+            .send(MessageInput::ReleaseMouse(self.inner.id()))
+            .is_err()
+        {
+            log::debug!("Mouse input thread already closed");
+        }
     }
 
     #[inline]
@@ -5264,6 +5284,10 @@ impl Connection<'_> {
         }
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
+                #[cfg(target_os = "macos")]
+                if q == BoolOption::Yes && !self.disable_keyboard {
+                    self.release_mac_buttons();
+                }
                 self.disable_keyboard = q == BoolOption::Yes;
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
@@ -7053,6 +7077,8 @@ impl Default for PortableState {
 
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
+        #[cfg(target_os = "macos")]
+        self.release_mac_buttons();
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

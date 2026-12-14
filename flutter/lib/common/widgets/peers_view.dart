@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../favorite_device_details.dart';
 import '../formatter/id_formatter.dart';
 import 'peer_card.dart';
 
@@ -225,6 +226,17 @@ class _PeersViewState extends State<_PeersView>
             ),
           );
         } else {
+          if (isMobile && !isWeb && widget.peerTabIndex == PeerTabIndex.fav) {
+            return ListenableBuilder(
+              listenable: Listenable.merge([
+                gFFI.peerTabModel,
+                gFFI.recentPeersModel,
+                gFFI.lanPeersModel,
+              ]),
+              builder: (_, __) => _buildPeersView(
+                  peers, _mobileFavorites(peers.peers)),
+            );
+          }
           return _buildPeersView(peers);
         }
       }),
@@ -244,7 +256,15 @@ class _PeersViewState extends State<_PeersView>
   String _cardId(String id) => widget.peers.name + id;
   String _peerId(String cardId) => cardId.replaceAll(widget.peers.name, '');
 
-  Widget _buildPeersView(Peers peers) {
+  List<Peer> _mobileFavorites(List<Peer> favorites) {
+    final visible = gFFI.peerTabModel.isVisibleEnabled;
+    return withFavoriteDeviceDetails(favorites, [
+      if (visible[PeerTabIndex.recent.index]) ...gFFI.recentPeersModel.peers,
+      if (visible[PeerTabIndex.lan.index]) ...gFFI.lanPeersModel.peers,
+    ]);
+  }
+
+  Widget _buildPeersView(Peers peers, [List<Peer>? favorites]) {
     final updateEvent = peers.event;
     final body = ObxValue<RxList>((filters) {
       return FutureBuilder<List<Peer>>(
@@ -331,7 +351,8 @@ class _PeersViewState extends State<_PeersView>
             );
           }
         },
-        future: matchPeers(filters[0].value, filters[1].value, peers.peers),
+        future: matchPeers(
+            filters[0].value, filters[1].value, favorites ?? peers.peers),
       );
     }, obslist);
 
@@ -506,34 +527,8 @@ class FavoritePeersView extends BasePeersView {
       : super(
           key: key,
           peerTabIndex: PeerTabIndex.fav,
-          peerCardBuilder: (Peer peer) {
-            FavoritePeerCard card(Peer device) =>
-                FavoritePeerCard(peer: device, menuPadding: menuPadding);
-            if (!isMobile || isWeb || peer.platform.isNotEmpty) {
-              return card(peer);
-            }
-            return ListenableBuilder(
-              listenable: Listenable.merge([
-                gFFI.peerTabModel,
-                gFFI.recentPeersModel,
-                gFFI.lanPeersModel,
-              ]),
-              builder: (context, _) {
-                final visible = gFFI.peerTabModel.isVisibleEnabled;
-                for (final source in [
-                  if (visible[PeerTabIndex.recent.index]) gFFI.recentPeersModel,
-                  if (visible[PeerTabIndex.lan.index]) gFFI.lanPeersModel,
-                ]) {
-                  for (final known in source.peers) {
-                    if (known.id == peer.id && known.platform.isNotEmpty) {
-                      return card(Peer.copy(peer)..platform = known.platform);
-                    }
-                  }
-                }
-                return card(peer);
-              },
-            );
-          },
+          peerCardBuilder: (Peer peer) =>
+              FavoritePeerCard(peer: peer, menuPadding: menuPadding),
         );
 
   @override

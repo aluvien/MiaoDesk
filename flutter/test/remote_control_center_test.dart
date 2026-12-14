@@ -27,6 +27,7 @@ import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/session_quality_panel.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show RustdeskImpl;
+import 'package:flutter_hbb/main.dart' as app show kWindowId;
 import 'package:flutter_hbb/models/chat_model.dart' show ChatModel, MessageKey;
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/server_model.dart' show Client;
@@ -70,6 +71,10 @@ class _Binding extends Fake implements RustdeskImpl {
       dynamic hint}) async {
     privacyRequests.add(on);
   }
+
+  @override
+  Future<void> sessionTakeScreenshot(
+      {required SessionID sessionId, required int display, dynamic hint}) async {}
 
   bool hideRecording = false;
   bool hideDisplay = false;
@@ -154,9 +159,41 @@ class _Binding extends Fake implements RustdeskImpl {
   Future<void> sessionSetCustomImageQuality(
       {required SessionID sessionId, required int value, dynamic hint}) async {}
 
+  int? requestedFps;
+  int playbackVolume = 100;
+
+  @override
+  Future<String?> sessionGetCommon(
+          {required SessionID sessionId, required String key,
+          required String param, dynamic hint}) async =>
+      switch (key) {
+        'session-fps-limit' => (requestedFps ?? 30).toString(),
+        'playback-volume' => playbackVolume.toString(),
+        _ => null,
+      };
+
+  @override
+  Future<void> sessionSetCommon(
+      {required SessionID sessionId, required String key,
+      required String value, dynamic hint}) async {
+    if (key == 'playback-volume') playbackVolume = int.parse(value);
+  }
+
+  @override
+  Future<String?> sessionGetImageQuality(
+          {required SessionID sessionId, dynamic hint}) async =>
+      kRemoteImageQualityBalanced;
+
+  @override
+  Future<String> sessionAlternativeCodecs(
+          {required SessionID sessionId, dynamic hint}) async =>
+      '{}';
+
   @override
   Future<void> sessionSetCustomFps(
-      {required SessionID sessionId, required int fps, dynamic hint}) async {}
+      {required SessionID sessionId, required int fps, dynamic hint}) async {
+    requestedFps = fps;
+  }
 
   @override
   Future<bool?> sessionGetToggleOption(
@@ -170,6 +207,12 @@ class _Binding extends Fake implements RustdeskImpl {
 
   @override
   Future<void> sessionSendMouse(
+      {required SessionID sessionId, required String msg, dynamic hint}) async {
+    mouseMessages.add(msg);
+  }
+
+  @override
+  Future<void> sessionSendPointer(
       {required SessionID sessionId, required String msg, dynamic hint}) async {
     mouseMessages.add(msg);
   }
@@ -324,6 +367,10 @@ class _Binding extends Fake implements RustdeskImpl {
   @override
   bool mainHasFileClipboard({dynamic hint}) => fileClipboard;
   @override
+  bool isDisableSettings({dynamic hint}) => false;
+  @override
+  bool isCustomClient({dynamic hint}) => false;
+  @override
   bool isIncomingOnly({dynamic hint}) => false;
   @override
   bool isOutgoingOnly({dynamic hint}) => false;
@@ -463,7 +510,7 @@ void main() {
       binding.voiceStops.clear();
     });
     await tester.pumpWidget(toolbar([], session: session));
-    await tester.tap(find.byTooltip('Waiting'));
+    await tester.tap(find.byTooltip('Waiting · Stop voice call'));
     await tester.pumpAndSettle();
     expect(binding.voiceStops, [session.sessionId]);
     session.chatModel.onVoiceCallStarted();
@@ -492,6 +539,80 @@ void main() {
     await tester.tap(find.text('Test microphone'));
     await tester.pumpAndSettle();
     expect(binding.selectedInput, 'Test microphone');
+    await mouse.removePointer();
+  }, variant: TargetPlatformVariant.only(
+      isMacOS ? TargetPlatform.macOS : TargetPlatform.windows));
+
+  testWidgets('Quality exposes supported frame limits and keeps fixed rates disabled',
+      (tester) async {
+    final session = FFI(null)..id = id;
+    session.ffiModel.pi
+      ..version = '1.4.6'
+      ..isSet.value = true;
+    session.ffiModel.waitForFirstImage.value = false;
+    ConnectionTypeState.init(id);
+    addTearDown(() => ConnectionTypeState.delete(id));
+    binding.requestedFps = null;
+    await tester.pumpWidget(toolbar([], session: session));
+    await tester.tap(find.text('Control center'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('Picture quality')));
+    await tester.pumpAndSettle();
+    for (final text in ['144 FPS', 'Original quality 30M', 'Use a secure relay']) {
+      final row = find.widgetWithText(MenuItemButton, text);
+      expect(tester.widget<MenuItemButton>(row).onPressed, isNull);
+    }
+    await tester.tap(find.text('90 FPS'));
+    await tester.pumpAndSettle();
+    expect(binding.requestedFps, 90);
+    expect(find.text('Exit remote control'), findsNothing);
+    await mouse.moveTo(const Offset(10, 10));
+    await tester.tap(find.text('Control center'));
+    await tester.pumpAndSettle();
+    await mouse.moveTo(tester.getCenter(find.text('Picture quality')));
+    await tester.pumpAndSettle();
+    final fps = tester.widget<RdoMenuButton<int>>(
+        find.widgetWithText(RdoMenuButton<int>, '90 FPS'));
+    expect(fps.groupValue, fps.value);
+    await mouse.removePointer();
+  });
+
+  testWidgets('Sound changes playback volume separately from mute and stops on revocation',
+      (tester) async {
+    final session = FFI(null)..id = id;
+    final previous = desktopType;
+    desktopType = DesktopType.remote;
+    KeyboardEnabledState.init(id);
+    binding.playbackVolume = 100;
+    binding.hideVoice = false;
+    addTearDown(() {
+      desktopType = previous;
+      binding.playbackVolume = 100;
+      binding.hideVoice = true;
+    });
+    await tester.pumpWidget(toolbar([], session: session));
+    await tester.tap(find.text('Control center'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('Sound')));
+    await tester.pumpAndSettle();
+    final slider = find.byType(Slider);
+    final knob = tester.getTopRight(slider) + const Offset(-15, 13);
+    await tester.dragFrom(knob, const Offset(-80, 0));
+    await tester.pumpAndSettle();
+    final selected = binding.playbackVolume;
+    expect(selected, inInclusiveRange(1, 99));
+    expect(find.text('$selected%'), findsOneWidget);
+    expect(binding.toggles.contains('disable-audio'), isFalse);
+    session.ffiModel.updatePermission({'audio': 'false'}, id);
+    await tester.pumpAndSettle();
+    expect(slider, findsNothing);
+    session.ffiModel.updatePermission({'audio': 'true'}, id);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('$selected%'));
+    await tester.pumpAndSettle();
+    expect(binding.playbackVolume, 100);
     await mouse.removePointer();
   }, variant: TargetPlatformVariant.only(
       isMacOS ? TargetPlatform.macOS : TargetPlatform.windows));
@@ -976,6 +1097,43 @@ void main() {
     expect(closed, [id]);
   }, skip: !isMacOS && !isWindows);
 
+  testWidgets('Tools restores screenshots after timeout or session reset',
+      (tester) async {
+    final previous = desktopType;
+    desktopType = DesktopType.remote;
+    addTearDown(() => desktopType = previous);
+    final session = FFI(null)..id = id;
+    session.ffiModel.pi.currentDisplay = 0;
+    await tester.pumpWidget(toolbar([], session: session));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    Future<void> openTools() async {
+      await mouse.moveTo(Offset.zero);
+      await tester.tap(find.text('Control center'));
+      await tester.pumpAndSettle();
+      await mouse.moveTo(tester.getCenter(find.text('Tools')));
+      await tester.pumpAndSettle();
+    }
+
+    final take = find.widgetWithText(MenuItemButton, 'Take screenshot');
+    final busy = find.widgetWithText(MenuItemButton, 'Taking screenshot ...');
+    await openTools();
+    for (final reset in [false, true]) {
+      await tester.tap(take);
+      await tester.pumpAndSettle();
+      await openTools();
+      expect(tester.widget<MenuItemButton>(busy).onPressed, isNull);
+      if (reset) {
+        session.ffiModel.clear();
+      } else {
+        await tester.pump(const Duration(seconds: 30));
+      }
+      await tester.pumpAndSettle();
+      expect(tester.widget<MenuItemButton>(take).onPressed, isNotNull);
+    }
+    await mouse.removePointer();
+  }, skip: !isMacOS && !isWindows);
+
   testWidgets('A merged view can return to one screen and take screenshots',
       (tester) async {
     final previous = desktopType;
@@ -1283,26 +1441,26 @@ void main() {
     expect(find.text('No displays'), findsOneWidget);
     await mouse.moveTo(tester.getCenter(find.text('Window')));
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsOneWidget);
+    expect(find.text('Fit to window'), findsOneWidget);
     await mouse.down(tester.getCenter(find.text('Window')));
     await mouse.up();
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsOneWidget);
-    expect(tester.getTopLeft(find.text('Scale adaptive')).dx,
+    expect(find.text('Fit to window'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Fit to window')).dx,
         greaterThanOrEqualTo(0));
     await mouse.moveTo(tester.getCenter(sound));
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsNothing);
+    expect(find.text('Fit to window'), findsNothing);
     await mouse.moveTo(tester.getCenter(find.text('Window')));
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsOneWidget);
+    expect(find.text('Fit to window'), findsOneWidget);
     await mouse.moveTo(tester.getCenter(find.text('Switch to next screen')));
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsNothing);
+    expect(find.text('Fit to window'), findsNothing);
     expect(find.text('Exit remote control'), findsOneWidget);
     await mouse.moveTo(tester.getCenter(find.text('Window')));
     await tester.pumpAndSettle();
-    expect(find.text('Scale adaptive'), findsOneWidget);
+    expect(find.text('Fit to window'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     expect(find.text('Exit remote control'), findsNothing);
@@ -1466,6 +1624,85 @@ void main() {
     expect(events, ['right down', 'right up', 'wheel down', 'wheel up', 'left down', 'left up']);
   });
 
+  testWidgets('desktop revocation releases a drag but blocks new clicks',
+      (tester) async {
+    final previous = desktopType;
+    desktopType = DesktopType.remote;
+    addTearDown(() {
+      desktopType = previous;
+      binding.mouseMessages.clear();
+    });
+    final session = FFI(null);
+    final model = session.ffiModel;
+    model.pi.version = '1.4.0';
+    model.pi.displays.add(Display()
+      ..width = 800
+      ..height = 600);
+    await model.updateCurDisplay(session.sessionId);
+    session.canvasModel.update(0, 0, 1);
+    await tester.pumpWidget(RawPointerMouseRegion(
+        inputModel: session.inputModel, child: const SizedBox.expand()));
+    final mouse = TestPointer(1, PointerDeviceKind.mouse);
+    const center = Offset(400, 300);
+    await tester.sendEventToBinding(mouse.down(center));
+    model.permissions['keyboard'] = false;
+    await tester.sendEventToBinding(mouse.up());
+    expect(binding.mouseMessages.map((m) => jsonDecode(m)['type']),
+        containsAllInOrder(['down', 'up']));
+    binding.mouseMessages.clear();
+    await tester.sendEventToBinding(mouse.down(center));
+    await tester.sendEventToBinding(mouse.up());
+    expect(binding.mouseMessages, isEmpty);
+
+    model.permissions['keyboard'] = true;
+    await tester.sendEventToBinding(mouse.down(center));
+    model.setViewOnly(session.id, true);
+    await tester.sendEventToBinding(mouse.up());
+    expect(binding.mouseMessages.map((m) => jsonDecode(m)['type']),
+        containsAllInOrder(['down', 'up']));
+    binding.mouseMessages.clear();
+    model.setShowMyCursor(true);
+    await tester.sendEventToBinding(mouse.hover(const Offset(410, 300)));
+    await tester.sendEventToBinding(mouse.down(center));
+    await tester.sendEventToBinding(mouse.up());
+    expect(binding.mouseMessages.map((m) => jsonDecode(m)['type']), ['']);
+    model.setViewOnly(session.id, false);
+    await tester.sendEventToBinding(mouse.down(center));
+    await tester.sendEventToBinding(mouse.up());
+    expect(binding.mouseMessages.map((m) => jsonDecode(m)['type']),
+        containsAllInOrder(['down', 'up']));
+  }, skip: !isMacOS && !isWindows);
+
+  testWidgets('desktop revocation stops wheel, trackpad and pending inertia',
+      (tester) async {
+    addTearDown(binding.mouseMessages.clear);
+    final session = FFI(null);
+    final input = session.inputModel;
+    void fling() {
+      input.onPointerPanZoomStart(const PointerPanZoomStartEvent());
+      input.onPointerPanZoomUpdate(
+          const PointerPanZoomUpdateEvent(panDelta: Offset(0, 20)));
+      input.onPointerPanZoomEnd(const PointerPanZoomEndEvent());
+    }
+
+    const wheel = PointerScrollEvent(scrollDelta: Offset(0, 10));
+    fling();
+    binding.mouseMessages.clear();
+    await tester.pump(const Duration(milliseconds: 35));
+    expect(jsonDecode(binding.mouseMessages.single)['type'], 'trackpad');
+    binding.mouseMessages.clear();
+    session.ffiModel.permissions['keyboard'] = false;
+    await tester.pump(const Duration(milliseconds: 100));
+    input.onPointerSignalImage(wheel);
+    await input.scroll(1);
+    fling();
+    expect(binding.mouseMessages, isEmpty);
+    session.ffiModel.permissions['keyboard'] = true;
+    input.onPointerSignalImage(wheel);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(binding.mouseMessages, hasLength(1));
+  }, skip: !isMacOS && !isWindows);
+
   testWidgets('muting from the control center does not move the remote mouse',
       (tester) async {
     final previous = desktopType;
@@ -1494,6 +1731,49 @@ void main() {
     await mouse.removePointer();
     expect(binding.toggles, contains('disable-audio'));
     expect(binding.mouseMessages, isEmpty);
+  }, skip: !isMacOS && !isWindows);
+
+  testWidgets('Mini window can be restored without leaving view-only mode',
+      (tester) async {
+    const host = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final previous = desktopType;
+    final window = app.kWindowId;
+    desktopType = DesktopType.remote;
+    app.kWindowId = 8;
+    bool mini = false;
+    messenger.setMockMethodCallHandler(host, (call) async {
+      if (call.method != 'sessionMiniWindow') return null;
+      if (call.arguments != null) mini = (call.arguments as int) > 0;
+      return mini;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(host, null);
+      desktopType = previous;
+      app.kWindowId = window;
+    });
+    final session = FFI(null)..id = id;
+    session.ffiModel.pi
+      ..version = '1.4.6'
+      ..isSet.value = true;
+    session.ffiModel.waitForFirstImage.value = false;
+    session.ffiModel.setViewOnly(id, true);
+    expect(session.ffiModel.viewOnly, isTrue);
+    registerSessionShortcutActions(session);
+    await tester.pumpWidget(toolbar([], session: session));
+    await tester.tap(find.text('Control center'));
+    await tester.pumpAndSettle();
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('Window')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mini window'));
+    await tester.pumpAndSettle();
+    expect(mini, isTrue);
+    session.shortcutModel.onTriggered(kShortcutActionToggleMiniWindow);
+    await tester.pumpAndSettle();
+    expect(mini, isFalse);
+    expect(session.ffiModel.viewOnly, isTrue);
+    await mouse.removePointer();
   }, skip: !isMacOS && !isWindows);
 
   testWidgets('Window explains disabled scrolling until the image overflows',
@@ -2086,14 +2366,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Display screen × 1 · Not available'),
         findsNWidgets(2));
-    // The submenu can cover the right side of the row in a narrow window.
-    final resolution = tester.getTopLeft(find.text('Resolution')) +
-        const Offset(8, 6);
-    await mouse.moveTo(resolution);
-    await tester.pumpAndSettle();
-    await mouse.down(resolution);
-    await mouse.up();
-    await tester.pumpAndSettle();
     await tester.tap(find.text('resolution_fit_local_tip 1920x1080'));
     await tester.pumpAndSettle();
     expect(binding.requestedSize, size);
@@ -2110,7 +2382,10 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     final pi = gFFI.ffiModel.pi;
     pi.displays.add(Display()..name = 'Studio');
-    gFFI.ffiModel.handleResolutions(0, '[{"width":1920,"height":1080}]');
+    gFFI.ffiModel.handleResolutions(0, '[{"width":3840,"height":2160},'
+        '{"width":3008,"height":1692},{"width":2560,"height":1440},'
+        '{"width":2304,"height":1296},{"width":2048,"height":1152},'
+        '{"width":1920,"height":1080}]');
     addTearDown(() {
       pi.displays.clear();
       pi.resolutions.clear();
@@ -2122,7 +2397,9 @@ void main() {
     await mouse.addPointer(
         location: tester.getCenter(find.text('Display screen 1 (Studio)')));
     await tester.pumpAndSettle();
-    final resolution = find.text('Resolution');
+    expect(find.text('3840x2160'), findsOneWidget);
+    expect(find.text('1920x1080'), findsNothing);
+    final resolution = find.text('Other resolutions');
     await mouse.moveTo(tester.getCenter(resolution));
     await tester.pumpAndSettle();
     expect(tester.getTopRight(find.text('1920x1080')).dx,
@@ -2191,9 +2468,6 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(
         location: tester.getCenter(find.text('Display screen 1 (Studio)')));
-    await tester.pumpAndSettle();
-    await mouse.moveTo(tester.getTopLeft(find.text('Resolution')) +
-        const Offset(8, 6));
     await tester.pumpAndSettle();
     await tester.tap(find.text('1920x1080'));
     pi.currentDisplay = CurrentDisplayState.find(id).value = 1;

@@ -38,6 +38,18 @@ impl Frame {
         self.bgra_stride
     }
 
+    pub(crate) fn packed_bgra_layout(&self, height: usize) -> Option<(usize, usize)> {
+        let (base, stride) = unsafe {
+            (
+                IOSurfaceGetBaseAddressOfPlane(self.surface, 0),
+                IOSurfaceGetBytesPerRowOfPlane(self.surface, 0),
+            )
+        };
+        let len = stride.checked_mul(height)?;
+        (base.cast::<u8>() as *const u8 == self.inner.as_ptr() && len <= self.inner.len())
+            .then_some((stride, len))
+    }
+
     pub fn surface_to_bgra<'a>(&'a mut self, h: usize) {
         unsafe {
             let plane0 = IOSurfaceGetBaseAddressOfPlane(self.surface, 0);

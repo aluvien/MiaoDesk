@@ -1,4 +1,33 @@
-import 'package:flutter/widgets.dart' show StringCharacters;
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart' show KeyEventResult, StringCharacters;
+
+/// A dialog can take or return focus between the two halves of a keystroke.
+class MobileSessionKeys {
+  final _remoteKeys = <PhysicalKeyboardKey>{};
+
+  void clear() => _remoteKeys.clear();
+
+  KeyEventResult route(KeyEvent event,
+      {required bool remoteFocused,
+      required bool allowed,
+      required void Function(KeyUpEvent) release}) {
+    if (!allowed) {
+      clear();
+      return remoteFocused ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    final key = event.physicalKey;
+    if (event is KeyDownEvent) {
+      if (remoteFocused) _remoteKeys.add(key);
+      return KeyEventResult.ignored;
+    }
+    final remote = event is KeyUpEvent
+        ? _remoteKeys.remove(key)
+        : _remoteKeys.contains(key);
+    if (remote == remoteFocused) return KeyEventResult.ignored;
+    if (remote && event is KeyUpEvent) release(event);
+    return KeyEventResult.handled;
+  }
+}
 
 final sessionKeyboardPadding = '1' * 1024;
 

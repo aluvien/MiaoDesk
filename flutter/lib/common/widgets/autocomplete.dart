@@ -33,6 +33,7 @@ List<Peer> mergeAutocompletePeers({
     if (peer.online) existingPeer.online = true;
     if (isMobile && !isWeb) {
       if (existingPeer.alias.isEmpty) existingPeer.alias = peer.alias;
+      if (existingPeer.hostname.isEmpty) existingPeer.hostname = peer.hostname;
       if (existingPeer.platform.isEmpty) existingPeer.platform = peer.platform;
     }
   }

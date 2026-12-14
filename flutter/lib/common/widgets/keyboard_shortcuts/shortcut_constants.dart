@@ -2,6 +2,7 @@
 /// src/keyboard/shortcuts.rs::action_id.
 const kShortcutActionSendCtrlAltDel = 'send_ctrl_alt_del';
 const kShortcutActionToggleFullscreen = 'toggle_fullscreen';
+const kShortcutActionToggleMiniWindow = 'toggle_mini_window';
 const kShortcutActionSwitchDisplayNext = 'switch_display_next';
 const kShortcutActionSwitchDisplayPrev = 'switch_display_prev';
 const kShortcutActionSwitchDisplayAll = 'switch_display_all';

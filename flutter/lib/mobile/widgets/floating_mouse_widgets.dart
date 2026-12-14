@@ -680,7 +680,9 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
           _tapDownTimer = Timer(_pressTimeout, () {
             isSpecialHoldDragActive = true;
             () async {
-              await _cursorModel.syncCursorPosition();
+              if (!isMobile || isWeb || !_inputModel.relativeMouseMode.value) {
+                await _cursorModel.syncCursorPosition();
+              }
               if (!mounted || !identical(_activePress, event)) return;
               _remoteButtonDown = true;
               await _inputModel

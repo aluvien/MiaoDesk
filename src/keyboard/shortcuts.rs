@@ -19,6 +19,7 @@ lazy_static::lazy_static! {
 pub mod action_id {
     pub const SEND_CTRL_ALT_DEL: &str    = "send_ctrl_alt_del";
     pub const TOGGLE_FULLSCREEN: &str    = "toggle_fullscreen";
+    pub const TOGGLE_MINI_WINDOW: &str   = "toggle_mini_window";
     pub const SWITCH_DISPLAY_NEXT: &str  = "switch_display_next";
     pub const SWITCH_DISPLAY_PREV: &str  = "switch_display_prev";
     pub const SWITCH_DISPLAY_ALL: &str   = "switch_display_all";
@@ -285,6 +286,7 @@ fn reload_from_raw(raw: &str, platform: &str, is_wayland: bool) {
 fn action_available_on_platform(action: &str, platform: &str, is_wayland: bool) -> bool {
     let mobile = matches!(platform, "android" | "ios");
     match action {
+        action_id::TOGGLE_MINI_WINDOW => matches!(platform, "macos" | "windows"),
         action_id::TOGGLE_RELATIVE_MOUSE_MODE => !mobile && !is_wayland,
         action_id::TOGGLE_FULLSCREEN | action_id::SCREENSHOT | action_id::SWITCH_TAB_NEXT
         | action_id::SWITCH_TAB_PREV | action_id::CLOSE_TAB | action_id::SWITCH_SIDES
@@ -974,7 +976,7 @@ mod tests {
     fn active_cache_omits_platform_hidden_saved_actions() {
         let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let actions = [action_id::SWITCH_DISPLAY_ALL, action_id::KEYBOARD_MODE_MAP,
-            action_id::OPEN_FILE_TRANSFER,
+            action_id::OPEN_FILE_TRANSFER, action_id::TOGGLE_MINI_WINDOW,
             action_id::TOGGLE_SHOW_MY_CURSOR, action_id::TOGGLE_ZOOM_CURSOR,
             action_id::TOGGLE_RECORDING, action_id::TOGGLE_VOICE_CALL,
             action_id::RESET_CANVAS, action_id::TOGGLE_MUTE, action_id::SEND_CTRL_ALT_DEL];

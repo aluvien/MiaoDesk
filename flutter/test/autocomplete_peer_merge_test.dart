@@ -37,15 +37,16 @@ void main() {
     isMobile = true;
     final peers = mergeAutocompletePeers(
       addressBookPeers: [_peer(id: '1', alias: 'Office')],
-      lanPeers: [_peer(id: '2')..platform = 'Android'],
+      lanPeers: [_peer(id: '2', hostname: 'Phone')..platform = 'Android'],
       recentPeers: [
-        _peer(id: '1', alias: 'Home')..platform = 'Windows',
-        _peer(id: '2', alias: 'Nova')..platform = 'Linux',
+        _peer(id: '1', alias: 'Home', hostname: 'Studio')..platform = 'Windows',
+        _peer(id: '2', alias: 'Nova', hostname: 'Old name')..platform = 'Linux',
       ],
     );
 
     expect(peers.map((p) => p.alias), ['Office', 'Nova']);
     expect(peers.map((p) => p.platform), ['Windows', 'Android']);
+    expect(peers.map((p) => p.hostname), ['Studio', 'Phone']);
   });
 
   test('merged autocomplete peers keep address book metadata and online state',

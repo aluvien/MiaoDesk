@@ -318,6 +318,7 @@ void showWaylandKeyboardInputWarningDialog(
     {required String id,
     required String connectionId,
     required FFI ffi,
+    bool Function()? canEnable,
     required Future<void> Function() onEnable}) {
   bool remember = false;
   bool consentInProgress = false;
@@ -345,6 +346,10 @@ void showWaylandKeyboardInputWarningDialog(
 
     Future<void> enableAndContinue() async {
       if (consentInProgress || dialogClosed) {
+        return;
+      }
+      if (canEnable != null && !canEnable()) {
+        closeDialog();
         return;
       }
       consentInProgress = true;
@@ -864,20 +869,14 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
         sessionId: sessionId, key: 'is_screenshot_supported', param: '');
     if ('true' == isScreenshotSupported) {
       v.add(TTextMenu(
-        child: Text(ffi.ffiModel.timerScreenshot != null
+        child: Text(ffiModel.timerScreenshot.value != null
             ? '${translate('Taking screenshot')} ...'
             : translate('Take screenshot')),
-        onPressed: ffi.ffiModel.timerScreenshot != null
+        onPressed: ffiModel.timerScreenshot.value != null
             ? null
             : () {
-                // Live cooldown check: the menu rebuilds onPressed=null
-                // whenever toolbarControls runs and finds timerScreenshot
-                // != null, but the keyboard-shortcut callback holds onto
-                // the originally-enabled closure across cooldown periods
-                // (toolbarControls only re-runs on menu open). Without
-                // this guard the second shortcut press during the 30s
-                // cooldown still fires sessionTakeScreenshot.
-                if (ffi.ffiModel.timerScreenshot != null) return;
+                // A shortcut may retain this callback while the menu is closed.
+                if (ffiModel.timerScreenshot.value != null) return;
                 if (pi.currentDisplay == kAllDisplayValue) {
                   msgBox(
                       sessionId,
@@ -889,9 +888,9 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
                 } else {
                   bind.sessionTakeScreenshot(
                       sessionId: sessionId, display: pi.currentDisplay);
-                  ffi.ffiModel.timerScreenshot =
+                  ffiModel.timerScreenshot.value =
                       Timer(Duration(seconds: 30), () {
-                    ffi.ffiModel.timerScreenshot = null;
+                    ffiModel.timerScreenshot.value = null;
                   });
                 }
               },

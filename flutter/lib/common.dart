@@ -18,6 +18,7 @@ import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/utils/session_mini_window.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:get/get_rx/src/rx_workers/utils/debouncer.dart';
@@ -1517,6 +1518,16 @@ class AccessibilityListener extends StatelessWidget {
                 pointer: evt.pointer + offset, position: evt.position));
           }
         },
+        onPointerCancel: (evt) {
+          if (evt.size == 1) {
+            GestureBinding.instance.handlePointerEvent(PointerCancelEvent(
+                pointer: evt.pointer + offset,
+                size: 0.1,
+                position: evt.position));
+            GestureBinding.instance.handlePointerEvent(PointerRemovedEvent(
+                pointer: evt.pointer + offset, position: evt.position));
+          }
+        },
         onPointerMove: (evt) {
           if (evt.size == 1) {
             GestureBinding.instance.handlePointerEvent(PointerMoveEvent(
@@ -1799,6 +1810,9 @@ final Debouncer _saveWindowDebounce = Debouncer(delay: Duration(seconds: 1));
 /// Note that windowId must be provided if it's subwindow
 Future<void> saveWindowPosition(WindowType type,
     {int? windowId, bool? flush}) async {
+  if (type == WindowType.RemoteDesktop &&
+      windowId == kWindowId &&
+      SessionMiniWindow.keepNormalFrame) return;
   if (type != WindowType.Main && windowId == null) {
     debugPrint(
         "Error: windowId cannot be null when saving positions for sub window");

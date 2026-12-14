@@ -58,6 +58,21 @@ bool isSpecialHoldDragActive = false;
 // Cache the last focal point to calculate deltas in special hold-drag mode.
 Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 
+class _MobileCanvasLongPress extends LongPressGestureRecognizer {
+  _MobileCanvasLongPress({super.supportedDevices});
+
+  @override
+  void didExceedDeadline() {
+    // A virtual mouse button already owns the press. Let the other finger
+    // start dragging even if it has not crossed the movement threshold yet.
+    if (isSpecialHoldDragActive) {
+      resolve(GestureDisposition.rejected);
+      return;
+    }
+    super.didExceedDeadline();
+  }
+}
+
 // AccessibilityListener sends a second down/up pair for Android size-1
 // touches. Count only the replay when deciding whether two fingers tapped.
 class _ReplayedTwoFingerTap extends DoubleFinerTapGestureRecognizer {
@@ -355,6 +370,10 @@ class _RawTouchGestureDetectorRegionState
     }
     if (!handleTouch) {
       if (isSpecialHoldDragActive) return;
+      if (isMobile && !isWeb && inputModel.relativeMouseMode.value) {
+        await inputModel.sendMobileRelativeMouseMove(d.delta.dx, d.delta.dy);
+        return;
+      }
       await ffi.cursorModel.updatePan(d.delta, d.localPosition, handleTouch);
     }
   }
@@ -484,6 +503,10 @@ class _RawTouchGestureDetectorRegionState
       // Calculate delta manually to avoid the jumpy behavior.
       final delta = d.focalPoint - _lastSpecialHoldDragFocalPoint;
       _lastSpecialHoldDragFocalPoint = d.focalPoint;
+      if (isMobile && !isWeb && inputModel.relativeMouseMode.value) {
+        await inputModel.sendMobileRelativeMouseMove(delta.dx * 2, delta.dy * 2);
+        return;
+      }
       await ffi.cursorModel.updatePan(delta * 2.0, d.focalPoint, handleTouch);
       return;
     }
@@ -527,7 +550,10 @@ class _RawTouchGestureDetectorRegionState
       // No idea why we need to set the view style to "" here.
       // bind.sessionSetViewStyle(sessionId: sessionId, value: "");
     }
-    if (!isSpecialHoldDragActive) {
+    // In relative mode the virtual button owns the release, even if Android
+    // cancels that contact just before it cancels the second finger.
+    if (!isSpecialHoldDragActive &&
+        !(isMobile && !isWeb && inputModel.relativeMouseMode.value)) {
       await inputModel.sendMouse('up', MouseButtons.left);
     }
   }
@@ -612,6 +638,13 @@ class _RawTouchGestureDetectorRegionState
           ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
       }),
     };
+    if (devices != null) {
+      final original = gestures.remove(LongPressGestureRecognizer)!;
+      gestures[_MobileCanvasLongPress] =
+          GestureRecognizerFactoryWithHandlers<_MobileCanvasLongPress>(
+              () => _MobileCanvasLongPress(supportedDevices: devices),
+              original.initializer);
+    }
     if (context.findAncestorWidgetOfExactType<AccessibilityListener>() == null) {
       return gestures;
     }

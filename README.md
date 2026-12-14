@@ -28,6 +28,7 @@ Any remote user can obtain the [corresponding source](https://github.com/aluvien
 | 系统 | 安装方式 |
 | --- | --- |
 | macOS · Apple 芯片 | [MiaoDesk-macOS-arm64.dmg](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-macOS-arm64.dmg) |
+| macOS · Intel | [MiaoDesk-macOS-x64.dmg](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-macOS-x64.dmg) |
 | Windows · x64 | [MiaoDesk-Windows-x64.exe](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-Windows-x64.exe) |
 | Android · ARM64 | [MiaoDesk-Android-arm64.apk](https://github.com/aluvien/MiaoDesk/releases/latest/download/MiaoDesk-Android-arm64.apk) |
 | iOS | 已获邀的测试者可在 [TestFlight](https://apps.apple.com/app/id899247664) 内安装或更新。 |

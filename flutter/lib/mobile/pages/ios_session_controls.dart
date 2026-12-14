@@ -1,5 +1,32 @@
 part of 'remote_page.dart';
 
+void requestMobileKeyboard(FFI session,
+    {required bool Function() canOpen, required VoidCallback onOpen}) {
+  final peer = session.id;
+  final model = session.ffiModel;
+  bool available() => !session.closed && session.id == peer &&
+      model.keyboard && !model.viewOnly && canOpen();
+  if (!available()) return;
+  final pi = model.pi;
+  final connection = session.sessionId.toString();
+  if (pi.platform == kPeerPlatformLinux && pi.isWayland &&
+      shouldShowWaylandKeyboardPrompt(
+          connectionId: connection,
+          isWaylandPeer: true,
+          allowWaylandKeyboardRemembered:
+              mainGetPeerBoolOptionSync(peer, kPeerOptionAllowWaylandKeyboard))) {
+    session.inputModel.keyboardInputAllowed = false;
+    showWaylandKeyboardInputWarningDialog(
+        id: peer,
+        connectionId: connection,
+        ffi: session,
+        canEnable: available,
+        onEnable: () async => onOpen());
+    return;
+  }
+  if (session.inputModel.keyboardInputAllowed) onOpen();
+}
+
 VoidCallback? mobileRecordingStop(FFI session) {
   if (session.closed || !session.recordingModel.start) return null;
   final peer = session.id;
@@ -70,7 +97,19 @@ Future<(
       await views,
       const <TRadioMenu<String>>[],
       const <TToggleMenu>[],
-      const <TToggleMenu>[],
+      [
+        TToggleMenu(
+          actionId: kShortcutActionToggleQualityMonitor,
+          value: session.qualityMonitorModel.show,
+          child: Text(translate('Show quality monitor')),
+          onChanged: (value) {
+            // A viewing login changes only this session's overlay.
+            if (value != null) {
+              session.qualityMonitorModel.setMonitorVisible(value);
+            }
+          },
+        ),
+      ],
     );
   }
   return (
@@ -799,6 +838,23 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
     );
   }
 
+  void _requestKeyboard({bool inputMethod = false}) {
+    final session = gFFI;
+    requestMobileKeyboard(session,
+        canOpen: () => mounted && remote.mounted && identical(session, gFFI) &&
+            session.id == id && control && inputAllowed &&
+            remote._canUseRemoteKeyboard && model.pi.isSet.value &&
+            !model.waitForFirstImage.value,
+        onOpen: () {
+          if (inputMethod) {
+            if (panel != null) open(null);
+            remote._openKeyboardUnlocked();
+          } else {
+            open(null, showKeyboard: true);
+          }
+        });
+  }
+
   Widget _bar(double height) {
     Widget item(String label, IconData icon, VoidCallback? action) {
       final color = action == null ? _disabled : _secondary;
@@ -866,15 +922,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                   item(
                       'Keyboard',
                       Icons.keyboard_outlined,
-                      control && inputAllowed
-                          ? () {
-                              if (!remote.inputModel.keyboardInputAllowed) {
-                                remote.openKeyboard();
-                                return;
-                              }
-                              open(null, showKeyboard: true);
-                            }
-                          : null),
+                      control && inputAllowed ? _requestKeyboard : null),
                   item(root, Icons.toggle_on_outlined,
                       () => open(panel == null ? root : null)),
                 ]))));
@@ -1289,12 +1337,19 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   Widget _gestureHints() {
     final touch = model.touchMode;
     final android = model.isPeerAndroid;
+    final chinese = _chinese;
     final hints = [
       if (control)
         (GestureIcons.iconMobileTouch, 'One-Finger Tap',
             android ? 'Screen touch' : 'Left Mouse'),
       if (control && !android) ...[
+        (GestureIcons.iconGestureFdoubleTap, chinese ? '单指双击' : 'Double tap',
+            chinese ? '左键双击' : 'Double left-click'),
         if (!touch) ...[
+          if (model.virtualMouseMode.showVirtualMouse)
+            (GestureIcons.iconGestureFDrag,
+                chinese ? '按住虚拟左键，另一指滑动' : 'Hold the virtual left button and slide another finger',
+                'Mouse Drag'),
           (GestureIcons.iconGestureFSwipeRight, 'One-Finger Move', 'Mouse pointer'),
           (GestureIcons.iconGestureFTap_, 'Two-Finger Tap', 'Right Mouse'),
         ],
@@ -1592,11 +1647,10 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                           ? 'Session is view only'
                           : _chinese ? '暂无其他可选编码' : 'No other codec available'))
             ]),
-          if (!remote._watching)
-            card([
-              for (final item in advancedOptions.keys) _advancedToggle(item),
-              _withVideoCodec(_trueColor),
-            ]),
+          card([
+            for (final item in advancedOptions.keys) _advancedToggle(item),
+            if (!remote._watching) _withVideoCodec(_trueColor),
+          ]),
         ];
       case 'Screen':
         final screen = pi.tryGetDisplayIfNotAllDisplay();
@@ -1718,10 +1772,12 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
               }),
           card([
             unavailable('Microphone', Icons.mic_none,
-                asSwitch: true, showReason: true),
-            unavailable('Show in the quick actions row', null,
                 asSwitch: true, showReason: true,
-                explanation: _chinese ? '开启后可在【操作】顶部快捷栏快速使用麦克风。' : null)
+                explanation: _chinese
+                    ? '将手机麦克风用作远端输入设备'
+                    : 'Use this microphone for remote input'),
+            unavailable('Show in the quick actions row', null,
+                asSwitch: true, showReason: true)
           ]),
         ];
       case 'Keyboard':
@@ -1742,23 +1798,10 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
         return [
           if (keyboardPage)
             card([
-              row('Input method', Icons.text_fields, tap: () {
-                if (!control || !inputAllowed) return;
-                open(null);
-                remote.openKeyboard();
-              }),
+              row('Input method', Icons.text_fields,
+                  tap: () => _requestKeyboard(inputMethod: true)),
               row('Computer keyboard', Icons.keyboard_outlined,
-                  reason: remote.inputModel.keyboardInputAllowed
-                      ? null
-                      : 'Not available',
-                  tap: remote.inputModel.keyboardInputAllowed
-                      ? () {
-                          if (control && inputAllowed &&
-                              remote.inputModel.keyboardInputAllowed) {
-                            open(null, showKeyboard: true);
-                          }
-                        }
-                      : null),
+                  tap: _requestKeyboard),
             ])
           else
             _mouseOptions(guide: true),
@@ -2312,7 +2355,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
     final tabs = Row(children: [
       tab('Input method', !visible, () {
         setState(modifiers.clear);
-        remote.openKeyboard();
+        _requestKeyboard(inputMethod: true);
       }),
       tab('Computer keyboard', visible, () {
         remote._dismissIosKeyboard();

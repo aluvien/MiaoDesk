@@ -281,11 +281,9 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
     return Tooltip(
       message: !allowed && !waiting && !connected
           ? _unavailableControl(translate('Voice call'))
-          : translate(waiting
-              ? 'Waiting'
-              : connected
-                  ? 'Stop voice call'
-                  : 'Voice call'),
+          : waiting
+              ? '${translate("Waiting")} · ${translate("Stop voice call")}'
+              : translate(connected ? 'Stop voice call' : 'Voice call'),
       child: TextButton(
         style: style,
         onPressed: waiting || connected
@@ -373,11 +371,47 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
                 Icons.usb,
                 translate('Peripherals'),
                 () => [
-                      if (keyboardAllowed)
-                        ..._KeyboardMenu(id: id, ffi: ffi).menuItems()
-                      else if (keyboardHint != null)
+                      if (keyboardAllowed) ...[
+                        _heading('Keyboard'),
+                        _unavailable(_label('Send system shortcuts to remote device',
+                            '发送系统快捷键到被控端')),
+                        if (MacSettingsWindow.canConfigureSessionShortcuts)
+                          MenuButton(
+                              ffi: ffi,
+                              child: Text(translate('Configure shortcuts...')
+                                  .replaceFirst(RegExp(r'\.{3}$'), '')),
+                              onPressed: () {
+                                if (!session.ffi.closed && model.keyboard) {
+                                  MacSettingsWindow.requestSessionShortcuts();
+                                }
+                              }),
+                      ] else if (keyboardHint != null)
                         _action(Icons.keyboard_outlined, 'Keyboard Settings',
                             null, disabledMessage: keyboardHint),
+                      if (cursorAllowed) ...[
+                        _heading('Mouse'),
+                        _SubmenuButton(
+                            ffi: ffi,
+                            child: Text(translate('Mouse mode')),
+                            menuChildren: [
+                              _unavailable(translate('Smart mouse')),
+                              _unavailable(_label('Use remote mouse', '使用被控端鼠标')),
+                              _unavailable(_label('Use local mouse', '使用主控端鼠标')),
+                            ]),
+                      ],
+                      if (voiceAllowed || inCall) ...[
+                        _heading('Microphone'),
+                        if (ffi.chatModel.voiceCallStatus.value ==
+                            VoiceCallStatus.connected)
+                          _voiceInputs(ffi)
+                        else
+                          _unavailable(translate('Audio Input Device'),
+                              reason: _label('Available during a voice call',
+                                  '语音通话接通后可选择麦克风')),
+                      ],
+                      const Divider(),
+                      if (keyboardAllowed)
+                        ..._KeyboardMenu(id: id, ffi: ffi).menuItems(),
                       if (cursorAllowed) cursorToggles(),
                     ],
                 disabledMessage: keyboardHint,
@@ -385,8 +419,22 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
             _group(
                 Icons.view_in_ar_outlined,
                 translate('Tools'),
-                () => _ControlMenu(id: id, ffi: ffi, state: widget.state)
-                    .menuItems(this.context)),
+                () => [
+                      if (keyboardVisible)
+                        _viewingMode(keyboardHint),
+                      _unavailable(translate('Show Toolbar')),
+                      const Divider(),
+                      ValueListenableBuilder<Timer?>(
+                        valueListenable: model.timerScreenshot,
+                        builder: (context, _, __) => Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: _ControlMenu(
+                                  id: id, ffi: ffi, state: widget.state)
+                              .menuItems(this.context),
+                        ),
+                      ),
+                    ]),
             _group(Icons.widgets_outlined, translate('More'), () => _more(displayAllowed)),
             const Divider(),
             _action(
@@ -536,9 +584,64 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
     ];
   }
 
+  String _label(String english, String chinese) =>
+      translate('Resolution') == '分辨率' ? chinese : english;
+
+  Widget _heading(String key) => Padding(
+      padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
+      child: Text(translate(key),
+          style: TextStyle(fontSize: 11, color: Theme.of(context).hintColor)));
+
+  Widget _unavailable(String label, {String? reason}) => Tooltip(
+      message: reason ?? translate('Not available in this version'),
+      child: MenuItemButton(onPressed: null, child: Text(label)));
+
+  Widget _viewingMode(String? disabledReason) {
+    final label = _label('Enable viewing mode', '启用观看模式');
+    if (disabledReason != null) {
+      return _unavailable(label, reason: disabledReason);
+    }
+    final menu = _KeyboardMenu(id: id, ffi: ffi);
+    return menu._viewModeOption(menu.viewMode(label: label));
+  }
+
   List<Widget> _window() => [
+        viewStyle(customPercent: _customPercent, controlCenter: true),
+        FutureBuilder<bool?>(
+          future: RdPlatformChannel.instance.sessionMiniWindow(),
+          builder: (context, snapshot) {
+            final label = translate('Mini window');
+            if (!snapshot.hasData) return _unavailable(label);
+            final enabled = SessionMiniWindow.canToggle(ffi);
+            return Tooltip(
+              message: enabled
+                  ? translate('Enter or exit mini window mode')
+                  : translate(stateGlobal.fullscreen.value
+                      ? 'Exit Fullscreen'
+                      : 'Restore'),
+              child: _controlCenterChoice(
+                selected: snapshot.data!,
+                shortcut: _controlCenterShortcut(
+                    context, kShortcutActionToggleMiniWindow),
+                onPressed: enabled ? () => SessionMiniWindow.toggle(ffi) : null,
+                child: Text(label),
+              ),
+            );
+          },
+        ),
+        _SubmenuButton(
+            ffi: ffi,
+            child: Text(_label('Opacity', '不透明度')),
+            menuChildren: [
+              _SessionSlider(
+                  key: const ValueKey('session-opacity'),
+                  label: _label('Opacity', '不透明度'),
+                  minimum: 30,
+                  read: RdPlatformChannel.instance.sessionWindowOpacity,
+                  write: RdPlatformChannel.instance.sessionWindowOpacity),
+            ]),
+        const Divider(),
         _screenAdjustor.adjustWindow(context),
-        viewStyle(customPercent: _customPercent),
         scrollStyle(() {
           if (mounted) setState(() {});
         }, Theme.of(context).colorScheme),
@@ -551,22 +654,26 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
       ];
 
   List<Widget> _quality() => [
-        futureBuilder(
-            future: toolbarImageQuality(context, id, ffi),
-            hasData: (data) => Column(children: [
-                  for (final item in data as List<TRadioMenu<String>>)
-                    RdoMenuButton<String>(
-                        value: item.value,
-                        groupValue: item.groupValue,
-                        shortcut: item.actionId,
-                        onChanged: item.onChanged,
-                        child: item.child,
-                        ffi: ffi)
-                ])),
-        codec(),
-        _displayToggles((action) =>
-            action == kShortcutActionToggleQualityMonitor ||
-            action == kShortcutActionToggleTrueColor),
+        ..._controlCenterQualityChoices(context, ffi, id),
+        _SubmenuButton(
+            ffi: ffi,
+            child: Text(translate('Advanced settings')),
+            menuChildren: [
+              futureBuilder(
+                  future: toolbarImageQuality(context, id, ffi),
+                  hasData: (data) => Column(children: [
+                        for (final item in data as List<TRadioMenu<String>>)
+                          RdoMenuButton<String>(
+                              value: item.value,
+                              groupValue: item.groupValue,
+                              shortcut: item.actionId,
+                              onChanged: item.onChanged,
+                              child: item.child,
+                              ffi: ffi)
+                      ])),
+              codec(),
+              _displayToggles((action) => action == kShortcutActionToggleTrueColor),
+            ]),
       ];
 
   Widget _displayToggles(bool Function(String?) include) => futureBuilder(
@@ -587,7 +694,9 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
         value: item.value,
         shortcut: viewOnly ? null : item.actionId,
         onChanged: item.onChanged,
-        child: item.child,
+        child: item.actionId == kShortcutActionToggleQualityMonitor
+            ? Text(_label('Show network status', '显示网络状态'))
+            : item.child,
         ffi: ffi);
     return viewOnly
         ? Tooltip(message: translate('Session is view only'), child: button)
@@ -596,7 +705,30 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
 
   List<Widget> _sound(bool canHear, bool voiceAllowed, String? audioHint) {
     final status = ffi.chatModel.voiceCallStatus.value;
+    final session = ffi;
+    final sid = session.sessionId;
+    bool available() => !session.closed && session.sessionId == sid &&
+        session.ffiModel.permissions['audio'] != false && _displayAllowed;
+    final volume = _label('Volume', '音量');
     return [
+      if (canHear)
+        _SessionSlider(
+            key: ValueKey(('playback-volume', sid)),
+            label: volume,
+            read: () async {
+              if (!available()) return null;
+              final value = await bind.sessionGetCommon(
+                  sessionId: sid, key: 'playback-volume', param: '');
+              return int.tryParse(value ?? '');
+            },
+            write: (value) async {
+              if (!available()) return null;
+              await bind.sessionSetCommon(
+                  sessionId: sid, key: 'playback-volume', value: value.toString());
+              return value;
+            })
+      else if (audioHint != null)
+        _unavailable(volume),
       if (audioHint != null)
         Tooltip(
             message: audioHint,
@@ -670,6 +802,10 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
     final hideStart =
         bind.mainGetLocalOption(key: kOptionHideRecordingButton) == 'Y';
     return [
+      if (displayAllowed)
+        _displayToggles((action) => action == kShortcutActionToggleQualityMonitor),
+      _unavailable(_label('Hide floating button in fullscreen', '全屏状态隐藏悬浮球')),
+      const Divider(),
       MenuButton(
           ffi: ffi,
           trailingIcon:

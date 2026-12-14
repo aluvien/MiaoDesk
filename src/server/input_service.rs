@@ -109,6 +109,61 @@ struct Input {
     y: i32,
 }
 
+#[cfg(any(target_os = "macos", test))]
+#[derive(Default)]
+struct MacMouseHolds(Vec<(i32, MouseButton)>);
+
+#[cfg(any(target_os = "macos", test))]
+impl MacMouseHolds {
+    fn press(&mut self, conn: i32, button: MouseButton) {
+        if !self.0.contains(&(conn, button)) {
+            self.0.push((conn, button));
+        }
+    }
+
+    fn release(&mut self, conn: i32, button: MouseButton) -> bool {
+        // A finger lifted after reconnect can send an up on the new connection.
+        let Some(index) = self.0.iter().position(|held| *held == (conn, button)) else {
+            return false;
+        };
+        self.0.swap_remove(index);
+        !self.0.iter().any(|held| held.1 == button)
+    }
+
+    fn release_session(&mut self, conn: i32, mut up: impl FnMut(MouseButton)) {
+        while let Some(&(_, button)) = self.0.iter().find(|held| held.0 == conn) {
+            if self.release(conn, button) {
+                up(button);
+            }
+        }
+    }
+}
+
+// Mouse injection and cleanup both run on the main dispatch queue.
+#[cfg(target_os = "macos")]
+thread_local! {
+    static MAC_MOUSE_HOLDS: std::cell::RefCell<MacMouseHolds> = Default::default();
+}
+
+#[cfg(target_os = "macos")]
+pub fn release_mac_mouse(conn: i32) {
+    QUEUE.exec_async(move || {
+        MAC_MOUSE_HOLDS.with(|held| {
+            held.borrow_mut().release_session(conn, |button| {
+                ENIGO.lock().unwrap().mouse_up(button);
+            });
+        });
+    });
+}
+
+// Quartz can still report the previous cursor position when a touch client
+// sends an absolute move and a button event together.
+#[cfg(any(target_os = "macos", test))]
+fn mac_button_position(last: Input, conn: i32, now: i64, relative: bool) -> Option<(i32, i32)> {
+    (!relative && last.conn == conn && (0..=32).contains(&(now - last.time)))
+        .then_some((last.x, last.y))
+}
+
 const KEY_CHAR_START: u64 = 9999;
 
 // XKB keycode for Insert key (evdev KEY_INSERT code 110 + 8 for XKB offset)
@@ -1315,6 +1370,35 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 }
             }
         }
+    }
+    #[cfg(target_os = "macos")]
+    if matches!(evt_type, MOUSE_TYPE_DOWN | MOUSE_TYPE_UP) {
+        let button = match buttons {
+            MOUSE_BUTTON_LEFT => MouseButton::Left,
+            MOUSE_BUTTON_RIGHT => MouseButton::Right,
+            MOUSE_BUTTON_WHEEL => MouseButton::Middle,
+            MOUSE_BUTTON_BACK => MouseButton::Back,
+            MOUSE_BUTTON_FORWARD => MouseButton::Forward,
+            _ => return,
+        };
+        let last = *LATEST_PEER_INPUT_CURSOR.lock().unwrap();
+        let pos = mac_button_position(last, conn, get_time(), is_relative_mouse_active(conn));
+        if evt_type == MOUSE_TYPE_DOWN {
+            let result = match pos {
+                Some(pos) => en.mouse_down_at(button, pos),
+                None => en.mouse_down(button),
+            };
+            if result.is_ok() {
+                MAC_MOUSE_HOLDS.with(|held| held.borrow_mut().press(conn, button));
+            }
+            allow_err!(result);
+        } else if MAC_MOUSE_HOLDS.with(|held| held.borrow_mut().release(conn, button)) {
+            match pos {
+                Some(pos) => en.mouse_up_at(button, pos),
+                None => en.mouse_up(button),
+            }
+        }
+        return;
     }
     match evt_type {
         MOUSE_TYPE_MOVE => {
@@ -2721,6 +2805,37 @@ lazy_static::lazy_static! {
         (ControlKey::Insert, true),
         (ControlKey::Delete, true),
     ].iter().map(|(a, b)| (a.value(), b.clone())).collect();
+}
+
+#[test]
+fn mac_mouse_disconnect_releases_only_unshared_buttons_once() {
+    let mut held = MacMouseHolds::default();
+    let mut released = Vec::new();
+    held.press(1, MouseButton::Left);
+    held.press(1, MouseButton::Left);
+    held.press(1, MouseButton::Right);
+    held.press(2, MouseButton::Right);
+    held.release_session(1, |b| released.push(b));
+    held.release_session(1, |b| released.push(b));
+    assert_eq!(released, [MouseButton::Left]);
+    assert!(!held.release(3, MouseButton::Left));
+    assert!(!held.release(1, MouseButton::Right));
+    held.release_session(2, |b| released.push(b));
+    assert_eq!(released, [MouseButton::Left, MouseButton::Right]);
+}
+
+#[test]
+fn mac_tap_uses_only_its_own_recent_absolute_move() {
+    let last = Input {
+        conn: 3,
+        time: 100,
+        x: 1329,
+        y: 703,
+    };
+    assert_eq!(mac_button_position(last, 3, 101, false), Some((1329, 703)));
+    assert_eq!(mac_button_position(last, 4, 101, false), None);
+    assert_eq!(mac_button_position(last, 3, 101, true), None);
+    assert_eq!(mac_button_position(last, 3, 200, false), None);
 }
 
 #[cfg(test)]

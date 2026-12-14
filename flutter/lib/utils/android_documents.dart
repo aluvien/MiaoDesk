@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../common.dart';
+import '../models/model.dart' show FfiModel;
 
 class AndroidDocuments {
   static const root = '/@rustdesk/';
@@ -18,14 +19,23 @@ class AndroidDocuments {
     return path.replaceFirst(RegExp(r'^/@rustdesk/tree/[^/]+/'), '');
   }
 
-  static Future<Map<String, dynamic>?> selectFolder({bool share = false}) async {
-    gFFI.ffiModel.beginAndroidDocumentPicker();
+  // A transfer opened from remote control has its own session and retry timer.
+  static AppLifecycleListener watchTransfer(FfiModel session) =>
+      AppLifecycleListener(
+        onPause: () => session.setAndroidRemotePaused(true),
+        onResume: () => session.setAndroidRemotePaused(false),
+      );
+
+  static Future<Map<String, dynamic>?> selectFolder(
+      {bool share = false, FfiModel? session}) async {
+    final owner = session ?? gFFI.ffiModel;
+    owner.beginAndroidDocumentPicker();
     try {
       final result = await gFFI.invokeMethodWithResult<String>(
           'document_folder', {'share': share});
       return result == null ? null : jsonDecode(result) as Map<String, dynamic>;
     } finally {
-      gFFI.ffiModel.endAndroidDocumentPicker();
+      owner.endAndroidDocumentPicker();
     }
   }
 

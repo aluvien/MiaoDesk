@@ -133,9 +133,13 @@ impl<T: InvokeUiSession> Remote<T> {
         receiver: mpsc::UnboundedReceiver<Data>,
         sender: mpsc::UnboundedSender<Data>,
     ) -> Self {
+        #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+        let audio_sender = handler.lc.read().unwrap().playback_volume.clone().start();
+        #[cfg(not(all(feature = "flutter", any(target_os = "macos", target_os = "windows"))))]
+        let audio_sender = crate::client::start_audio_thread();
         Self {
             handler,
-            audio_sender: crate::client::start_audio_thread(),
+            audio_sender,
             receiver,
             sender,
             read_jobs: Vec::new(),
@@ -1602,12 +1606,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 v.fps_control.inactive_counter = 0;
             }
         });
-        let custom_fps = self.handler.lc.read().unwrap().custom_fps.clone();
-        let custom_fps = custom_fps.lock().unwrap().clone();
-        let mut custom_fps = custom_fps.unwrap_or(30);
-        if custom_fps < 5 || custom_fps > 120 {
-            custom_fps = 30;
-        }
+        let custom_fps = self.handler.lc.read().unwrap().session_fps_limit();
         let inactive_threshold = 15;
         let max_queue_len = self
             .video_threads
@@ -3339,7 +3338,7 @@ mod tests {
             },
         );
 
-        for (manual_fps, expected) in [(None, 20), (Some(90), 90), (None, 20)] {
+        for (manual_fps, expected, limit) in [(None, 20, 30), (Some(90), 90, 90), (None, 20, 90)] {
             if let Some(fps) = manual_fps {
                 let lc = &remote.handler.lc;
                 let msg = lc.write().unwrap().set_custom_fps(fps, false);
@@ -3358,6 +3357,7 @@ mod tests {
                 .unwrap();
             let msg = Message::parse_from_bytes(&bytes).unwrap();
             assert_eq!(msg.misc().option().custom_fps, expected);
+            assert_eq!(remote.handler.lc.read().unwrap().session_fps_limit(), limit);
         }
     }
 }

@@ -15,6 +15,7 @@ import '../common/widgets/toolbar.dart'
         canManageVirtualDisplays,
         showVirtualDisplayMenu;
 import '../consts.dart';
+import '../utils/session_mini_window.dart';
 import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
 import 'chat_model.dart' show ChatModel, MessageKey, VoiceCallStatus;
 import '../desktop/widgets/tabbar_widget.dart' show DesktopTabController;
@@ -238,6 +239,7 @@ class ShortcutModel {
       includeViewModeShortcut: true,
       includeVoiceCallShortcut: !isWeb && !isIOS,
       excludedActions: Set.unmodifiable({
+        if (!isMacOS && !isWindows) kShortcutActionToggleMiniWindow,
         if (!isDesktop) ...[
           kShortcutActionOpenFileTransfer,
           kShortcutActionSwitchDisplayAll,
@@ -339,6 +341,11 @@ void registerSessionShortcutActions(
     ffi.shortcutModel.register(kShortcutActionToggleFullscreen, () {
       stateGlobal.setFullscreen(!stateGlobal.fullscreen.value);
     });
+  }
+
+  if (stateGlobal.usesSessionHeader) {
+    ffi.shortcutModel.register(kShortcutActionToggleMiniWindow,
+        () => SessionMiniWindow.toggle(ffi));
   }
 
   // Toggle Recording — desktop only here. Mobile already wires this through

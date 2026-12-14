@@ -1,7 +1,61 @@
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_hbb/mobile/session_keyboard.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  testWidgets('a held arrow returns to its original session across a dialog',
+      (tester) async {
+    final keys = MobileSessionKeys();
+    final remote = FocusNode();
+    final dialog = FocusNode();
+    final sent = <KeyEvent>[];
+    var allowed = true;
+    KeyEventResult route(KeyEvent event) => keys.route(event,
+        remoteFocused: remote.hasPrimaryFocus,
+        allowed: allowed,
+        release: sent.add);
+    FocusManager.instance.addEarlyKeyEventHandler(route);
+    addTearDown(() {
+      FocusManager.instance.removeEarlyKeyEventHandler(route);
+      remote.dispose();
+      dialog.dispose();
+    });
+    await tester.pumpWidget(Column(children: [
+      Focus(
+          focusNode: remote,
+          autofocus: true,
+          onKeyEvent: (_, e) {
+            sent.add(e);
+            return KeyEventResult.handled;
+          },
+          child: const SizedBox()),
+      Focus(focusNode: dialog, child: const SizedBox()),
+    ]));
+    await tester.pump();
+    const arrow = LogicalKeyboardKey.arrowRight;
+    await tester.sendKeyDownEvent(arrow);
+    dialog.requestFocus();
+    await tester.pump();
+    await tester.sendKeyUpEvent(arrow);
+    expect(sent, [isA<KeyDownEvent>(), isA<KeyUpEvent>()]);
+    sent.clear();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyDownEvent(arrow);
+    remote.requestFocus();
+    await tester.pump();
+    await tester.sendKeyRepeatEvent(arrow);
+    await tester.sendKeyUpEvent(arrow);
+    expect(sent, isEmpty);
+    await tester.sendKeyDownEvent(arrow);
+    dialog.requestFocus();
+    await tester.pump();
+    allowed = false;
+    await tester.sendKeyUpEvent(arrow);
+    expect(sent, [isA<KeyDownEvent>()]);
+  });
+
   test('iOS never turns discarded input padding into remote deletions', () {
     final padding = '1' * 1024;
     expect(iosSessionEdit(padding, '你好'), (backspaces: 0, text: '你好'));

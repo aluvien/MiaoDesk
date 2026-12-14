@@ -205,9 +205,69 @@ class MainFlutterWindow: NSWindow {
 
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
+        var originalWindow: (frame: NSRect, level: NSWindow.Level)?
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
+                case "sessionMiniWindow":
+                    guard Thread.isMainThread, let window = registrar.view?.window,
+                          window !== self else {
+                        result(nil)
+                        return
+                    }
+                    guard let argument = call.arguments else {
+                        result(originalWindow != nil)
+                        return
+                    }
+                    guard let number = argument as? NSNumber,
+                          ["i", "q"].contains(String(cString: number.objCType)),
+                          let height = number as? Int else {
+                        result(nil)
+                        return
+                    }
+                    if height == 0 {
+                        if let original = originalWindow {
+                            guard !window.styleMask.contains(.fullScreen) else {
+                                result(nil)
+                                return
+                            }
+                            window.level = original.level
+                            window.setFrame(original.frame, display: true)
+                            originalWindow = nil
+                        }
+                        result(false)
+                        return
+                    }
+                    guard (200...550).contains(height), !window.isMiniaturized,
+                          !window.styleMask.contains(.fullScreen), window.isVisible,
+                          let area = window.screen?.visibleFrame else {
+                        result(nil)
+                        return
+                    }
+                    if originalWindow == nil {
+                        originalWindow = (window.frame, window.level)
+                    }
+                    let frame = NSRect(x: area.maxX - 480 - 16, y: area.maxY - CGFloat(height) - 16,
+                                       width: 480, height: CGFloat(height))
+                    window.setFrame(frame, display: true)
+                    window.level = .floating
+                    result(true)
+                case "sessionWindowOpacity":
+                    guard Thread.isMainThread, let window = registrar.view?.window,
+                          window !== self else {
+                        result(nil)
+                        return
+                    }
+                    if let argument = call.arguments {
+                        guard let number = argument as? NSNumber,
+                              ["i", "q"].contains(String(cString: number.objCType)),
+                              let percent = number as? Int, (30...100).contains(percent) else {
+                            result(nil)
+                            return
+                        }
+                        window.alphaValue = CGFloat(percent) / 100
+                    }
+                    result(Int((window.alphaValue * 100).rounded()))
                 case "enableSessionHover":
                     registrar.view?.window?.acceptsMouseMovedEvents = true
                     result(nil)

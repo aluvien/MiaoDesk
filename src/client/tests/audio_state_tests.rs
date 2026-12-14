@@ -126,3 +126,23 @@ fn identical_format_failure_preserves_playback_and_resampler_history() {
 fn drain_audio(handler: &AudioHandler) -> Vec<f32> {
     handler.audio_buffer.0.lock().unwrap().pop_iter().collect()
 }
+
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+#[test]
+fn volume_scales_only_this_connections_decoded_samples() {
+    let volume = super::session_volume::PlaybackVolume::default();
+    let other = super::session_volume::PlaybackVolume::default();
+    let playback = volume.clone();
+    let (mut handler, _) = active_handler(OUTPUT_RATE);
+    let (mut reference, _) = active_handler(OUTPUT_RATE);
+    for (setting, gain) in [("50", 0.5), ("101", 0.5), ("0", 0.0), ("100", 1.0)] {
+        volume.set(setting);
+        let frame = audio_frame();
+        handler.handle_frame_at_volume(frame.clone(), playback.get());
+        reference.handle_frame_at_volume(frame, other.get());
+        let full = drain_audio(&reference);
+        assert!(full.iter().any(|sample| sample.abs() > 0.01));
+        let expected: Vec<_> = full.iter().map(|sample| sample * gain).collect();
+        assert_eq!(drain_audio(&handler), expected);
+    }
+}

@@ -85,6 +85,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
   FileDirectory get currentDir => currentFileController.directory.value;
   DirectoryOptions get currentOptions => currentFileController.options.value;
   final _uniqueKey = UniqueKey();
+  AppLifecycleListener? _androidLifecycle;
 
   Future<T> _runAndroidDocumentPicker<T>(Future<T> Function() action) async {
     _ffi.ffiModel.beginAndroidDocumentPicker();
@@ -157,7 +158,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
     try {
       final path = workspace
           ? await AndroidDocuments.workspace()
-          : (await AndroidDocuments.selectFolder())?['path'] as String?;
+          : (await AndroidDocuments.selectFolder(session: _ffi.ffiModel))?['path'] as String?;
       if (path == null || !mounted) return;
       final previousHome = model.localController.homePath;
       model.localController.homePath = path;
@@ -284,6 +285,9 @@ class _FileManagerPageState extends State<FileManagerPage> {
   @override
   void initState() {
     super.initState();
+    if (isAndroid) {
+      _androidLifecycle = AndroidDocuments.watchTransfer(_ffi.ffiModel);
+    }
     if (widget.fromRemote) {
       _ffi.dialogManager.closeSession = _returnToRemote;
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -340,6 +344,7 @@ class _FileManagerPageState extends State<FileManagerPage> {
 
   @override
   void dispose() {
+    _androidLifecycle?.dispose();
     if (widget.fromRemote) {
       _ffi.closed = true;
       _ffi.dialogManager.dismissAll();

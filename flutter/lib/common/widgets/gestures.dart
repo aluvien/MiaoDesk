@@ -315,6 +315,10 @@ class HoldTapMoveGestureRecognizer extends GestureRecognizer {
         }
       }
     } else if (event is PointerCancelEvent) {
+      if (_isStart && event.pointer == _secondTap?.pointer &&
+          onHoldDragCancel == null) {
+        onHoldDragEnd?.call(DragEndDetails());
+      }
       _reject(tracker);
     }
   }

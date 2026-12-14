@@ -94,6 +94,8 @@ use crate::ui_session_interface::SessionPermissionConfig;
 pub use super::lang::*;
 
 mod login_method;
+#[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+mod session_volume;
 
 #[cfg(not(target_os = "linux"))]
 mod audio_playback;
@@ -2502,6 +2504,11 @@ impl AudioHandler {
     /// Handle audio frame and play it.
     #[inline]
     pub fn handle_frame(&mut self, frame: AudioFrame) {
+        self.handle_frame_at_volume(frame, 100);
+    }
+
+    #[inline]
+    fn handle_frame_at_volume(&mut self, frame: AudioFrame, volume: u8) {
         #[cfg(not(target_os = "linux"))]
         self.playback_status.report_errors();
         #[cfg(not(target_os = "linux"))]
@@ -2528,6 +2535,12 @@ impl AudioHandler {
             };
             let channels = self.channels;
             let n = decoded_frames * channels as usize;
+            if volume < 100 {
+                let gain = f32::from(volume) / 100.0;
+                for sample in &mut buffer[..n] {
+                    *sample *= gain;
+                }
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 let config = DecodedAudioConfig {
@@ -2878,6 +2891,8 @@ pub struct LoginConfigHandler {
     pub save_ab_password_to_recent: bool, // true: connected with ab password
     pub other_server: Option<(String, String, String)>,
     pub custom_fps: Arc<Mutex<Option<usize>>>,
+    #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
+    pub(crate) playback_volume: session_volume::PlaybackVolume,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
     pub selected_windows_session_id: Option<u32>,
@@ -3611,6 +3626,14 @@ impl LoginConfigHandler {
         self.save_config(config);
     }
 
+    pub(crate) fn session_fps_limit(&self) -> usize {
+        self.custom_fps
+            .lock()
+            .unwrap()
+            .filter(|fps| (5..=120).contains(fps))
+            .unwrap_or(30)
+    }
+
     /// Create a [`Message`] for saving custom fps.
     ///
     /// # Arguments
@@ -4170,6 +4193,10 @@ pub fn start_video_thread<F, T>(
 /// Start an audio thread
 /// Return a audio [`MediaSender`]
 pub fn start_audio_thread() -> MediaSender {
+    audio_thread(AudioHandler::handle_frame)
+}
+
+fn audio_thread(play: impl Fn(&mut AudioHandler, AudioFrame) + Send + 'static) -> MediaSender {
     let (audio_sender, audio_receiver) = mpsc::channel::<MediaData>();
     std::thread::spawn(move || {
         let mut audio_handler = AudioHandler::default();
@@ -4181,7 +4208,7 @@ pub fn start_audio_thread() -> MediaSender {
             if let Ok(data) = received {
                 match data {
                     MediaData::AudioFrame(af) => {
-                        audio_handler.handle_frame(*af);
+                        play(&mut audio_handler, *af);
                     }
                     MediaData::AudioFormat(f) => {
                         log::debug!("recved audio format, sample rate={}", f.sample_rate);

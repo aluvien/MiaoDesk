@@ -1585,6 +1585,39 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
     select_server_uid_for_user_main_ipc(&server_uids, active_uid(), prefer_root)
 }
 
+#[cfg(target_os = "macos")]
+#[derive(Debug)]
+pub(crate) struct MainProfileUnverified;
+
+#[cfg(target_os = "macos")]
+impl std::fmt::Display for MainProfileUnverified {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Could not verify the main IPC configuration directory")
+    }
+}
+
+// The user socket is keyed by UID, even when two apps use different homes.
+// Check the existing SystemInfo reply on this socket before reading or writing settings.
+#[cfg(target_os = "macos")]
+async fn verify_main_profile<T: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut ConnectionTmpl<T>,
+    ms_timeout: u64,
+) -> ResultType<()> {
+    conn.send(&Data::SystemInfo(None)).await?;
+    let Some(Data::SystemInfo(Some(info))) = conn.next_timeout(ms_timeout).await? else {
+        bail!("Missing main IPC profile");
+    };
+    let file = Config::file();
+    let Some(path) = file.to_str().filter(|_| file.is_absolute()) else {
+        bail!("Missing local configuration path");
+    };
+    let suffix = format!(", config: {path}, username: {}", crate::username());
+    if !info.starts_with("log_path: ") || !info.ends_with(&suffix) {
+        bail!("Main IPC profile differs from the local profile");
+    }
+    Ok(())
+}
+
 pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmpl<ConnClient>> {
     #[cfg(windows)]
     if is_windows_main_or_service_ipc(postfix) {
@@ -1609,6 +1642,14 @@ pub async fn connect(ms_timeout: u64, postfix: &str) -> ResultType<ConnectionTmp
             return unix_credentials::verified_main(ms_timeout, uid).await;
         }
         let path = Config::ipc_path(postfix);
+        #[cfg(target_os = "macos")]
+        if postfix.is_empty() && !crate::platform::is_root() {
+            let mut conn = connect_with_path(ms_timeout, &path).await?;
+            verify_main_profile(&mut conn, ms_timeout)
+                .await
+                .map_err(|err| err.context(MainProfileUnverified))?;
+            return Ok(conn);
+        }
         return connect_with_path(ms_timeout, &path).await;
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2639,5 +2680,28 @@ mod test {
     #[test]
     fn test_select_server_uid_fails_when_multiple_servers_are_ambiguous() {
         assert!(select_server_uid_for_user_main_ipc(&[501, 502], None, false).is_err());
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[tokio::test]
+async fn mac_main_ipc_rejects_another_home_before_sync() {
+    for same_home in [false, true] {
+        let (a, b) = tokio::io::duplex(4096);
+        let mut client = ConnectionTmpl::new(a);
+        let mut server = ConnectionTmpl::new(b);
+        let file = Config::file();
+        let peer_file = if same_home {
+            file.clone()
+        } else {
+            file.join("another-home/RustDesk.toml")
+        };
+        let reply = async {
+            assert!(matches!(server.next().await.unwrap(), Some(Data::SystemInfo(None))));
+            let info = format!("log_path: /logs, config: {}, username: {}", peer_file.display(), crate::username());
+            server.send(&Data::SystemInfo(Some(info))).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(verify_main_profile(&mut client, 1000), reply);
+        assert_eq!(result.is_ok(), same_home);
     }
 }

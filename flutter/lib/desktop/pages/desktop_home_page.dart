@@ -4,6 +4,7 @@ import 'dart:convert';
 
 import 'package:auto_size_text/auto_size_text.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_hbb/common/favorite_device_details.dart';
 import 'package:flutter_hbb/common/miaodesk_release.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart' hide Dialog;
@@ -879,6 +880,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         windowOnTop(null);
       } else if (call.method == 'hasStatusMenu') {
         return DesktopHomePage.hasStatusMenu;
+      } else if (call.method == MacSettingsWindow.sessionShortcutsMethod) {
+        await MacSettingsWindow.openSessionShortcuts();
       } else if (call.method == kWindowRefreshCurrentUser) {
         gFFI.userModel.refreshCurrentUser();
       } else if (call.method == kWindowGetScreenList) {

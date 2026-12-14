@@ -115,6 +115,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   StreamSubscription<bool>? keyboardSubscription;
   final FocusNode _mobileFocusNode = FocusNode();
   final FocusNode _physicalFocusNode = FocusNode();
+  late final _sessionKeys = gFFI.ffiModel.mobileSessionKeys;
   var _showEdit = false; // use soft keyboard
   bool _showInputShortcuts = false;
 
@@ -179,7 +180,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _initSessionInput() {
     WakelockManager.enable(_uniqueKey);
     _physicalFocusNode.requestFocus();
-    HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
+    if ((isIOS || isAndroid) && !isWeb) {
+      FocusManager.instance.addEarlyKeyEventHandler(_routePhysicalKey);
+    } else {
+      HardwareKeyboard.instance.addHandler(_handleLocalKeyEvent);
+    }
     if (!_watching) gFFI.inputModel.listenToMouse(true);
     if (isIOS || isAndroid) {
       gFFI.ffiModel.addListener(_checkKeyboardAccess);
@@ -271,7 +276,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     if (!_iosSessionStarted) return;
     _iosSessionStarted = false;
     gFFI.ffiModel.removeListener(_checkKeyboardAccess);
-    HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
+    _stopSessionKeys();
     _timer?.cancel();
     _iosKeyboardWorkaroundTimer?.cancel();
     unawaited(keyboardSubscription?.cancel());
@@ -308,7 +313,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     if (isAndroid) gFFI.ffiModel.removeListener(_checkKeyboardAccess);
-    HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
+    _stopSessionKeys();
     // Close the session up-front. `gFFI.close()` below only calls `sessionClose`
     // after several awaits (canvas save, image update, the `enable_soft_keyboard`
     // platform call), so if the app is backgrounded while this page is disposing,
@@ -346,6 +351,11 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // A visible Android picture-in-picture session stays inactive, not paused.
+    if (isAndroid && gFFI.id == widget.id &&
+        (state == AppLifecycleState.paused || state == AppLifecycleState.resumed)) {
+      gFFI.ffiModel.setAndroidRemotePaused(state == AppLifecycleState.paused);
+    }
     if (state == AppLifecycleState.resumed) {
       trySyncClipboard();
     }
@@ -474,6 +484,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   void _checkKeyboardAccess() {
     if (!inputModel.keyboardPerm || inputModel.isViewOnly) {
+      _sessionKeys.clear();
       // Touch shortcuts and physical keys share the same modifier flags.
       final keyboard = HardwareKeyboard.instance;
       if (!keyboard.isControlPressed) inputModel.ctrl = false;
@@ -719,6 +730,12 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
                             child: Stack(fit: StackFit.expand, children: [
                               ImagePaint(ffiModel: model),
                               if (showCursorPaint) CursorPaint(widget.id),
+                              Positioned(
+                                top: 10,
+                                right: 10,
+                                child: IgnorePointer(
+                                    child: QualityMonitor(gFFI.qualityMonitorModel)),
+                              ),
                             ]))
                         // A peer update can rebuild this page between a mouse
                         // click and the first touch. Keep both input paths ready.
@@ -827,6 +844,26 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
             )),
           )),
     );
+  }
+
+  void _stopSessionKeys() {
+    if ((isIOS || isAndroid) && !isWeb) {
+      FocusManager.instance.removeEarlyKeyEventHandler(_routePhysicalKey);
+      _sessionKeys.clear();
+    } else {
+      HardwareKeyboard.instance.removeHandler(_handleLocalKeyEvent);
+    }
+  }
+
+  KeyEventResult _routePhysicalKey(KeyEvent event) {
+    final allowed = _canUseRemoteKeyboard && gFFI.ffiModel.pi.isSet.value;
+    if (!allowed && event is KeyUpEvent) {
+      inputModel.handleKeyUpEventModifiers(event);
+    }
+    return _sessionKeys.route(event,
+        remoteFocused: _physicalFocusNode.hasPrimaryFocus,
+        allowed: allowed,
+        release: inputModel.handleKeyEvent);
   }
 
   bool _handleLocalKeyEvent(KeyEvent event) => !_inFileTransfer &&

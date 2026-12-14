@@ -53,6 +53,18 @@ impl crate::TraitCapturer for Capturer {
                 match frame {
                     Some(mut frame) => {
                         crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
+                        // The comparison snapshot already owns the pixels until the next capture.
+                        if let Some((stride, len)) = frame.packed_bgra_layout(self.height()) {
+                            return Ok(Frame::PixelBuffer(PixelBuffer {
+                                width: self.width(),
+                                height: self.height(),
+                                source: PixelSource::Bytes {
+                                    data: &self.saved_raw_data[..len],
+                                    pixfmt: Pixfmt::BGRA,
+                                    stride,
+                                },
+                            }));
+                        }
                         frame.surface_to_bgra(self.height());
                         Ok(Frame::PixelBuffer(PixelBuffer {
                             source: PixelSource::Screen(frame),

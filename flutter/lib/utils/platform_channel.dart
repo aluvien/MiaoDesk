@@ -16,6 +16,42 @@ class RdPlatformChannel {
   final MethodChannel _hostMethodChannel =
       MethodChannel("org.rustdesk.rustdesk/host");
 
+  Future<bool?> sessionMiniWindow([int? height]) async {
+    if (!(isMacOS || isWindows) ||
+        kWindowId == null ||
+        desktopType != DesktopType.remote ||
+        (height != null && height != 0 && (height < 200 || height > 550))) {
+      return null;
+    }
+    try {
+      final value = await _hostMethodChannel.invokeMethod<Object>(
+          'sessionMiniWindow', height);
+      return value is bool ? value : null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
+  Future<int?> sessionWindowOpacity([int? percent]) async {
+    if (!(isMacOS || isWindows) ||
+        kWindowId == null ||
+        desktopType != DesktopType.remote ||
+        (percent != null && (percent < 30 || percent > 100))) {
+      return null;
+    }
+    try {
+      final value = await _hostMethodChannel.invokeMethod<Object>(
+          'sessionWindowOpacity', percent);
+      return value is int && value >= 30 && value <= 100 ? value : null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// Bump the position of the mouse cursor, if applicable
   Future<bool> bumpMouse({required int dx, required int dy}) async {
     // No debug output; this call is too chatty.

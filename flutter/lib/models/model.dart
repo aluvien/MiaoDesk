@@ -42,6 +42,7 @@ import '../common.dart';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
 import '../mobile/device_cover.dart';
+import '../mobile/session_keyboard.dart' show MobileSessionKeys;
 import '../mobile/widgets/ios_first_frame_actions.dart';
 import 'input_model.dart';
 import 'platform_model.dart';
@@ -116,6 +117,7 @@ class FfiModel with ChangeNotifier {
 
   var _inputBlocked = false;
   final _permissions = <String, bool>{};
+  late final mobileSessionKeys = MobileSessionKeys();
   bool? _secure;
   bool? _direct;
   bool _touchMode = false;
@@ -125,7 +127,8 @@ class FfiModel with ChangeNotifier {
   var _reconnects = 1;
   DateTime? _offlineReconnectStartTime;
   bool _androidDocumentPickerActive = false;
-  bool _androidDocumentPickerInterruptedConnection = false;
+  bool _androidRemotePaused = false;
+  bool _androidRetryPending = false;
   bool _viewOnly = false;
   bool _showMyCursor = false;
   WeakReference<FFI> parent;
@@ -136,7 +139,7 @@ class FfiModel with ChangeNotifier {
   RxBool waitForFirstImage = true.obs;
   bool isRefreshing = false;
 
-  Timer? timerScreenshot;
+  final timerScreenshot = ValueNotifier<Timer?>(null);
 
   Rect? get rect => _rect;
   bool get isOriginalResolutionSet =>
@@ -264,11 +267,17 @@ class FfiModel with ChangeNotifier {
     _timer?.cancel();
     _timer = null;
     _androidDocumentPickerActive = false;
-    _androidDocumentPickerInterruptedConnection = false;
+    _androidRemotePaused = false;
+    _androidRetryPending = false;
     resetRestartReconnectState();
     clearPermissions();
     waitForImageTimer?.cancel();
-    timerScreenshot?.cancel();
+    _clearScreenshotTimer();
+  }
+
+  void _clearScreenshotTimer() {
+    timerScreenshot.value?.cancel();
+    timerScreenshot.value = null;
   }
 
   setConnectionType(
@@ -368,8 +377,13 @@ class FfiModel with ChangeNotifier {
           debugPrint('Unable to cache device wallpaper: ${e.runtimeType}');
         }
       } else if (name == 'connection_ready') {
+        _androidRetryPending = false;
         // Native mobile sessions reuse the monitor, including on relay retries.
-        if (isMobile && !isWeb) parent.target?.qualityMonitorModel.resetReadings();
+        if (isMobile && !isWeb) {
+          // A key held across reconnect belongs to the previous transport.
+          mobileSessionKeys.clear();
+          parent.target?.qualityMonitorModel.resetReadings();
+        }
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -516,8 +530,7 @@ class FfiModel with ChangeNotifier {
 
   _handleScreenshot(
       Map<String, dynamic> evt, SessionID sessionId, String peerId) {
-    timerScreenshot?.cancel();
-    timerScreenshot = null;
+    _clearScreenshotTimer();
     final msg = evt['msg'] ?? '';
     final msgBoxType = 'custom-nook-nocancel-hasclose';
     final msgBoxTitle = 'Take screenshot';
@@ -927,17 +940,6 @@ class FfiModel with ChangeNotifier {
     final text = evt['text'];
     final link = evt['link'];
 
-    // The peer-gone detector reconnects under `restarting-show` rather than an error title, so
-    // it needs naming here too. By its own title, not the type: an explicitly restarted remote
-    // device reaches the same type from a path this change does not touch.
-    if (isAndroid &&
-        _androidDocumentPickerActive &&
-        (title == 'Connection Error' ||
-            (type == 'restarting-show' && title == 'Connecting...'))) {
-      _androidDocumentPickerInterruptedConnection = true;
-      return;
-    }
-
     // Disable relative mouse mode on any error-type message to ensure cursor is released.
     // This includes connection errors, session-ending messages, elevation errors, etc.
     // Safety: releasing pointer lock on errors prevents the user from being stuck.
@@ -946,6 +948,13 @@ class FfiModel with ChangeNotifier {
         type == 'restarting' ||
         (type is String && type.contains('error'))) {
       parent.target?.inputModel.setRelativeMouseMode(false);
+    }
+
+    if (_androidRemotePaused || _androidDocumentPickerActive) {
+      _androidRetryPending = (type == 'error' &&
+              title == 'Connection Error' && evt['hasRetry'] == 'true') ||
+          (type == 'restarting-show' && title == 'Connecting...');
+      if (_androidRetryPending) return;
     }
 
     if (type == 're-input-password') {
@@ -1022,20 +1031,35 @@ class FfiModel with ChangeNotifier {
   }
 
   void beginAndroidDocumentPicker() {
-    if (!isAndroid) return;
     _androidDocumentPickerActive = true;
-    _androidDocumentPickerInterruptedConnection = false;
+    _updateAndroidRetry();
   }
 
   void endAndroidDocumentPicker() {
-    if (!isAndroid) return;
     _androidDocumentPickerActive = false;
-    if (!_androidDocumentPickerInterruptedConnection ||
-        parent.target?.closed == true) {
+    _updateAndroidRetry();
+  }
+
+  void setAndroidRemotePaused(bool paused) {
+    _androidRemotePaused = paused;
+    _updateAndroidRetry();
+  }
+
+  // Android can deliver the picker result either before or after resume.
+  void _updateAndroidRetry() {
+    if (_androidRemotePaused || _androidDocumentPickerActive) {
+      // The foreground retry countdown may have started just before pause.
+      if (_timer?.isActive == true) {
+        _timer?.cancel();
+        _androidRetryPending = true;
+      }
       return;
     }
-    _androidDocumentPickerInterruptedConnection = false;
-    reconnect(parent.target!.dialogManager, sessionId, false);
+    if (!_androidRetryPending) return;
+    _androidRetryPending = false;
+    final ffi = parent.target;
+    if (ffi == null || ffi.closed) return;
+    reconnect(ffi.dialogManager, sessionId, false);
   }
 
   /// Auto-retry check for "Remote desktop is offline" error.
@@ -2042,13 +2066,21 @@ class ImageModel with ChangeNotifier {
     _webDecodingRgba = false;
   }
 
-  onRgba(int display, Uint8List rgba) async {
+  Future<void> onRgba(int display, Uint8List rgba) async {
+    var released = false;
+    void release() {
+      released = true;
+      platformFFI.nextRgba(sessionId, display);
+    }
+
     try {
-      await decodeAndUpdate(display, rgba);
+      await decodeAndUpdate(display, rgba,
+          onPixelsCopied: isAndroid ? release : null);
     } catch (e) {
       debugPrint('onRgba error: $e');
+    } finally {
+      if (!released) release();
     }
-    platformFFI.nextRgba(sessionId, display);
   }
 
   // web only: image already created from a decoded WebCodecs frame
@@ -2058,7 +2090,7 @@ class ImageModel with ChangeNotifier {
   }
 
   Future<bool> decodeAndUpdate(int display, Uint8List rgba,
-      {bool Function()? isCurrentSession}) async {
+      {bool Function()? isCurrentSession, VoidCallback? onPixelsCopied}) async {
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
     if (isCurrentSession != null && (rect == null || rect.isEmpty)) return false;
@@ -2069,6 +2101,7 @@ class ImageModel with ChangeNotifier {
       isWeb | isWindows | isLinux
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
+      onPixelsCopied: onPixelsCopied,
     );
     if (parent.target?.id != pid || isCurrentSession?.call() == false) {
       image?.dispose();
@@ -4022,10 +4055,13 @@ class QualityMonitorModel with ChangeNotifier {
     final show = await bind.sessionGetToggleOption(
             sessionId: sessionId, arg: 'show-quality-monitor') ==
         true;
-    if (_show != show) {
-      _show = show;
-      notifyListeners();
-    }
+    setMonitorVisible(show);
+  }
+
+  void setMonitorVisible(bool visible) {
+    if (_show == visible) return;
+    _show = visible;
+    notifyListeners();
   }
 
   updateQualityStatus(Map<String, dynamic> evt) {
@@ -4350,6 +4386,7 @@ class FFI {
     final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
     late final StreamSubscription<EventToUI> subscription;
     var peerInfoGeneration = 0;
+    Future<void>? androidFrame;
     bool isCurrentIosSession() => !closed && _iosSessionEvents == subscription;
     // Preserved for the rgba data.
     subscription = stream.listen((message) {
@@ -4405,6 +4442,12 @@ class FFI {
           }
         } else if (message is EventToUI_Rgba) {
           final display = message.field0;
+          // Rust can fill its one pending slot while Flutter finishes the last
+          // image. Wait before borrowing that slot so frames stay in order.
+          if (isAndroid && androidFrame != null) {
+            await androidFrame;
+            if (closed) return;
+          }
           // Fetch the image buffer from rust codes.
           final sz = platformFFI.getRgbaSize(sessionId, display);
           if (sz == 0) {
@@ -4433,7 +4476,9 @@ class FFI {
               }
             } else {
               onEvent2UIRgba();
-              await imageModel.onRgba(display, rgba);
+              final frame = imageModel.onRgba(display, rgba);
+              if (isAndroid) androidFrame = frame;
+              await frame;
             }
           } else {
             platformFFI.nextRgba(sessionId, display);

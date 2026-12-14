@@ -12,6 +12,7 @@
 #include <flutter/method_channel.h>
 #include <flutter/standard_method_codec.h>
 
+#include <flutter_windows.h>
 #include <windows.h>
 
 #include <optional>
@@ -78,6 +79,157 @@ void ForceChildRefresh(HWND child) {
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_FRAMECHANGED);
   SetWindowPos(child, nullptr, 0, 0, width, height,
                SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOMOVE | SWP_FRAMECHANGED);
+}
+
+bool SetSessionStyle(HWND window, LONG_PTR style) {
+  SetLastError(ERROR_SUCCESS);
+  return SetWindowLongPtr(window, GWL_EXSTYLE, style) != 0 ||
+         GetLastError() == ERROR_SUCCESS;
+}
+
+std::optional<int> SessionWindowOpacity(HWND window, const flutter::EncodableValue* args,
+                                        bool& added_layer) {
+  SetLastError(ERROR_SUCCESS);
+  const LONG_PTR style = GetWindowLongPtr(window, GWL_EXSTYLE);
+  if (!style && GetLastError() != ERROR_SUCCESS) {
+    return std::nullopt;
+  }
+  const bool layered = (style & WS_EX_LAYERED) != 0;
+  COLORREF key = 0;
+  BYTE alpha = 255;
+  DWORD flags = 0;
+  if (layered && !GetLayeredWindowAttributes(window, &key, &alpha, &flags)) {
+    return std::nullopt;
+  }
+  if (!args || std::holds_alternative<std::monostate>(*args)) {
+    return (flags & LWA_ALPHA) ? (alpha * 100 + 127) / 255 : 100;
+  }
+  const auto* percent = std::get_if<int>(args);
+  if (!percent || *percent < 30 || *percent > 100) {
+    return std::nullopt;
+  }
+  if (*percent == 100 && (!layered || (added_layer && !(flags & LWA_COLORKEY)))) {
+    if (layered && !SetSessionStyle(window, style & ~WS_EX_LAYERED)) {
+      return std::nullopt;
+    }
+    added_layer = false;
+  } else {
+    if (!layered) {
+      if (!SetSessionStyle(window, style | WS_EX_LAYERED)) {
+        return std::nullopt;
+      }
+      added_layer = true;
+    }
+    const BYTE value = static_cast<BYTE>((*percent * 255 + 50) / 100);
+    if (!SetLayeredWindowAttributes(window, key, value, flags | LWA_ALPHA)) {
+      if (!layered && SetSessionStyle(window, style)) {
+        added_layer = false;
+      }
+      return std::nullopt;
+    }
+  }
+  return SessionWindowOpacity(window, nullptr, added_layer);
+}
+
+struct SessionWindowFrame {
+  RECT rect;
+  bool topmost;
+};
+
+std::optional<bool> SessionMiniWindow(HWND window,
+                                      const flutter::EncodableValue* args,
+                                      std::optional<SessionWindowFrame>& saved) {
+  if (!args || std::holds_alternative<std::monostate>(*args)) {
+    return saved.has_value();
+  }
+  const auto* height = std::get_if<int>(args);
+  if (!height) {
+    return std::nullopt;
+  }
+  constexpr UINT flags = SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+  if (*height == 0) {
+    if (saved) {
+      const RECT& rect = saved->rect;
+      if (!SetWindowPos(window, saved->topmost ? HWND_TOPMOST : HWND_NOTOPMOST,
+                        rect.left, rect.top, rect.right - rect.left,
+                        rect.bottom - rect.top, flags)) {
+        return std::nullopt;
+      }
+      saved.reset();
+    }
+    return false;
+  }
+  if (*height < 200 || *height > 550 || IsIconic(window) || IsZoomed(window)) {
+    return std::nullopt;
+  }
+  const HMONITOR monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+  MONITORINFO info{};
+  info.cbSize = sizeof(info);
+  if (!monitor || !GetMonitorInfo(monitor, &info)) {
+    return std::nullopt;
+  }
+  const int dpi = static_cast<int>(FlutterDesktopGetDpiForMonitor(monitor));
+  if (dpi <= 0) {
+    return std::nullopt;
+  }
+  SessionWindowFrame original{};
+  if (!saved) {
+    SetLastError(ERROR_SUCCESS);
+    const LONG_PTR style = GetWindowLongPtr(window, GWL_EXSTYLE);
+    if ((!style && GetLastError() != ERROR_SUCCESS) ||
+        !GetWindowRect(window, &original.rect)) {
+      return std::nullopt;
+    }
+    original.topmost = (style & WS_EX_TOPMOST) != 0;
+  }
+  const int width = MulDiv(480, dpi, 96);
+  const int inset = MulDiv(16, dpi, 96);
+  if (!SetWindowPos(window, HWND_TOPMOST, info.rcWork.right - width - inset,
+                    info.rcWork.top + inset, width, MulDiv(*height, dpi, 96),
+                    flags)) {
+    return std::nullopt;
+  }
+  if (!saved) {
+    saved = original;
+  }
+  return true;
+}
+
+void RegisterSessionOpacity(flutter::FlutterViewController* controller) {
+  const HWND view = controller->view()->GetNativeWindow();
+  const HWND window = GetAncestor(view, GA_ROOT);
+  flutter::MethodChannel<> channel(controller->engine()->messenger(),
+                                   "org.rustdesk.rustdesk/host",
+                                   &flutter::StandardMethodCodec::GetInstance());
+  channel.SetMethodCallHandler(
+      [view, window, added_layer = std::make_shared<bool>(false),
+       saved = std::make_shared<std::optional<SessionWindowFrame>>()](
+          const flutter::MethodCall<>& call,
+          std::unique_ptr<flutter::MethodResult<>> result) {
+        if (call.method_name() == "sessionMiniWindow") {
+          if (window && window != view && GetAncestor(view, GA_ROOT) == window) {
+            auto value = SessionMiniWindow(window, call.arguments(), *saved);
+            if (value.has_value()) {
+              result->Success(flutter::EncodableValue(*value));
+              return;
+            }
+          }
+          result->Error("mini_window", "Cannot read or change mini window");
+          return;
+        }
+        if (call.method_name() != "sessionWindowOpacity") {
+          result->NotImplemented();
+          return;
+        }
+        if (window && window != view && GetAncestor(view, GA_ROOT) == window) {
+          auto value = SessionWindowOpacity(window, call.arguments(), *added_layer);
+          if (value) {
+            result->Success(flutter::EncodableValue(*value));
+            return;
+          }
+        }
+        result->Error("window_opacity", "Cannot read or change window opacity");
+      });
 }
 
 }  // namespace
@@ -149,6 +301,7 @@ bool FlutterWindow::OnCreate() {
     auto *flutter_view_controller =
         reinterpret_cast<flutter::FlutterViewController *>(controller);
     auto *registry = flutter_view_controller->engine();
+    RegisterSessionOpacity(flutter_view_controller);
     TextureRgbaRendererPluginCApiRegisterWithRegistrar(
         registry->GetRegistrarForPlugin("TextureRgbaRendererPlugin"));
     FlutterGpuTextureRendererPluginCApiRegisterWithRegistrar(

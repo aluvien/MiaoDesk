@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:typed_data';
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
@@ -8,15 +9,19 @@ import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/overlay.dart' show QualityMonitor;
 import 'package:flutter_hbb/common/widgets/toolbar.dart'
-    show sessionDisplayResolution, sessionHasAlternateResolution;
+    show sessionDisplayResolution, sessionHasAlternateResolution,
+        clearWaylandKeyboardPromptSuppressedForConnection;
 import 'package:flutter_hbb/consts.dart'
-    show kOptionAllowAutoRecordOutgoing, kOptionHideRecordingButton;
+    show kOptionAllowAutoRecordOutgoing, kOptionHideRecordingButton,
+        kPeerPlatformLinux, kPlatformAdditionsIsWayland;
 import 'package:flutter_hbb/generated_bridge.dart' show EventToUI, RustdeskImpl;
 import 'package:flutter_hbb/mobile/pages/remote_page.dart'
-    show MobileViewingCanvas, mobileAdvancedMenus, mobileRecordingAction;
+    show MobileViewingCanvas, mobileAdvancedMenus, mobileRecordingAction,
+        requestMobileKeyboard;
 import 'package:flutter_hbb/mobile/session_relay.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_hbb/utils/android_documents.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:uuid/uuid.dart';
 
@@ -135,11 +140,19 @@ class _SessionBinding extends Fake implements RustdeskImpl {
     return nativeClose.future;
   }
 
+  final pointerMessages = <String>[];
+
   @override
   Future<void> sessionSendMouse(
-      {required SessionID sessionId,
-      required String msg,
-      dynamic hint}) async {}
+      {required SessionID sessionId, required String msg, dynamic hint}) async {
+    pointerMessages.add(msg);
+  }
+
+  @override
+  Future<void> sessionSendPointer(
+      {required SessionID sessionId, required String msg, dynamic hint}) async {
+    pointerMessages.add(msg);
+  }
 
   @override
   bool mainGetUseTextureRender({dynamic hint}) => false;
@@ -154,6 +167,10 @@ class _SessionBinding extends Fake implements RustdeskImpl {
   Future<int?> sessionGetTrackpadSpeed(
           {required SessionID sessionId, dynamic hint}) async =>
       null;
+
+  @override
+  String mainGetPeerOptionSync(
+          {required String id, required String key, dynamic hint}) => '';
 
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
@@ -197,6 +214,44 @@ void main() {
     return binding;
   }
 
+  testWidgets('Wayland computer keyboard waits for consent and rechecks access',
+      (tester) async {
+    await mobileHost(tester);
+    final session = FFI(null)..id = 'wayland';
+    session.ffiModel.pi.platform = kPeerPlatformLinux;
+    session.ffiModel.pi.platformAdditions[kPlatformAdditionsIsWayland] = true;
+    session.inputModel.keyboardInputAllowed = false;
+    addTearDown(() => clearWaylandKeyboardPromptSuppressedForConnection(
+        session.sessionId.toString()));
+    var opened = 0;
+    void request() => requestMobileKeyboard(session,
+        canOpen: () => true, onOpen: () => opened++);
+
+    request();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+    expect(session.inputModel.keyboardInputAllowed, isFalse);
+    request();
+    await tester.pumpAndSettle();
+    session.ffiModel.permissions['keyboard'] = false;
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(opened, 0);
+    expect(session.inputModel.keyboardInputAllowed, isFalse);
+    expect(find.text('OK'), findsNothing);
+    session.ffiModel.permissions['keyboard'] = true;
+    request();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(opened, 1);
+    expect(session.inputModel.keyboardInputAllowed, isTrue);
+    request();
+    expect(opened, 2);
+  });
+
   testWidgets('Requesting automatic unlock only saves after confirmation',
       (tester) async {
     final binding = await mobileHost(tester);
@@ -220,7 +275,7 @@ void main() {
     expect(binding.localOptions, {'auto-login': 'Y', 'os-password': 'example'});
   });
 
-  testWidgets('Viewing login offers local zoom without remote settings',
+  testWidgets('Viewing login offers only local zoom and quality monitoring',
       (tester) async {
     final binding = await mobileHost(tester);
     final session = FFI(null)..id = 'watch-peer';
@@ -235,8 +290,63 @@ void main() {
       expect(binding.viewStyle, item.value);
       expect(session.canvasModel.viewStyle.style, item.value);
     }
-    expect([...codecs, ...cursors, ...display], isEmpty);
+    expect([...codecs, ...cursors], isEmpty);
+    final toggle = display.single;
+    final monitor = session.qualityMonitorModel;
+    monitor.updateQualityStatus({'delay': '42'});
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: Column(children: [
+      toggle.child,
+      QualityMonitor(monitor),
+    ]))));
+    expect(find.text('Show quality monitor'), findsOneWidget);
+    expect(find.text('42 ms'), findsNothing);
+    toggle.onChanged!(true);
+    await tester.pump();
+    expect(find.text('42 ms'), findsOneWidget);
+    toggle.onChanged!(false);
+    await tester.pump();
+    expect(find.text('42 ms'), findsNothing);
     expect(binding.localOptions, isEmpty);
+    expect(binding.pointerMessages, isEmpty);
+  });
+
+  testWidgets('Restoring view only does not move the cursor on the first frame',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null)..id = 'saved-viewer';
+    session.ffiModel.pi.version = '1.4.0';
+    session.ffiModel.setViewOnly(session.id, true);
+    await initializeCursorAndCanvas(session);
+    expect(binding.pointerMessages, isEmpty);
+    session.ffiModel.setViewOnly(session.id, false);
+    await initializeCursorAndCanvas(session);
+    expect(binding.pointerMessages, hasLength(1));
+  });
+
+  testWidgets('Revoking mobile input stops wheel, trackpad and pending inertia',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null);
+    final input = session.inputModel;
+    const wheel = PointerScrollEvent(scrollDelta: Offset(0, 10));
+    const drag = PointerPanZoomUpdateEvent(panDelta: Offset(0, 20));
+    input.onPointerPanZoomStart(const PointerPanZoomStartEvent());
+    input.onPointerPanZoomUpdate(drag);
+    input.onPointerPanZoomEnd(const PointerPanZoomEndEvent());
+    expect(binding.pointerMessages, isNotEmpty);
+    binding.pointerMessages.clear();
+    session.ffiModel.permissions['keyboard'] = false;
+    await tester.pump(const Duration(milliseconds: 100));
+    input.onPointerSignalImage(wheel);
+    input.onPointerPanZoomStart(const PointerPanZoomStartEvent());
+    input.onPointerPanZoomUpdate(drag);
+    input.onPointerPanZoomEnd(const PointerPanZoomEndEvent());
+    expect(binding.pointerMessages, isEmpty);
+    session.ffiModel.permissions['keyboard'] = true;
+    input.onPointerSignalImage(wheel);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(binding.pointerMessages, hasLength(1));
   });
 
   testWidgets('View only pans with two fingers unless the canvas is locked',
@@ -299,6 +409,167 @@ void main() {
     expect(find.text('Stop'), findsNothing);
     stop();
     expect(binding.recordings, [false]);
+  });
+
+  testWidgets('Android retries a background interruption once on resume',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null)..id = 'android-background';
+    final model = session.ffiModel;
+    model.setAndroidRemotePaused(true);
+    model.handleMsgBox({
+      'type': 'error',
+      'title': 'Connection Error',
+      'text': 'Reset by the peer',
+      'link': '',
+      'hasRetry': 'true',
+    }, session.sessionId, session.id);
+    await tester.pump(const Duration(seconds: 47));
+    expect(binding.reconnects, isEmpty);
+    model.setAndroidRemotePaused(false);
+    model.setAndroidRemotePaused(false);
+    expect(binding.reconnects, [false]);
+    session.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Android pauses an already scheduled automatic retry',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null)..id = 'android-retry-countdown';
+    final model = session.ffiModel;
+    model.handleMsgBox({
+      'type': 'error',
+      'title': 'Connection Error',
+      'text': 'Reset by the peer',
+      'link': '',
+      'hasRetry': 'true',
+    }, session.sessionId, session.id);
+    await tester.pump(const Duration(milliseconds: 250));
+    model.setAndroidRemotePaused(true);
+    await tester.pump(const Duration(seconds: 8));
+    expect(binding.reconnects, isEmpty);
+    model.setAndroidRemotePaused(false);
+    await tester.pump(const Duration(seconds: 2));
+    expect(binding.reconnects, [false]);
+    session.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Manual peer close cancels a pending Android retry on resume',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null)..id = 'android-peer-close';
+    final model = session.ffiModel;
+    model.setAndroidRemotePaused(true);
+    for (final retry in [true, false]) {
+      model.handleMsgBox({
+        'type': 'error',
+        'title': 'Connection Error',
+        'text': retry ? 'Reset by the peer' : 'Closed manually by the peer',
+        'link': '',
+        'hasRetry': retry ? 'true' : '',
+      }, session.sessionId, session.id);
+    }
+    model.setAndroidRemotePaused(false);
+    await tester.pump(const Duration(seconds: 10));
+    expect(binding.reconnects, isEmpty);
+    session.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Android picker waits for resume and respects manual close',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(const Uuid().v4obj())
+      ..id = 'android-picker'
+      ..connType = ConnType.fileTransfer;
+    final model = session.ffiModel;
+    final lifecycle = AndroidDocuments.watchTransfer(model);
+    addTearDown(lifecycle.dispose);
+    void pause() {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    }
+    void resume() {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    }
+    void interrupt(bool retry) => model.handleMsgBox({
+          'type': 'error',
+          'title': 'Connection Error',
+          'text': retry ? 'Reset by the peer' : 'Closed manually by the peer',
+          'link': '',
+          'hasRetry': retry ? 'true' : '',
+        }, session.sessionId, session.id);
+
+    model.beginAndroidDocumentPicker();
+    pause();
+    interrupt(true);
+    resume();
+    expect(binding.reconnects, isEmpty);
+    interrupt(false);
+    model.endAndroidDocumentPicker();
+    expect(binding.reconnects, isEmpty);
+
+    model.beginAndroidDocumentPicker();
+    pause();
+    interrupt(true);
+    model.endAndroidDocumentPicker();
+    expect(binding.reconnects, isEmpty);
+    resume();
+    expect(binding.reconnects, [false]);
+    session.dialogManager.dismissAll();
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('Returning to Android never restarts a recovered or closed session',
+      (tester) async {
+    final binding = await mobileHost(tester);
+    final session = FFI(null)..id = 'android-recovered';
+    final model = session.ffiModel;
+    final event = model.startEventListener(session.sessionId, session.id);
+    for (final closed in [false, true]) {
+      model.setAndroidRemotePaused(true);
+      model.handleMsgBox({
+        'type': 'restarting-show',
+        'title': 'Connecting...',
+        'text': 'Connection in progress. Please wait.',
+        'link': '',
+      }, session.sessionId, session.id);
+      if (closed) {
+        session.closed = true;
+      } else {
+        await event({'name': 'connection_ready', 'direct': 'true', 'secure': 'true'});
+      }
+      model.setAndroidRemotePaused(false);
+      expect(binding.reconnects, isEmpty);
+    }
+  });
+
+  testWidgets('Mobile reconnect drops a key up from the previous connection',
+      (tester) async {
+    await mobileHost(tester);
+    final session = FFI(null)..id = 'key-peer';
+    final event = session.ffiModel.startEventListener(session.sessionId, session.id);
+    final keys = session.ffiModel.mobileSessionKeys;
+    KeyEventResult route(KeyEvent key) => keys.route(key,
+        remoteFocused: true, allowed: true, release: (_) => fail('stale key'));
+    const down = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.arrowRight,
+        logicalKey: LogicalKeyboardKey.arrowRight,
+        timeStamp: Duration.zero);
+    const up = KeyUpEvent(
+        physicalKey: PhysicalKeyboardKey.arrowRight,
+        logicalKey: LogicalKeyboardKey.arrowRight,
+        timeStamp: Duration(milliseconds: 200));
+    expect(route(down), KeyEventResult.ignored);
+    await event({'name': 'connection_ready', 'direct': 'true', 'secure': 'true'});
+    expect(route(up), KeyEventResult.handled);
+    expect(route(down), KeyEventResult.ignored);
+    expect(route(up), KeyEventResult.ignored);
   });
 
   testWidgets('Mobile network readings belong to the current connection',

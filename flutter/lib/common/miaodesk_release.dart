@@ -19,6 +19,7 @@ const _api = '$_releases/latest';
 const _license = 'AGPL-3.0';
 const _files = {
   'macos': 'MiaoDesk-macOS-arm64.dmg',
+  'macos_x64': 'MiaoDesk-macOS-x64.dmg',
   'windows': 'MiaoDesk-Windows-x64.exe',
   'android': 'MiaoDesk-Android-arm64.apk',
 };
@@ -161,6 +162,7 @@ Future<void> _open(BuildContext context, Uri uri) async {
       title: Text(_zh(c) ? '无法打开链接' : 'Unable to open link'),
       content: Text(uri.toString()),
       actions: [
+        _button(c, _zh(c) ? '取消' : 'Cancel', () => Navigator.pop(c)),
         _button(c, _zh(c) ? '复制链接' : 'Copy link', () {
           Clipboard.setData(ClipboardData(text: uri.toString()));
           Navigator.pop(c);
@@ -189,7 +191,8 @@ Future<void> _testFlight(BuildContext context) async {
 
 Future<MiaoRelease?> _query([PackageInfo? installed]) async {
   final info = installed ?? await PackageInfo.fromPlatform();
-  if ((Platform.isMacOS && !Platform.version.contains('macos_arm64')) ||
+  final intelMac = Platform.isMacOS && Platform.version.contains('macos_x64');
+  if ((Platform.isMacOS && !intelMac && !Platform.version.contains('macos_arm64')) ||
       (Platform.isWindows && !Platform.version.contains('windows_x64')) ||
       (Platform.isAndroid &&
           !(await DeviceInfoPlugin().androidInfo)
@@ -207,7 +210,7 @@ Future<MiaoRelease?> _query([PackageInfo? installed]) async {
   final data =
       jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
   return MiaoRelease.newer(
-      data, Platform.operatingSystem, info.version, info.buildNumber);
+      data, intelMac ? 'macos_x64' : Platform.operatingSystem, info.version, info.buildNumber);
 }
 
 typedef _DesktopCheck = ({String current, MiaoRelease? update});

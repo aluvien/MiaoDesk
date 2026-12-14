@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
 import 'package:flutter_hbb/common/widgets/session_menu_icon.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart' show MacSettingsWindow;
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/consts.dart';
@@ -28,9 +29,13 @@ import '../../common/shared_state.dart';
 import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
+import 'package:flutter_hbb/utils/platform_channel.dart';
+import 'package:flutter_hbb/utils/session_mini_window.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
 
 part 'remote_control_center.dart';
+part 'control_center_quality.dart';
+part 'control_center_slider.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -1890,19 +1895,33 @@ class _DisplayMenuState extends State<_DisplayMenu> {
     );
   }
 
-  viewStyle({required RxInt customPercent}) {
+  viewStyle({required RxInt customPercent, bool controlCenter = false}) {
     return futureBuilder(
         future: toolbarViewStyle(context, widget.id, widget.ffi),
         hasData: (data) {
           final v = data as List<TRadioMenu<String>>;
+          final choices = controlCenter
+              ? [
+                  ...v.where((e) => e.value == kRemoteViewStyleAdaptive),
+                  ...v.where((e) => e.value != kRemoteViewStyleAdaptive),
+                ]
+              : v;
           final bool isCustomSelected = v.isNotEmpty
               ? v.first.groupValue == kRemoteViewStyleCustom
               : false;
           return Column(children: [
-            ...v.map((e) {
+            ...choices.map((e) {
               final isCustom = e.value == kRemoteViewStyleCustom;
-              final child =
-                  isCustom ? Text(translate('Scale custom')) : e.child;
+              Widget child = isCustom ? Text(translate('Scale custom')) : e.child;
+              if (controlCenter && !isCustom) {
+                final adaptive = e.value == kRemoteViewStyleAdaptive;
+                child = switch (translate('Resolution')) {
+                  '分辨率' => Text(adaptive ? '自适应' : '实际大小 1:1'),
+                  '解析度' => Text(adaptive ? '自適應' : '實際大小 1:1'),
+                  'Resolution' => Text(adaptive ? 'Fit to window' : 'Actual size 1:1'),
+                  _ => adaptive ? e.child : Text('${translate("Scale original")} 1:1'),
+                };
+              }
               // Whether the current selection is already custom
               final bool isGroupCustomSelected =
                   e.groupValue == kRemoteViewStyleCustom;
@@ -2402,6 +2421,29 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
         ffiModel.isOriginalResolutionSet && !ffiModel.isOriginalResolution;
     final showFitLocalBtn = !_isRemoteResolutionFitLocal();
     _setGroupValue();
+    if (widget.localDisplaySize != null) {
+      // PeerInfo already orders the active display's sizes by width and height.
+      final modes = _supportedResolutionMenuButtons();
+      const limit = 5;
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        if (modes.isNotEmpty) const Divider(),
+        ...modes.take(limit),
+        if (modes.length > limit)
+          _SubmenuButton(
+              ffi: widget.ffi,
+              menuChildren: modes.sublist(limit),
+              child: Text(switch (translate('Resolution')) {
+                '分辨率' => '其他分辨率',
+                '解析度' => '其他解析度',
+                'Resolution' => 'Other resolutions',
+                final label => '${translate("Other")} $label',
+              })),
+        _menuDivider(showOriginalBtn, showFitLocalBtn, isVirtualDisplay),
+        _OriginalResolutionMenuButton(context, showOriginalBtn),
+        _FitLocalResolutionMenuButton(context, showFitLocalBtn),
+        _customResolutionMenuButton(context, isVirtualDisplay),
+      ]);
+    }
     return _SubmenuButton(
       ffi: widget.ffi,
       menuChildren: <Widget>[
@@ -2896,7 +2938,7 @@ class _KeyboardMenu extends StatelessWidget {
     return Column(children: children);
   }
 
-  viewMode() {
+  viewMode({String? label}) {
     final ffiModel = ffi.ffiModel;
     final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
     return CkbMenuButton(
@@ -2916,7 +2958,7 @@ class _KeyboardMenu extends StatelessWidget {
               }
             : null,
         ffi: ffi,
-        child: Text(translate('View Mode')));
+        child: Text(label ?? translate('View Mode')));
   }
 
   showMyCursor() {

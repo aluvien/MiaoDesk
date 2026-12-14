@@ -698,6 +698,7 @@ class _FloatingMouseState extends State<FloatingMouse> {
 
   Widget _buildMouseWithHide() {
     final s = _mouseScale;
+    final chinese = Localizations.localeOf(context).languageCode == 'zh';
     if (!_isExpanded) {
       return GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -706,13 +707,17 @@ class _FloatingMouseState extends State<FloatingMouse> {
           setState(() => _isExpanded = true);
           _resetCollapseTimer();
         },
-        child: Container(
-          key: _mouseWidgetKey,
-          width: 25 * s,
-          height: 25 * s,
-          decoration: const BoxDecoration(
-              color: Colors.black87, shape: BoxShape.circle),
-          child: Icon(Icons.mouse, color: Colors.white, size: 17 * s),
+        child: Semantics(
+          button: true,
+          label: chinese ? '展开虚拟鼠标' : 'Expand virtual mouse',
+          child: Container(
+            key: _mouseWidgetKey,
+            width: 25 * s,
+            height: 25 * s,
+            decoration: const BoxDecoration(
+                color: Colors.black87, shape: BoxShape.circle),
+            child: Icon(Icons.mouse, color: Colors.white, size: 17 * s),
+          ),
         ),
       );
     }
@@ -746,12 +751,16 @@ class _FloatingMouseState extends State<FloatingMouse> {
               _collapseTimer?.cancel();
               setState(() => _isExpanded = false);
             },
-            child: Container(
-              width: 20 * s,
-              height: 20 * s,
-              decoration: const BoxDecoration(
-                  color: Colors.black87, shape: BoxShape.circle),
-              child: Icon(Icons.close, color: Colors.white, size: 12 * s),
+            child: Semantics(
+              button: true,
+              label: chinese ? '收起虚拟鼠标' : 'Collapse virtual mouse',
+              child: Container(
+                width: 20 * s,
+                height: 20 * s,
+                decoration: const BoxDecoration(
+                    color: Colors.black87, shape: BoxShape.circle),
+                child: Icon(Icons.close, color: Colors.white, size: 12 * s),
+              ),
             ),
           ),
         ),

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/common/widgets/peers_view.dart';
+import 'package:flutter_hbb/common/widgets/gestures.dart';
 import 'package:flutter_hbb/common/widgets/remote_input.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
@@ -23,12 +24,23 @@ import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/common/widgets/apple_device_badge.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_workspace_style.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
+import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart' show FloatingMouse;
 import 'package:flutter_test/flutter_test.dart';
 
 class _Labels extends Fake implements RustdeskImpl {
   final mouseEvents = <String>[];
   final localOptions = <String, String>{};
   bool fixedTab = false;
+
+  @override
+  int versionToNumber({required String v, dynamic hint}) =>
+      v.split('.').fold<int>(0, (n, part) => n * 1000 + (int.tryParse(part) ?? 0));
+  @override
+  bool mainCurrentIsWayland({dynamic hint}) => false;
+
+  @override
+  Future<void> sessionSendPointer(
+      {required SessionID sessionId, required String msg, dynamic hint}) async {}
 
   @override
   Future<void> sessionSendMouse(
@@ -410,6 +422,55 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
   });
 
+  testWidgets('Favorite search follows visible sources as device info arrives',
+      (tester) async {
+    final mobile = isMobile;
+    final testing = isTest;
+    final portrait = stateGlobal.isPortrait.value;
+    addTearDown(() {
+      isMobile = mobile;
+      isTest = testing;
+      stateGlobal.isPortrait.value = portrait;
+      peerSearchText.value = '';
+    });
+    isMobile = isTest = true;
+    stateGlobal.isPortrait.value = true;
+    platformFFI.setBindingForTesting(_Labels());
+    await initGlobalFFI();
+    addTearDown(gFFI.recentPeersModel.dispose);
+    addTearDown(gFFI.favoritePeersModel.dispose);
+    addTearDown(gFFI.lanPeersModel.dispose);
+    await tester.pumpWidget(ChangeNotifierProvider.value(
+      value: gFFI.peerTabModel,
+      child: MaterialApp(
+          theme: MyTheme.lightTheme, home: Scaffold(body: FavoritePeersView())),
+    ));
+    gFFI.lanPeersModel.peers = [
+      Peer.fromJson({'id': '100004', 'platform': 'Android'})..online = true,
+    ];
+    await platformFFI.tryHandle({
+      'name': LoadEvent.favorite,
+      'peers': '[{"id":"100004"}]'
+    });
+    await tester.pumpAndSettle();
+    peerSearchText.value = 'office';
+    await tester.pumpAndSettle();
+    expect(find.text('Clear'), findsOneWidget);
+    await platformFFI.tryHandle({
+      'name': LoadEvent.recent,
+      'peers': '[{"id":"100004","hostname":"Office"}]'
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Office'), findsOneWidget);
+    expect(find.byIcon(Icons.phone_android_rounded), findsOneWidget);
+    expect(find.byTooltip('Online'), findsOneWidget);
+    gFFI.peerTabModel.setTabVisible(PeerTabIndex.recent.index, false);
+    await tester.pumpAndSettle();
+    expect(find.text('Clear'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(milliseconds: 600));
+  });
+
   testWidgets('Late favorite keeps the latest device status and its own name',
       (tester) async {
     final mobile = isMobile;
@@ -544,6 +605,87 @@ void main() {
     expect(find.text('Connected', findRichText: true), findsOneWidget);
   });
 
+  testWidgets('Cancelling a started double-tap drag ends it exactly once',
+      (tester) async {
+    final events = <String>[];
+    await tester.pumpWidget(RawGestureDetector(
+      gestures: {
+        HoldTapMoveGestureRecognizer:
+            GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
+                HoldTapMoveGestureRecognizer.new,
+                (gesture) => gesture
+                  ..onHoldDragStart = ((_) => events.add('start'))
+                  ..onHoldDragEnd = (_) => events.add('end')),
+      },
+      child: const ColoredBox(color: Colors.black),
+    ));
+    const point = Offset(240, 200);
+    await (await tester.startGesture(point)).cancel();
+    expect(events, isEmpty);
+    await tester.tapAt(point);
+    await tester.pump(const Duration(milliseconds: 100));
+    final second = await tester.startGesture(point);
+    await second.moveBy(const Offset(45, 0));
+    await second.cancel();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(events, ['start', 'end']);
+  });
+
+  testWidgets('Virtual mouse hold-drag sends relative finger movement',
+      (tester) async {
+    final mobile = isMobile, testing = isTest;
+    isMobile = isTest = true;
+    final labels = _Labels();
+    platformFFI.setBindingForTesting(labels);
+    await initGlobalFFI();
+    final pi = gFFI.ffiModel.pi;
+    final previous = (pi.platform, pi.version);
+    addTearDown(() {
+      isMobile = mobile;
+      isTest = testing;
+      isSpecialHoldDragActive = false;
+      gFFI.inputModel.relativeMouseMode.value = false;
+      pi.platform = previous.$1;
+      pi.version = previous.$2;
+    });
+    pi.platform = kPeerPlatformWindows;
+    pi.version = kMinVersionForRelativeMouseMode;
+    gFFI.inputModel.relativeMouseMode.value = true;
+    await tester.pumpWidget(MaterialApp(
+        home: RawTouchGestureDetectorRegion(
+            ffi: gFFI,
+            child: Stack(fit: StackFit.expand, children: [
+              const ColoredBox(color: Colors.black),
+              FloatingLeftRightButton(
+                  isLeft: true,
+                  inputModel: gFFI.inputModel,
+                  cursorModel: gFFI.cursorModel),
+            ]))));
+    await tester.pump();
+    for (final cancel in [false, true]) {
+      labels.mouseEvents.clear();
+      final hold = await tester.startGesture(
+          tester.getCenter(find.byType(FloatingLeftRightButton)));
+      await tester.pump(const Duration(milliseconds: 370));
+      final drag = await tester.startGesture(const Offset(360, 200));
+      if (!cancel) {
+        await drag.moveBy(const Offset(3, 0));
+        await tester.pump(const Duration(milliseconds: 150));
+      }
+      await drag.moveBy(const Offset(100, 0));
+      await drag.moveBy(const Offset(0, 24));
+      if (cancel) {
+        await hold.cancel();
+        await drag.cancel();
+      } else {
+        await drag.up();
+        await hold.up();
+      }
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(labels.mouseEvents, ['down left', 'move_relative 24', 'up left']);
+    }
+  });
+
   testWidgets('Android accessibility distinguishes single and two-finger taps',
       (tester) async {
     final mobile = isMobile, testing = isTest;
@@ -560,6 +702,12 @@ void main() {
             child: RawTouchGestureDetectorRegion(
                 ffi: gFFI, child: const ColoredBox(color: Colors.black)))));
     const point = Offset(230, 220);
+    await tester.sendEventToBinding(
+        const PointerDownEvent(pointer: 8, size: 1, position: point));
+    await tester.sendEventToBinding(
+        const PointerCancelEvent(pointer: 8, size: 1, position: point));
+    await tester.pump(const Duration(milliseconds: 500));
+    labels.mouseEvents.clear();
     await tester.sendEventToBinding(
         const PointerDownEvent(pointer: 1, size: 1, position: point));
     await tester.pump(const Duration(milliseconds: 80));
@@ -631,6 +779,30 @@ void main() {
     await tester.longPressAt(const Offset(230, 220));
     await tester.pumpAndSettle();
     expect(clicks, ['down left', 'up left']);
+  });
+
+  testWidgets('Touch mouse exposes collapse and expand to screen readers',
+      (tester) async {
+    final testing = isTest;
+    isTest = true;
+    addTearDown(() => isTest = testing);
+    final labels = _Labels();
+    platformFFI.setBindingForTesting(labels);
+    await initGlobalFFI();
+    final mouse = gFFI.ffiModel.virtualMouseMode;
+    mouse.setShowVirtualMouse(true);
+    addTearDown(() => mouse.setShowVirtualMouse(false));
+    await tester.pumpWidget(MaterialApp(
+        home: ChangeNotifierProvider.value(
+            value: gFFI.cursorModel, child: FloatingMouse(ffi: gFFI))));
+    await tester.pump();
+    for (final action in ['Collapse virtual mouse', 'Expand virtual mouse']) {
+      tester.semantics.tap(find.semantics.byLabel(action));
+      await tester.pump();
+    }
+    expect(find.bySemanticsLabel('Collapse virtual mouse'), findsOneWidget);
+    expect(labels.mouseEvents, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Android accessibility taps fold and click the mouse once',

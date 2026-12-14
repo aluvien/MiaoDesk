@@ -10,6 +10,7 @@ Future<ui.Image?> decodeImageFromPixels(
   int width,
   int height,
   ui.PixelFormat format, {
+  VoidCallback? onPixelsCopied,
   int? rowBytes,
   int? targetWidth,
   int? targetHeight,
@@ -37,6 +38,7 @@ Future<ui.Image?> decodeImageFromPixels(
     return null;
   }
 
+  onPixelsCopied?.call();
   final ui.ImageDescriptor descriptor;
   try {
     descriptor = ui.ImageDescriptor.raw(

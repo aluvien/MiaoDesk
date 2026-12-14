@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:io';
 import 'dart:math';
 import 'package:flutter/foundation.dart';
 import 'dart:ui' as ui;
@@ -430,8 +429,6 @@ class InputModel {
 
   // trackpad
   var _trackpadLastDelta = Offset.zero;
-  var _stopFling = true;
-  var _fling = false;
   Timer? _flingTimer;
   final _flingBaseDelay = 30;
   final _trackpadAdjustPeerLinux = 0.06;
@@ -495,6 +492,13 @@ class InputModel {
   String? get peerPlatform => parent.target?.ffiModel.pi.platform;
   String get peerVersion => parent.target?.ffiModel.pi.version ?? '';
   bool get isViewOnly => parent.target!.ffiModel.viewOnly;
+  bool get _mobilePointerBlocked =>
+      isMobile && (parent.target == null || !keyboardPerm || isViewOnly);
+  bool get _scrollBlocked =>
+      parent.target == null ||
+      isViewCamera ||
+      isViewOnly ||
+      ((isDesktop || isMobile) && !keyboardPerm);
   bool get showMyCursor => parent.target!.ffiModel.showMyCursor;
   double get devicePixelRatio => parent.target!.canvasModel.devicePixelRatio;
   bool get isViewCamera => parent.target!.connType == ConnType.viewCamera;
@@ -1431,7 +1435,7 @@ class InputModel {
 
   /// Send scroll event with scroll distance [y].
   Future<void> scroll(int y) async {
-    if (isViewCamera) return;
+    if (_scrollBlocked) return;
     await bind.sessionSendMouse(
         sessionId: sessionId,
         msg: json
@@ -1464,8 +1468,7 @@ class InputModel {
 
   /// Send mouse press event.
   Future<void> sendMouse(String type, MouseButtons button) async {
-    if (!keyboardPerm) return;
-    if (isViewCamera) return;
+    if (_mobilePointerBlocked || !keyboardPerm || isViewCamera) return;
     await _sendMouseUnchecked(type, button);
   }
 
@@ -1499,8 +1502,7 @@ class InputModel {
 
   /// Send mouse movement event with distance in [x] and [y].
   Future<void> moveMouse(double x, double y) async {
-    if (!keyboardPerm) return;
-    if (isViewCamera) return;
+    if (_mobilePointerBlocked || !keyboardPerm || isViewCamera) return;
     var x2 = x.toInt();
     var y2 = y.toInt();
     await bind.sessionSendMouse(
@@ -1515,8 +1517,7 @@ class InputModel {
   /// Accumulates fractional deltas to avoid losing slow/fine movements.
   /// Only sends events when relative mouse mode is enabled and supported.
   Future<void> sendMobileRelativeMouseMove(double dx, double dy) async {
-    if (!keyboardPerm) return;
-    if (isViewCamera) return;
+    if (_mobilePointerBlocked || !keyboardPerm || isViewCamera) return;
     // Only send relative mouse events when relative mode is enabled and supported.
     if (!isRelativeMouseModeSupported || !relativeMouseMode.value) return;
     _mobileDeltaRemainderX += dx;
@@ -1618,7 +1619,7 @@ class InputModel {
   }
 
   void onPointHoverImage(PointerHoverEvent e) {
-    _stopFling = true;
+    _flingTimer?.cancel();
     if (isViewOnly && !showMyCursor) return;
     if (e.kind != ui.PointerDeviceKind.mouse) return;
 
@@ -1650,9 +1651,8 @@ class InputModel {
 
   void onPointerPanZoomStart(PointerPanZoomStartEvent e) {
     _lastScale = 1.0;
-    _stopFling = true;
-    if (isViewOnly) return;
-    if (isViewCamera) return;
+    _flingTimer?.cancel();
+    if (_scrollBlocked) return;
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanStart, e.position);
     }
@@ -1660,8 +1660,7 @@ class InputModel {
 
   // https://docs.flutter.dev/release/breaking-changes/trackpad-gestures
   void onPointerPanZoomUpdate(PointerPanZoomUpdateEvent e) {
-    if (isViewOnly) return;
-    if (isViewCamera) return;
+    if (_scrollBlocked) return;
     if (peerPlatform != kPeerPlatformAndroid) {
       final scale = ((e.scale - _lastScale) * 1000).toInt();
       _lastScale = e.scale;
@@ -1732,17 +1731,10 @@ class InputModel {
   }
 
   void _scheduleFling(double x, double y, int delay) {
-    if (isViewCamera) return;
-    if ((x == 0 && y == 0) || _stopFling) {
-      _fling = false;
-      return;
-    }
+    if (x == 0 && y == 0) return;
 
     _flingTimer = Timer(Duration(milliseconds: delay), () {
-      if (_stopFling) {
-        _fling = false;
-        return;
-      }
+      if (_scrollBlocked) return;
 
       final d = 0.97;
       x *= d;
@@ -1758,10 +1750,7 @@ class InputModel {
 
       var delay = _flingBaseDelay;
 
-      if (dx == 0 && dy == 0) {
-        _fling = false;
-        return;
-      }
+      if (dx == 0 && dy == 0) return;
 
       bind.sessionSendMouse(
           sessionId: sessionId,
@@ -1770,21 +1759,12 @@ class InputModel {
     });
   }
 
-  void waitLastFlingDone() {
-    if (_fling) {
-      _stopFling = true;
-    }
-    for (var i = 0; i < 5; i++) {
-      if (!_fling) {
-        break;
-      }
-      sleep(Duration(milliseconds: 10));
-    }
-    _flingTimer?.cancel();
-  }
-
   void onPointerPanZoomEnd(PointerPanZoomEndEvent e) {
-    if (isViewCamera) return;
+    _flingTimer?.cancel();
+    if (_scrollBlocked) {
+      _trackpadLastDelta = Offset.zero;
+      return;
+    }
     if (peerPlatform == kPeerPlatformAndroid) {
       handlePointerEvent('touch', kMouseEventTypePanEnd, e.position);
       return;
@@ -1795,9 +1775,6 @@ class InputModel {
         msg: json.encode(
             PointerEventToRust(kPointerEventKindTouch, 'scale', 0).toJson()));
 
-    waitLastFlingDone();
-    _stopFling = false;
-
     // 2.0 is an experience value
     double minFlingValue = 2.0 * _trackpadSpeedInner;
     if (isMacOS && peerPlatform == kPeerPlatformWindows) {
@@ -1805,7 +1782,6 @@ class InputModel {
     }
     if (_trackpadLastDelta.dx.abs() > minFlingValue ||
         _trackpadLastDelta.dy.abs() > minFlingValue) {
-      _fling = true;
       _scheduleFling(
           _trackpadLastDelta.dx, _trackpadLastDelta.dy, _flingBaseDelay);
     }
@@ -1846,7 +1822,7 @@ class InputModel {
 
   void onPointDownImage(PointerDownEvent e) {
     debugPrint("onPointDownImage ${e.kind}");
-    _stopFling = true;
+    _flingTimer?.cancel();
     if (isDesktop) _queryOtherWindowCoords = true;
     _remoteWindowCoords = [];
     _windowRect = null;
@@ -1891,7 +1867,9 @@ class InputModel {
 
   void onPointUpImage(PointerUpEvent e) {
     if (isDesktop) _queryOtherWindowCoords = false;
-    if (isViewOnly && !showMyCursor) return;
+    if (isViewOnly && !showMyCursor && !(isDesktop && _pressedMouseButtons != 0)) {
+      return;
+    }
     if (isViewCamera) return;
 
     if (_relativeMouse.enabled.value) {
@@ -2002,8 +1980,7 @@ class InputModel {
   /// scroll deltas that are independent of cursor position. Games and 3D applications
   /// handle scroll events the same way regardless of mouse mode.
   void onPointerSignalImage(PointerSignalEvent e) {
-    if (isViewOnly) return;
-    if (isViewCamera) return;
+    if (_scrollBlocked) return;
     if (e is PointerScrollEvent) {
       final rawDx = e.scrollDelta.dx;
       final rawDy = e.scrollDelta.dy;
@@ -2169,13 +2146,17 @@ class InputModel {
     bool moveCanvas = true,
     bool edgeScroll = false,
   }) {
-    if (isViewCamera) return null;
+    if (_mobilePointerBlocked || isViewCamera) return null;
     final buttons = evt['buttons'];
     final isMatchingMouseUp = (isDesktop || isWebDesktop) &&
         evt['type'] == _kMouseEventUp &&
         buttons is int &&
         mouseButtonsToPeer(buttons).isNotEmpty &&
         _pressedMouseButtons & buttons != 0;
+    final readOnly = isDesktop && (!keyboardPerm || isViewOnly);
+    if (readOnly && !isMatchingMouseUp && evt['type'] != _kMouseEventMove) {
+      return null;
+    }
     double x = offset.dx;
     double y = max(0.0, offset.dy);
     // Cursor ownership may change between a forwarded down and its up.
@@ -2218,6 +2199,8 @@ class InputModel {
       moveCanvas: moveCanvas,
       edgeScroll: edgeScroll,
     );
+    // Keep local edge scrolling and cursor tracking even without control.
+    if (readOnly && isMove && !showMyCursor) return null;
     // A release has no coordinates on the wire, even outside the canvas.
     if (pos == null && !isMatchingMouseUp) {
       return null;

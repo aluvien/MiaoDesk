@@ -102,7 +102,11 @@ extension _SessionHeader on _ConnectionTabPageState {
             onDoubleTap: full
                 ? null
                 : () async {
-                    stateGlobal.setMaximized(await toggleMaximize(false));
+                    if (SessionMiniWindow.active) {
+                      await SessionMiniWindow.restore();
+                    } else {
+                      stateGlobal.setMaximized(await toggleMaximize(false));
+                    }
                   },
             onSecondaryTapDown: !ready
                 ? null
@@ -163,6 +167,14 @@ extension _SessionHeader on _ConnectionTabPageState {
           if (relative)
             Flexible(
                 child: _RelativeMouseModeHint(tabController: tabController)),
+          if (!full && !relative && SessionMiniWindow.active)
+            IconButton(
+              tooltip: translate('Restore'),
+              icon: const Icon(Icons.open_in_full, size: 16),
+              constraints: const BoxConstraints.tightFor(width: 30, height: 30),
+              padding: EdgeInsets.zero,
+              onPressed: SessionMiniWindow.restore,
+            ),
           controls,
           if (!full && !isMacOS)
             WindowActionPanel(
