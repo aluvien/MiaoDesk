@@ -20,6 +20,7 @@ import '../../models/input_model.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../../utils/image.dart';
+import '../widgets/ios_workspace_style.dart';
 
 final initText = '1' * 1024;
 
@@ -295,9 +296,10 @@ class _ViewCameraPageState extends State<ViewCameraPage>
   }
 
   Widget getBottomAppBar() {
+    final iconColor = isIOS ? Theme.of(context).colorScheme.onSurface : Colors.white;
     return BottomAppBar(
-      elevation: 10,
-      color: MyTheme.accent,
+      elevation: isIOS ? 0 : 10,
+      color: isIOS ? IosWorkspaceStyle.surface(context) : MyTheme.accent,
       child: Row(
         mainAxisSize: MainAxisSize.max,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -305,7 +307,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
           Row(
               children: <Widget>[
                     IconButton(
-                      color: Colors.white,
+                      color: iconColor,
                       icon: Icon(Icons.clear),
                       onPressed: () {
                         clientClose(sessionId, gFFI);
@@ -315,7 +317,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                             key: kOptionHideToolbarDisplaySettings) !=
                         'Y')
                       IconButton(
-                        color: Colors.white,
+                        color: iconColor,
                         icon: Icon(Icons.tv),
                         onPressed: () {
                           setState(() => _showEdit = false);
@@ -330,7 +332,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                               future: gFFI.invokeMethod(
                                   "get_value", "KEY_IS_SUPPORT_VOICE_CALL"),
                               hasData: (isSupportVoiceCall) => IconButton(
-                                    color: Colors.white,
+                                    color: iconColor,
                                     icon: isAndroid && isSupportVoiceCall
                                         ? SvgPicture.asset('assets/chat.svg',
                                             colorFilter: ColorFilter.mode(
@@ -344,7 +346,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                         ]) +
                   [
                     IconButton(
-                      color: Colors.white,
+                      color: iconColor,
                       icon: Icon(Icons.more_vert),
                       onPressed: () {
                         setState(() => _showEdit = false);
@@ -353,7 +355,7 @@ class _ViewCameraPageState extends State<ViewCameraPage>
                     ),
                   ]),
           Obx(() => IconButton(
-                color: Colors.white,
+                color: iconColor,
                 icon: Icon(Icons.expand_more),
                 onPressed: gFFI.ffiModel.waitForFirstImage.isTrue
                     ? null

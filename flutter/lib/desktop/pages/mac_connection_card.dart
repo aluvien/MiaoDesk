@@ -21,6 +21,10 @@ class MacConnectionCard extends StatefulWidget {
     required this.platform,
     required this.connected,
     this.ended = false,
+    this.fileTransfer = false,
+    this.onAnswerCall,
+    this.activeCall,
+    this.elapsed = Duration.zero,
     required this.permissions,
     required this.label,
     required this.onAccept,
@@ -31,12 +35,16 @@ class MacConnectionCard extends StatefulWidget {
 
   static const requestHeight = 215.0;
   static const connectedHeight = 158.0;
+  static const callHeight = connectedHeight + 40;
 
   final String name, peerId, platform;
-  final bool connected, ended;
+  final bool connected, ended, fileTransfer;
+  final Duration elapsed;
   final List<MacAccessPermission> permissions;
   final String Function(String) label;
   final VoidCallback? onAccept;
+  final ValueChanged<bool>? onAnswerCall;
+  final ({Widget input, VoidCallback stop})? activeCall;
   final VoidCallback onEnd, onChat, onDrag;
 
   @override
@@ -64,9 +72,11 @@ class _MacConnectionCardState extends State<MacConnectionCard> {
   }
 
   void _startClock() {
+    final initial = widget.elapsed;
+    _elapsed.value = initial;
     final clock = Stopwatch()..start();
     _timer = Timer.periodic(const Duration(seconds: 1), (_) {
-      _elapsed.value = clock.elapsed;
+      _elapsed.value = initial + clock.elapsed;
     });
   }
 
@@ -101,6 +111,7 @@ class _MacConnectionCardState extends State<MacConnectionCard> {
 
   Widget _title() {
     final connected = widget.connected && !widget.ended;
+    final actionLabel = widget.label(widget.fileTransfer ? 'File transfer' : 'Chat');
     return Container(
       height: 35,
       decoration: BoxDecoration(
@@ -168,10 +179,12 @@ class _MacConnectionCardState extends State<MacConnectionCard> {
                   constraints:
                       const BoxConstraints.tightFor(width: 34, height: 34),
                   splashRadius: 15,
-                  tooltip: widget.label('Chat'),
+                  tooltip: actionLabel,
                   onPressed: widget.onChat,
-                  icon: Icon(Icons.sms_outlined,
-                      semanticLabel: widget.label('Chat'),
+                  icon: Icon(widget.fileTransfer
+                          ? Icons.folder_open_outlined
+                          : Icons.sms_outlined,
+                      semanticLabel: actionLabel,
                       color: blue,
                       size: 20))),
       ]),
@@ -241,11 +254,18 @@ class _MacConnectionCardState extends State<MacConnectionCard> {
     final item = widget.permissions[i];
     final active = item.enabled;
     final action = item.change;
+    final hint = [
+      item.label,
+      widget.label(active ? 'On' : 'Off'),
+      if (action == null) widget.label('Read-only'),
+    ].join(' · ');
     return Semantics(
         toggled: active,
+        enabled: action != null,
         label: item.label,
         child: Tooltip(
-          message: item.label,
+          message: hint,
+          preferBelow: widget.connected,
           excludeFromSemantics: true,
           waitDuration: const Duration(milliseconds: 240),
           child: SizedBox.square(
@@ -301,11 +321,52 @@ class _MacConnectionCardState extends State<MacConnectionCard> {
                   _identity(),
                   if (!widget.ended) ...[
                     const SizedBox(height: 5),
-                    Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: List.generate(
-                            widget.permissions.length, _permission)),
+                    if (widget.fileTransfer)
+                      SizedBox(
+                          height: 33,
+                          child: Row(children: [
+                            const Icon(Icons.folder_open_outlined,
+                                size: 18, color: blue),
+                            const SizedBox(width: 7),
+                            Expanded(
+                                child: Text(widget.label('File transfer'),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(fontSize: 13, color: _ink))),
+                          ]))
+                    else
+                      Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: List.generate(
+                              widget.permissions.length, _permission)),
                   ],
+                  if (widget.connected && !widget.ended && !widget.fileTransfer &&
+                      (widget.onAnswerCall != null || widget.activeCall != null))
+                    Padding(
+                      padding: const EdgeInsets.only(top: 10),
+                      child: Row(children: [
+                        if (widget.onAnswerCall != null) ...[
+                          const Icon(Icons.call_outlined, size: 16, color: blue),
+                          const SizedBox(width: 5),
+                          Expanded(
+                              child: Text(widget.label('Voice call'),
+                                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(fontSize: 13, color: _ink))),
+                          _button('Dismiss', () => widget.onAnswerCall!(false),
+                              _tint, _ink),
+                          const SizedBox(width: 6),
+                          _button('Accept', () => widget.onAnswerCall!(true),
+                              blue, Colors.white),
+                        ] else ...[
+                          Expanded(child: widget.activeCall!.input),
+                          const SizedBox(width: 8),
+                          Expanded(
+                              child: _button('Stop voice call', widget.activeCall!.stop,
+                                  const Color(0x1fff3b30),
+                                  _dark ? const Color(0xffff8480) : const Color(0xffce312d))),
+                        ],
+                      ]),
+                    ),
                   if (!widget.connected) ...[
                     const SizedBox(height: 18),
                     Row(children: [

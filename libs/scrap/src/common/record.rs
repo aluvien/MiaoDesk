@@ -288,9 +288,13 @@ struct WebmRecorder {
     webm: Option<Segment<Writer<File>>>,
     ctx: RecorderContext,
     ctx2: RecorderContext2,
-    key: bool,
+    first_pts: Option<i64>,
     written: bool,
     start: Instant,
+}
+
+fn playback_timestamp_ns(pts: i64, first_pts: i64) -> u64 {
+    (pts.saturating_sub(first_pts).max(0) as u64).saturating_mul(1_000_000)
 }
 
 impl RecorderApi for WebmRecorder {
@@ -333,20 +337,26 @@ impl RecorderApi for WebmRecorder {
             webm: Some(webm),
             ctx,
             ctx2,
-            key: false,
+            first_pts: None,
             written: false,
             start: Instant::now(),
         })
     }
 
     fn write_video(&mut self, frame: &EncodedVideoFrame) -> bool {
-        if frame.key {
-            self.key = true;
+        if frame.key && self.first_pts.is_none() {
+            // The remote encoder's clock may have started long before Record.
+            self.first_pts = Some(frame.pts);
         }
-        if self.key {
-            let ok = self
-                .vt
-                .add_frame(&frame.data, frame.pts as u64 * 1_000_000, frame.key);
+        if let Some(first_pts) = self.first_pts {
+            let timestamp_ns = if cfg!(any(windows, target_os = "macos", target_os = "android"))
+                && !self.ctx.server
+            {
+                playback_timestamp_ns(frame.pts, first_pts)
+            } else {
+                frame.pts as u64 * 1_000_000
+            };
+            let ok = self.vt.add_frame(&frame.data, timestamp_ns, frame.key);
             if ok {
                 self.written = true;
             }
@@ -437,7 +447,13 @@ impl Drop for HwRecorder {
 
 #[cfg(test)]
 mod tests {
-    use super::sanitize_filename_component;
+    use super::{playback_timestamp_ns, sanitize_filename_component};
+
+    #[test]
+    fn playback_starts_at_first_recorded_keyframe() {
+        assert_eq!(playback_timestamp_ns(176_000, 176_000), 0);
+        assert_eq!(playback_timestamp_ns(197_750, 176_000), 21_750_000_000);
+    }
 
     #[test]
     fn sanitize_recording_filename_component() {

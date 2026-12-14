@@ -29,28 +29,34 @@ extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity) {
         CGImageSourceRef source = CGImageSourceCreateWithURL((CFURLRef)url, nullptr);
         [url release];
         if (!source) return 0;
-        NSDictionary *options = @{
-            (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
-            (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
-            (NSString *)kCGImageSourceThumbnailMaxPixelSize: @960
-        };
-        CGImageRef picture = CGImageSourceCreateThumbnailAtIndex(source, 0, (CFDictionaryRef)options);
-        CFRelease(source);
-        if (!picture) return 0;
-        NSMutableData *jpeg = [NSMutableData data];
-        CGImageDestinationRef dest = CGImageDestinationCreateWithData(
-            (CFMutableDataRef)jpeg, CFSTR("public.jpeg"), 1, nullptr);
-        bool success = false;
-        if (dest) {
-            NSDictionary *encoding = @{ (NSString *)kCGImageDestinationLossyCompressionQuality: @0.76 };
-            CGImageDestinationAddImage(dest, picture, (CFDictionaryRef)encoding);
-            success = CGImageDestinationFinalize(dest);
-            CFRelease(dest);
+        size_t size = 0;
+        for (NSNumber *maxEdge in @[@960, @640, @480]) {
+            NSDictionary *options = @{
+                (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
+                (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
+                (NSString *)kCGImageSourceThumbnailMaxPixelSize: maxEdge
+            };
+            CGImageRef picture = CGImageSourceCreateThumbnailAtIndex(source, 0, (CFDictionaryRef)options);
+            if (!picture) break;
+            NSMutableData *jpeg = [NSMutableData data];
+            CGImageDestinationRef dest = CGImageDestinationCreateWithData(
+                (CFMutableDataRef)jpeg, CFSTR("public.jpeg"), 1, nullptr);
+            bool success = false;
+            if (dest) {
+                NSDictionary *encoding = @{ (NSString *)kCGImageDestinationLossyCompressionQuality: @0.76 };
+                CGImageDestinationAddImage(dest, picture, (CFDictionaryRef)encoding);
+                success = CGImageDestinationFinalize(dest);
+                CFRelease(dest);
+            }
+            CGImageRelease(picture);
+            if (!success) break;
+            if (jpeg.length > capacity) continue;
+            [jpeg getBytes:buffer length:jpeg.length];
+            size = jpeg.length;
+            break;
         }
-        CGImageRelease(picture);
-        if (!success || jpeg.length > capacity) return 0;
-        [jpeg getBytes:buffer length:jpeg.length];
-        return jpeg.length;
+        CFRelease(source);
+        return size;
     }
 }
 

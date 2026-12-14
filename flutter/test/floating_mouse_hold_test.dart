@@ -50,6 +50,54 @@ void main() {
     }
   });
 
+  testWidgets('each mouse button keeps its first finger until release',
+      (tester) async {
+    final ffi = _FFI();
+    final input = _Input();
+    final cursor = _Cursor(ffi);
+    await tester.pumpWidget(MaterialApp(
+      home: Stack(children: [
+        for (final left in [true, false])
+          FloatingLeftRightButton(
+              isLeft: left, inputModel: input, cursorModel: cursor),
+      ]),
+    ));
+    await tester.pump();
+    final buttons = find.byType(FloatingLeftRightButton);
+    final left = tester.getCenter(buttons.first);
+    final right = tester.getCenter(buttons.last);
+    final primary = await tester.startGesture(left);
+    final secondary = await tester.startGesture(right);
+    await primary.moveBy(Offset.zero);
+    await secondary.moveBy(const Offset(1, 1));
+    await tester.pump(const Duration(milliseconds: 201));
+    for (final sync in cursor.syncs) {
+      sync.complete();
+    }
+    await tester.pump();
+    final stray = await tester.startGesture(left);
+    await stray.moveBy(const Offset(30, 0));
+    await stray.cancel();
+    await (await tester.startGesture(right)).up();
+    await tester.pump(const Duration(milliseconds: 60));
+    expect(tester.getCenter(buttons.first), left);
+    expect(tester.getCenter(buttons.last), right);
+    expect(input.events,
+        [('down', MouseButtons.left), ('down', MouseButtons.right)]);
+    await secondary.up();
+    await primary.up();
+    final drag = await tester.startGesture(left);
+    await drag.moveBy(const Offset(-2, 0));
+    await drag.moveBy(const Offset(-28, 0));
+    await drag.up();
+    await tester.pump();
+    expect(tester.getCenter(buttons.first), left - const Offset(30, 0));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(input.events.skip(2),
+        [('up', MouseButtons.right), ('up', MouseButtons.left)]);
+  });
+
   for (final end in ['release', 'cancel', 'dispose']) {
     testWidgets('pending hold cannot press after $end', (tester) async {
       final cancel = end == 'cancel';

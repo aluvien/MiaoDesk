@@ -4,12 +4,15 @@ import 'dart:ui' as ui;
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show KeyDownEvent, LogicalKeyboardKey;
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/input_model.dart';
+import 'package:flutter_hbb/models/model.dart' show FFI;
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
+import 'package:flutter_hbb/desktop/widgets/miaodesk_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
 import 'package:flutter_hbb/desktop/widgets/material_mod_popup_menu.dart'
@@ -22,6 +25,8 @@ import 'package:bot_toast/bot_toast.dart';
 
 import '../../common/widgets/dialog.dart';
 import '../../models/platform_model.dart';
+
+part 'remote_session_header.dart';
 
 class _MenuTheme {
   static const Color blueColor = MyTheme.button;
@@ -68,7 +73,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       tabController.onSelected = (id) {
         final remotePage = tabController.widget(id);
         if (remotePage is RemotePage) {
-          final ffi = remotePage.ffi;
+          final ffi = remotePage.mountedSession;
+          if (ffi == null) return; // The page will select itself on first frame.
           bind.setCurSessionId(sessionId: ffi.sessionId);
         }
         WindowController.fromWindowId(params['windowId'])
@@ -99,6 +105,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           password: params['password'],
           loginMethod: params['loginMethod'] ?? '',
           toolbarState: ToolbarState(),
+          sessionHeader: stateGlobal.usesSessionHeader ? _sessionHeader : null,
           tabController: tabController,
           switchUuid: params['switch_uuid'],
           forceRelay: params['forceRelay'],
@@ -254,8 +261,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
     final perms = ffi.ffiModel.permissions;
     final sessionId = ffi.sessionId;
     final toolbarState = remotePage.toolbarState;
-    menu.addAll([
-      MenuEntryButton<String>(
+    if (!stateGlobal.usesSessionHeader) {
+      menu.add(MenuEntryButton<String>(
         childBuilder: (TextStyle? style) => Obx(() => Text(
               translate(
                   toolbarState.hide.isTrue ? 'Show Toolbar' : 'Hide Toolbar'),
@@ -266,9 +273,18 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           cancelFunc();
         },
         padding: padding,
-      ),
-    ]);
-
+      ));
+    } else {
+      menu.add(MenuEntryButton<String>(
+        childBuilder: (style) =>
+            Text(translate('New Connection'), style: style),
+        proc: () {
+          cancelFunc();
+          rustDeskWinManager.call(WindowType.Main, kWindowMainWindowOnTop, "");
+        },
+        padding: padding,
+      ));
+    }
     if (tabController.state.value.tabs.length > 1) {
       final splitAction = MenuEntryButton<String>(
         childBuilder: (TextStyle? style) => Text(
@@ -276,11 +292,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           style: style,
         ),
         proc: () async {
+          final header = stateGlobal.usesSessionHeader;
+          if (header) cancelFunc();
           await DesktopMultiWindow.invokeMethod(
               kMainWindowId,
               kWindowEventMoveTabToNewWindow,
               '${windowId()},$key,$sessionId,RemoteDesktop');
-          cancelFunc();
+          if (!header) cancelFunc();
         },
         padding: padding,
       );
@@ -292,20 +310,22 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             pi.platform == kPeerPlatformWindows ||
             pi.platform == kPeerPlatformMacOS)) {
       menu.add(MenuEntryButton<String>(
+        enabled: canRestartRemoteDevice(ffi).obs,
         childBuilder: (TextStyle? style) => Text(
           translate('Restart remote device'),
           style: style,
         ),
-        proc: () => showRestartRemoteDevice(
-            pi, peerId ?? '', sessionId, ffi.dialogManager),
+        proc: () {
+          // The header menu is an attached overlay, not a Navigator route.
+          cancelFunc();
+          showRestartRemoteDevice(pi, key, ffi, ffi.dialogManager);
+        },
         padding: padding,
-        dismissOnClicked: true,
-        dismissCallback: cancelFunc,
       ));
     }
 
     if (perms['keyboard'] != false && !ffi.ffiModel.viewOnly) {
-      menu.add(RemoteMenuEntry.insertLock(sessionId, padding,
+      menu.add(RemoteMenuEntry.insertLock(ffi, padding,
           dismissFunc: cancelFunc));
 
       if (pi.platform == kPeerPlatformLinux || pi.sasEnabled) {
@@ -321,10 +341,11 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           translate('Copy Fingerprint'),
           style: style,
         ),
-        proc: () => onCopyFingerprint(FingerprintState.find(key).value),
+        proc: () {
+          cancelFunc();
+          onCopyFingerprint(FingerprintState.find(key).value);
+        },
         padding: padding,
-        dismissOnClicked: true,
-        dismissCallback: cancelFunc,
       ),
       MenuEntryButton<String>(
         childBuilder: (TextStyle? style) => Text(
@@ -332,6 +353,8 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           style: style,
         ),
         proc: () async {
+          final header = stateGlobal.usesSessionHeader;
+          if (header) cancelFunc();
           if (await desktopTryShowTabAuditDialogCloseCancelled(
             id: key,
             tabController: tabController,
@@ -339,7 +362,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
             return;
           }
           tabController.closeBy(key);
-          cancelFunc();
+          if (!header) cancelFunc();
         },
         padding: padding,
       )
@@ -393,10 +416,16 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
   Future<bool> handleWindowCloseButton() async {
     final connLength = tabController.length;
     if (connLength == 1) {
+      final session = tabController.state.value.tabs.single;
       if (await desktopTryShowTabAuditDialogCloseCancelled(
-        id: tabController.state.value.tabs[0].key,
+        id: session.key,
         tabController: tabController,
       )) {
+        return false;
+      }
+      if (stateGlobal.usesSessionHeader &&
+          (!mounted || tabController.length != 1 ||
+              !identical(session, tabController.state.value.tabs.single))) {
         return false;
       }
     }
@@ -408,6 +437,9 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
       if (!option2bool(kOptionEnableConfirmClosingTabs,
           bind.mainGetLocalOption(key: kOptionEnableConfirmClosingTabs))) {
         res = true;
+      } else if (stateGlobal.usesSessionHeader) {
+        res = await confirmRemoteWindowClose(tabController);
+        if (!mounted) return false;
       } else {
         res = await closeConfirmDialog();
       }
@@ -473,6 +505,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           password: args['password'],
           loginMethod: args['loginMethod'] ?? '',
           toolbarState: ToolbarState(),
+          sessionHeader: stateGlobal.usesSessionHeader ? _sessionHeader : null,
           tabController: tabController,
           switchUuid: switchUuid,
           forceRelay: args['forceRelay'],
@@ -506,10 +539,13 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
           .toList()
           .join(',');
     } else if (call.method == kWindowEventGetSessionIdList) {
-      return tabController.state.value.tabs
-          .map((e) => '${e.key},${(e.page as RemotePage).ffi.sessionId}')
-          .toList()
-          .join(';');
+      final sessions = <String>[];
+      for (final tab in tabController.state.value.tabs) {
+        final page = tab.page as RemotePage;
+        final sessionId = page.mountedSession?.sessionId ?? page.sessionId;
+        if (sessionId != null) sessions.add('${tab.key},$sessionId');
+      }
+      return sessions.join(';');
     } else if (call.method == kWindowEventGetCachedSessionData) {
       // Ready to show new window and close old tab.
       final args = jsonDecode(call.arguments);
@@ -520,7 +556,7 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         remotePage = tabController.state.value.tabs
             .firstWhere((tab) => tab.key == id)
             .page as RemotePage;
-        returnValue = remotePage.ffi.ffiModel.cachedPeerData.toString();
+        returnValue = remotePage.mountedSession?.ffiModel.cachedPeerData.toString();
       } catch (e) {
         debugPrint('Failed to get cached session data: $e');
       }
@@ -530,9 +566,10 @@ class _ConnectionTabPageState extends State<ConnectionTabPage> {
         tabController.closeBy(id);
       }
     } else if (call.method == kWindowEventRemoteWindowCoords) {
-      final remotePage =
-          tabController.state.value.selectedTabInfo.page as RemotePage;
-      final ffi = remotePage.ffi;
+      final state = tabController.state.value;
+      if (state.tabs.isEmpty) return null;
+      final ffi = (state.selectedTabInfo.page as RemotePage).mountedSession;
+      if (ffi == null) return null;
       final displayRect = ffi.ffiModel.displaysRect();
       if (displayRect != null) {
         final wc = WindowController.fromWindowId(windowId());

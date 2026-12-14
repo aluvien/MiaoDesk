@@ -190,7 +190,7 @@ class UserModel {
   }
 
   /// throw [RequestException]
-  Future<LoginResponse> login(LoginRequest loginRequest) async {
+  Future<Map<String, dynamic>> requestLogin(LoginRequest loginRequest) async {
     final url = await bind.mainGetApiServer();
     final resp = await http.post(Uri.parse('$url/api/login'),
         body: jsonEncode(loginRequest.toJson()));
@@ -213,7 +213,7 @@ class UserModel {
       throw RequestException(0, body['error']);
     }
 
-    return getLoginResponseFromAuthBody(body);
+    return body;
   }
 
   LoginResponse getLoginResponseFromAuthBody(Map<String, dynamic> body) {

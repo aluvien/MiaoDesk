@@ -7,7 +7,12 @@ import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/shared_state.dart';
 import 'package:flutter_hbb/common/widgets/setting_widgets.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/desktop_account_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/desktop_credentials.dart';
+import 'package:flutter_hbb/desktop/widgets/miaodesk_dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/tabbar_widget.dart';
+import 'package:flutter_hbb/mobile/widgets/session_confirmation.dart';
+import 'package:flutter_hbb/mobile/widgets/session_quality_controls.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -20,6 +25,31 @@ import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import 'address_book.dart';
 
+const mobileSessionConfirmationTag = 'mobile-session-confirmation';
+
+Future<bool> confirmMobileSessionAction(
+    FFI ffi, String title, String action) async {
+  if (ffi.dialogManager.existing(mobileSessionConfirmationTag)) return false;
+  final id = ffi.id;
+  final displayId = id.contains('@') ? id.split('?').first : id;
+  final pi = ffi.ffiModel.pi;
+  final device =
+      [pi.username, pi.hostname].where((s) => s.isNotEmpty).join('@');
+  final confirmed = await ffi.dialogManager.show<bool>(
+    (_, close, __) => SessionConfirmation(
+      title: translate(title),
+      message: device.isEmpty ? displayId : '$device ($displayId)',
+      cancelLabel: translate('Cancel'),
+      confirmLabel: translate(action),
+      onCancel: close,
+      onConfirm: () => close(true),
+    ),
+    tag: mobileSessionConfirmationTag,
+    backDismiss: true,
+  );
+  return confirmed == true && !ffi.closed && ffi.id == id;
+}
+
 void clientClose(SessionID sessionId, FFI ffi,
     {VoidCallback? onConfirmed}) async {
   if (allowAskForNoteAtEndOfConnection(ffi, true)) {
@@ -27,15 +57,23 @@ void clientClose(SessionID sessionId, FFI ffi,
       return;
     }
     onConfirmed?.call();
-    closeConnection();
+    ffi.dialogManager.closeSession();
+  } else if (isMobile && !isWeb && ffi.connType == ConnType.defaultConn) {
+    ffi.dialogManager.dismissAll();
+    if (await confirmMobileSessionAction(
+        ffi, 'Are you sure to close the connection?', 'Disconnect')) {
+      onConfirmed?.call();
+      ffi.dialogManager.closeSession();
+    }
   } else {
-    msgBox(sessionId, 'info', 'Close', 'Are you sure to close the connection?',
+    final title = ffi.ffiModel.isNestedTransfer ? 'File transfer' : 'Close';
+    msgBox(sessionId, 'info', title, 'Are you sure to close the connection?',
         '', ffi.dialogManager,
         onSubmit: onConfirmed == null
             ? null
             : () {
                 onConfirmed();
-                closeConnection();
+                ffi.dialogManager.closeSession();
               });
   }
 }
@@ -807,6 +845,7 @@ class _DialogVerificationCodeField extends State<DialogVerificationCodeField> {
   Widget build(BuildContext context) {
     return DialogTextField(
       title: widget.title,
+      hintText: widget.hintText,
       controller: widget.controller,
       errorText: widget.errorText ?? errorText.value,
       focusNode: _focusNode,
@@ -909,7 +948,7 @@ void wrongPasswordDialog(SessionID sessionId,
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
@@ -936,11 +975,13 @@ void wrongPasswordDialog(SessionID sessionId,
 }
 
 void enterPasswordDialog(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
+    SessionID sessionId, OverlayDialogManager dialogManager,
+    {bool Function()? isCurrent}) async {
   await _connectDialog(
     sessionId,
     dialogManager,
     passwordController: TextEditingController(),
+    isCurrent: isCurrent,
   );
 }
 
@@ -977,12 +1018,15 @@ _connectDialog(
   TextEditingController? passwordController,
   String? osAccountDescTip,
   bool waitForAccept = false,
+  bool Function()? isCurrent,
 }) async {
   final errUsername = ''.obs;
   var rememberPassword = false;
   if (passwordController != null) {
     rememberPassword =
         await bind.sessionGetRemember(sessionId: sessionId) ?? false;
+    // The host can approve the transfer while the preference is loading.
+    if (isCurrent?.call() == false) return;
   }
   if (osUsernameController != null) {
     osUsernameController.addListener(() {
@@ -996,7 +1040,7 @@ _connectDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
@@ -1028,7 +1072,7 @@ _connectDialog(
             dialogManager);
       } else {
         dialogManager.showLoading(translate('Logging in...'),
-            onCancel: closeConnection);
+            onCancel: dialogManager.closeSession);
       }
     }
 
@@ -1406,7 +1450,7 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
   dialogManager.dismissAll();
   dialogManager.show((setState, close, context) {
     onCancel() {
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     return CustomAlertDialog(
@@ -1420,10 +1464,51 @@ void showWaitAcceptDialog(SessionID sessionId, String type, String title,
   });
 }
 
-void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
+bool canRestartRemoteDevice(FFI ffi) =>
+    !ffi.closed &&
+    !ffi.ffiModel.viewOnly &&
+    ffi.ffiModel.permissions['restart'] != false;
+
+void showRestartRemoteDevice(PeerInfo pi, String id, FFI ffi,
     OverlayDialogManager dialogManager) async {
-  final res = await dialogManager
-      .show<bool>((setState, close, context) => CustomAlertDialog(
+  if (!canRestartRemoteDevice(ffi)) return;
+  final sessionId = ffi.sessionId;
+  if (isMobile && !isWeb) {
+    if (gFFI.id == id &&
+        await confirmMobileSessionAction(
+            gFFI, 'Restart remote device', 'Restart computer') &&
+        !gFFI.ffiModel.viewOnly &&
+        gFFI.ffiModel.permissions['restart'] != false) {
+      bind.sessionRestartRemoteDevice(sessionId: sessionId);
+    }
+    return;
+  }
+  final res = await dialogManager.show<bool>(stateGlobal.usesSessionHeader
+      ? (_, close, __) => FocusScope(
+            autofocus: true,
+            onKeyEvent: (_, event) {
+              if (event.logicalKey != LogicalKeyboardKey.escape) {
+                return KeyEventResult.ignored;
+              }
+              if (event is KeyDownEvent) close();
+              return KeyEventResult.handled;
+            },
+            child: MiaoDesktopDialog(
+              title: translate('Restart remote device'),
+              content: Text(
+                  "${translate('Are you sure you want to restart')} ${pi.username}@${pi.hostname} ($id)?"),
+              actions: [
+                MiaoDesktopDialogButton(
+                    label: translate('Cancel'), onPressed: close),
+                MiaoDesktopDialogButton(
+                    label: translate('Restart computer'),
+                    primary: true,
+                    autofocus: true,
+                    onPressed: () => close(true)),
+              ],
+            ),
+          )
+      : (setState, close, context) => CustomAlertDialog(
             title: Row(children: [
               Icon(Icons.warning_rounded, color: Colors.redAccent, size: 28),
               Flexible(
@@ -1448,7 +1533,9 @@ void showRestartRemoteDevice(PeerInfo pi, String id, SessionID sessionId,
             onCancel: close,
             onSubmit: () => close(true),
           ));
-  if (res == true) bind.sessionRestartRemoteDevice(sessionId: sessionId);
+  if (res == true && canRestartRemoteDevice(ffi)) {
+    bind.sessionRestartRemoteDevice(sessionId: sessionId);
+  }
 }
 
 showSetOSPassword(
@@ -1456,15 +1543,21 @@ showSetOSPassword(
   bool login,
   OverlayDialogManager dialogManager,
   String? osPassword,
-  Function()? closeCallback,
-) async {
+  Function()? closeCallback, {
+  bool Function()? canLogin,
+  bool? initialAutoLogin,
+}) async {
   final controller = TextEditingController();
   osPassword ??=
       await bind.sessionGetOption(sessionId: sessionId, arg: 'os-password') ??
           '';
-  var autoLogin =
-      await bind.sessionGetOption(sessionId: sessionId, arg: 'auto-login') !=
-          '';
+  var autoLogin = initialAutoLogin ??
+      (await bind.sessionGetOption(sessionId: sessionId, arg: 'auto-login') != '');
+  if (canLogin != null && !canLogin()) {
+    controller.dispose();
+    closeCallback?.call();
+    return;
+  }
   controller.text = osPassword;
   dialogManager.show((setState, close, context) {
     closeWithCallback([dynamic]) {
@@ -1473,17 +1566,47 @@ showSetOSPassword(
     }
 
     submit() {
+      if (canLogin != null && !canLogin()) {
+        closeWithCallback();
+        showToast(translate('Not available'));
+        return;
+      }
       var text = controller.text.trim();
       bind.sessionPeerOption(
           sessionId: sessionId, name: 'os-password', value: text);
       bind.sessionPeerOption(
           sessionId: sessionId,
           name: 'auto-login',
-          value: autoLogin ? 'Y' : '');
+          value: autoLogin && (initialAutoLogin == null || text.isNotEmpty)
+              ? 'Y'
+              : '');
       if (text != '' && login) {
         bind.sessionInputOsPassword(sessionId: sessionId, value: text);
       }
       closeWithCallback();
+    }
+
+    if (stateGlobal.usesSessionHeader) {
+      return DesktopAccountDialog(
+        title: translate('OS Password'),
+        onCancel: closeWithCallback,
+        submitLabel: translate(login ? 'OK' : 'Save'),
+        onSubmit: submit,
+        content: Column(mainAxisSize: MainAxisSize.min, children: [
+          PasswordWidget(controller: controller),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: Text(translate('Auto Login'),
+                style: const TextStyle(fontSize: 12.5, color: Color(0xff48484a))),
+            value: autoLogin,
+            onChanged: (value) {
+              if (value != null) setState(() => autoLogin = value);
+            },
+          ),
+        ]),
+      );
     }
 
     return CustomAlertDialog(
@@ -1634,7 +1757,7 @@ Future<bool> desktopTryShowTabAuditDialogCloseCancelled(
     return res;
   } catch (e) {
     debugPrint('Failed to show audit dialog: $e');
-    return false;
+    return stateGlobal.usesSessionHeader;
   }
 }
 
@@ -1645,15 +1768,10 @@ Future<bool> showConnEndAuditDialogCloseCanceled(
     {required FFI ffi, String? type, String? title, String? text}) async {
   final res = await _showConnEndAuditDialogCloseCanceled(
       ffi: ffi, type: type, title: title, text: text);
-  if (res == true) {
-    return true;
-  }
-  return false;
+  // Resetting an overlay must not confirm a pending disconnect.
+  return res ?? (type == null && stateGlobal.usesSessionHeader);
 }
 
-// return value:
-//  true: return
-//  false / null: go on
 Future<bool?> _showConnEndAuditDialogCloseCanceled({
   required FFI ffi,
   String? type,
@@ -1665,6 +1783,9 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
   if (!showDialog) {
     return false;
   }
+  final desktopExit = closedByControlling && stateGlobal.usesSessionHeader;
+  const exitTag = 'desktop-session-exit';
+  if (desktopExit && ffi.dialogManager.existing(exitTag)) return true;
   ffi.dialogManager.dismissAll();
 
   Future<void> updateAuditNoteByGuid(String auditGuid, String note) async {
@@ -1759,7 +1880,12 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
     }
 
     Widget content;
-    if (closedByControlling) {
+    if (desktopExit) {
+      final pi = ffi.ffiModel.pi;
+      final device =
+          [pi.username, pi.hostname].where((s) => s.isNotEmpty).join('@');
+      content = Text(device.isEmpty ? ffi.id : '$device (${ffi.id})');
+    } else if (closedByControlling) {
       content = SelectionArea(
           child: msgboxContent(
               'info', 'Close', 'Are you sure to close the connection?'));
@@ -1768,73 +1894,132 @@ Future<bool?> _showConnEndAuditDialogCloseCanceled({
           SelectionArea(child: msgboxContent(type, title ?? '', text ?? ''));
     }
 
-    return CustomAlertDialog(
-      title: null,
-      content: SizedBox(
-          width: 350,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              content,
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 120,
-                child: buildNoteTextField(
-                  controller: controller,
-                  onEscape: cancel,
+    final body = SizedBox(
+        width: 350,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            content,
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 120,
+              child: buildNoteTextField(
+                controller: controller,
+                onEscape: cancel,
+              ),
+            ),
+            if (!isOptFixed) ...[
+              const SizedBox(height: 8),
+              InkWell(
+                onTap: () {
+                  setState(() {
+                    askForNote = !askForNote;
+                  });
+                },
+                child: Row(
+                  children: [
+                    Checkbox(
+                      value: askForNote,
+                      onChanged: (value) {
+                        setState(() {
+                          askForNote = value ?? false;
+                        });
+                      },
+                    ),
+                    Expanded(
+                      child: Text(
+                        translate('note-at-conn-end-tip'),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    ),
+                  ],
                 ),
               ),
-              if (!isOptFixed) ...[
-                const SizedBox(height: 8),
-                InkWell(
-                  onTap: () {
-                    setState(() {
-                      askForNote = !askForNote;
-                    });
-                  },
-                  child: Row(
-                    children: [
-                      Checkbox(
-                        value: askForNote,
-                        onChanged: (value) {
-                          setState(() {
-                            askForNote = value ?? false;
-                          });
-                        },
-                      ),
-                      Expanded(
-                        child: Text(
-                          translate('note-at-conn-end-tip'),
-                          style: const TextStyle(fontSize: 13),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-              if (isInProgress)
-                const LinearProgressIndicator().marginOnly(top: 4),
             ],
-          )),
+            if (isInProgress)
+              const LinearProgressIndicator().marginOnly(top: 4),
+          ],
+        ));
+    if (desktopExit) {
+      return MiaoDesktopDialog(
+        title: translate('Are you sure to close the connection?'),
+        content: body,
+        actions: [
+          MiaoDesktopDialogButton(
+              label: translate('Cancel'),
+              onPressed: isInProgress ? null : cancel),
+          MiaoDesktopDialogButton(
+              label: translate('Disconnect'),
+              primary: true,
+              onPressed: isInProgress ? null : submit),
+        ],
+      );
+    }
+    return CustomAlertDialog(
+      title: null,
+      content: body,
       actions: buttons,
       onSubmit: submit,
       onCancel: cancel,
     );
-  });
+  }, tag: desktopExit ? exitTag : null, forceGlobal: desktopExit);
 }
 
 void showConfirmSwitchSidesDialog(
-    SessionID sessionId, String id, OverlayDialogManager dialogManager) async {
-  dialogManager.show((setState, close, context) {
-    submit() async {
-      await bind.sessionSwitchSides(sessionId: sessionId);
-      closeConnection(id: id);
+    FFI ffi, String id, bool Function() canSwitch) async {
+  if (!canSwitch()) return;
+  final sessionId = ffi.sessionId;
+  const warning = 'Please confirm if you want to share your desktop?';
+  final confirmed = await ffi.dialogManager.show<bool>((setState, close, context) {
+    void submit() => close(true);
+    if (stateGlobal.usesSessionHeader) {
+      final model = ffi.ffiModel;
+      return FocusScope(
+        autofocus: true,
+        onKeyEvent: (_, event) {
+          if (event.logicalKey != LogicalKeyboardKey.escape) {
+            return KeyEventResult.ignored;
+          }
+          if (event is KeyDownEvent) close();
+          return KeyEventResult.handled;
+        },
+        child: ListenableBuilder(
+          listenable: model,
+          builder: (context, _) {
+            final enabled = canSwitch();
+            return MiaoDesktopDialog(
+              title: translate('Switch Sides'),
+              content: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(translate(warning)),
+                  if (!enabled) ...[
+                    const SizedBox(height: 6),
+                    Text(model.viewOnly
+                        ? translate('Session is view only')
+                        : !model.keyboard
+                            ? '${translate("Enable keyboard/mouse")} · ${translate("Off")}'
+                            : translate('Not available')),
+                  ],
+                ],
+              ),
+              actions: [
+                MiaoDesktopDialogButton(
+                    label: translate('Cancel'), onPressed: close),
+                MiaoDesktopDialogButton(
+                    label: translate('OK'),
+                    primary: true,
+                    autofocus: true,
+                    onPressed: enabled ? submit : null),
+              ],
+            );
+          },
+        ),
+      );
     }
-
     return CustomAlertDialog(
-      content: msgboxContent('info', 'Switch Sides',
-          'Please confirm if you want to share your desktop?'),
+      content: msgboxContent('info', 'Switch Sides', warning),
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
         dialogButton('OK', onPressed: submit),
@@ -1843,9 +2028,15 @@ void showConfirmSwitchSidesDialog(
       onCancel: close,
     );
   });
+  if (confirmed != true || ffi.sessionId != sessionId || !canSwitch()) return;
+  await bind.sessionSwitchSides(sessionId: sessionId);
+  if (ffi.sessionId == sessionId && canSwitch()) closeConnection(id: id);
 }
 
 customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
+  final desktop = stateGlobal.usesSessionHeader;
+  final tag = '$sessionId-custom-quality';
+  if (desktop && ffi.dialogManager.existing(tag)) return;
   double initQuality = kDefaultQuality;
   double initFps = kDefaultFps;
   bool qualitySet = false;
@@ -1885,11 +2076,6 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     }
   }
 
-  final btnClose = dialogButton('Close', onPressed: () async {
-    await setCustomValues();
-    ffi.dialogManager.dismissAll();
-  });
-
   // quality
   final quality = await bind.sessionGetCustomImageQuality(sessionId: sessionId);
   initQuality = quality != null && quality.isNotEmpty
@@ -1909,6 +2095,47 @@ customImageQualityDialog(SessionID sessionId, String id, FFI ffi) async {
     initFps = kDefaultFps;
   }
 
+  if (desktop) {
+    // A second menu invocation may have finished loading the settings first.
+    if (ffi.closed || ffi.dialogManager.existing(tag)) return;
+    ffi.dialogManager.show((_, close, __) => FocusScope(
+          autofocus: true,
+          onKeyEvent: (_, event) {
+            if (event.logicalKey != LogicalKeyboardKey.escape) {
+              return KeyEventResult.ignored;
+            }
+            if (event is KeyDownEvent) close();
+            return KeyEventResult.handled;
+          },
+          child: MiaoDesktopDialog(
+            title: translate('Custom Image Quality'),
+            content: SessionQualityControls(
+              textStyle: const TextStyle(fontSize: 13, color: Color(0xff252525)),
+              initialQuality: initQuality,
+              initialFps: initFps,
+              allowMoreQuality: !hideMoreQuality,
+              allowFps: !hideFps,
+              onQualityChanged: (v) => setCustomValues(quality: v.toDouble()),
+              onFpsChanged: (v) => setCustomValues(fps: v.toDouble()),
+            ),
+            actions: [
+              MiaoDesktopDialogButton(
+                  label: translate('Close'),
+                  primary: true,
+                  autofocus: true,
+                  onPressed: () {
+                    close();
+                    setCustomValues();
+                  }),
+            ],
+          ),
+        ), tag: tag);
+    return;
+  }
+  final btnClose = dialogButton('Close', onPressed: () async {
+    await setCustomValues();
+    ffi.dialogManager.dismissAll();
+  });
   final content = customImageQualityWidget(
       initQuality: initQuality,
       initFps: initFps,
@@ -1975,6 +2202,8 @@ List<Widget> _trackpadSpeedDialogActions({
 }
 
 void trackpadSpeedDialog(SessionID sessionId, FFI ffi) {
+  final tag = stateGlobal.usesSessionHeader ? '$sessionId-trackpad-speed' : null;
+  if (tag != null && ffi.dialogManager.existing(tag)) return;
   final initSpeed = ffi.inputModel.trackpadSpeed;
   final curSpeed = SimpleWrapper(initSpeed);
   var speedText = initSpeed.toString();
@@ -2004,16 +2233,29 @@ void trackpadSpeedDialog(SessionID sessionId, FFI ffi) {
       }
     }
 
+    final content = TrackpadSpeedWidget(
+      value: curSpeed,
+      onTextChanged: (text) => speedText = text,
+      onTextSubmitted: submit,
+    );
+    if (tag != null) {
+      return DesktopAccountDialog(
+        title: translate('Trackpad speed'),
+        content: content,
+        onCancel: () {
+          if (!isSubmitting) close();
+        },
+        submitLabel: translate('OK'),
+        autofocusSubmit: true,
+        onSubmit: isSubmitting ? null : submit,
+      );
+    }
     return CustomAlertDialog(
       title: Text(
         translate('Trackpad speed'),
         style: TextStyle(fontSize: 21),
       ),
-      content: TrackpadSpeedWidget(
-        value: curSpeed,
-        onTextChanged: (text) => speedText = text,
-        onTextSubmitted: submit,
-      ),
+      content: content,
       actions: _trackpadSpeedDialogActions(
         isSubmitting: isSubmitting,
         close: close,
@@ -2022,7 +2264,7 @@ void trackpadSpeedDialog(SessionID sessionId, FFI ffi) {
       onSubmit: isSubmitting ? null : submit,
       onCancel: isSubmitting ? null : close,
     );
-  });
+  }, tag: tag);
 }
 
 void deleteConfirmDialog(Function onSubmit, String title) async {
@@ -2376,14 +2618,14 @@ void enter2FaDialog(
   dialogManager.show((setState, close, context) {
     cancel() {
       close();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     submit() {
       gFFI.send2FA(sessionId, controller.text.trim(), trustThisDevice.value);
       close();
       dialogManager.showLoading(translate('Logging in...'),
-          onCancel: closeConnection);
+          onCancel: dialogManager.closeSession);
     }
 
     late Dialog2FaField codeField;
@@ -2716,6 +2958,14 @@ void CommonConfirmDialog(OverlayDialogManager dialogManager, String content,
 }
 
 void changeUnlockPinDialog(String oldPin, Function() callback) {
+  if (isMacOS || isWindows) {
+    showSettingsPinDialog(
+        maxLength: bind.mainMaxEncryptLen(),
+        canRemove: oldPin.isNotEmpty,
+        submit: (pin) => bind.mainSetUnlockPin(pin: pin),
+        onSuccess: callback);
+    return;
+  }
   final pinController = TextEditingController(text: oldPin);
   final confirmController = TextEditingController(text: oldPin);
   String? pinErrorText;
@@ -2776,6 +3026,12 @@ void changeUnlockPinDialog(String oldPin, Function() callback) {
 }
 
 void checkUnlockPinDialog(String correctPin, Function() passCallback) {
+  if (isMacOS || isWindows) {
+    showSettingsPinDialog(
+        submit: (pin) => correctPin == pin ? '' : 'Wrong PIN',
+        onSuccess: passCallback);
+    return;
+  }
   final controller = TextEditingController();
   String? errorText;
   gFFI.dialogManager.show((setState, close, context) {

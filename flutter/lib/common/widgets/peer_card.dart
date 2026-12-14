@@ -1,17 +1,23 @@
 import 'package:bot_toast/bot_toast.dart';
+import 'package:flutter/cupertino.dart' show showCupertinoDialog;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common/widgets/apple_device_badge.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:get/get.dart';
 import 'package:provider/provider.dart';
 
 import '../../common.dart';
 import '../../common/formatter/id_formatter.dart';
 import '../../models/peer_model.dart';
+import '../../mobile/favorite_devices.dart';
+import '../../mobile/widgets/device_rename_dialog.dart';
+import '../../mobile/widgets/ios_peer_wallpaper.dart';
 import '../../models/platform_model.dart';
 import '../../desktop/widgets/material_mod_popup_menu.dart' as mod_menu;
 import '../../desktop/widgets/popup_menu.dart';
@@ -25,6 +31,9 @@ enum PeerUiType { grid, tile, list }
 final peerCardUiType = PeerUiType.grid.obs;
 
 bool? hideUsernameOnCard;
+
+bool isHandheldPeer(Peer peer) =>
+    const {kPeerPlatformAndroid, 'iOS', 'iPadOS'}.contains(peer.platform);
 
 class _PeerCard extends StatefulWidget {
   final Peer peer;
@@ -63,6 +72,9 @@ class _PeerCardState extends State<_PeerCard>
     final PeerTabModel peerTabModel = Provider.of(context);
     final peer = super.widget.peer;
     return GestureDetector(
+        behavior: _mobileDeviceList && stateGlobal.isPortrait.isTrue
+            ? HitTestBehavior.opaque
+            : null,
         // Web card actions have their own semantics; preserve pointer double-clicks.
         excludeFromSemantics: isWebDesktop,
         onDoubleTap: peerTabModel.multiSelectionMode
@@ -83,13 +95,26 @@ class _PeerCardState extends State<_PeerCard>
         child: child);
   }
 
+  bool get _mobileDeviceList =>
+      isMobile &&
+      (widget.tab == PeerTabIndex.recent || widget.tab == PeerTabIndex.fav);
+
   Widget _buildPortrait() {
     final peer = super.widget.peer;
     return Card(
-        margin: EdgeInsets.symmetric(horizontal: 2),
+        margin: _mobileDeviceList
+            ? EdgeInsets.zero
+            : EdgeInsets.symmetric(horizontal: 2),
+        shape: _mobileDeviceList
+            ? RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))
+            : null,
         child: gestureDetector(
           child: Container(
-              padding: EdgeInsets.only(left: 12, top: 8, bottom: 8),
+              padding: _mobileDeviceList
+                  ? EdgeInsets.zero
+                  : isIOS
+                      ? const EdgeInsets.symmetric(vertical: 1)
+                      : const EdgeInsets.only(left: 12, top: 8, bottom: 8),
               child: _buildPeerTile(context, peer, null)),
         ));
   }
@@ -134,10 +159,122 @@ class _PeerCardState extends State<_PeerCard>
     return peerTabShowNote(widget.tab) && peer.note.isNotEmpty;
   }
 
+  Widget _mobileTile(Peer peer, String account) {
+    final name = peer.alias.isNotEmpty ? peer.alias : peer.hostname;
+    final theme = Theme.of(context);
+    return Row(children: [
+      SizedBox(
+        width: (MediaQuery.sizeOf(context).width * .31).clamp(84.0, 132.0),
+        height: 79,
+        child: DecoratedBox(
+          decoration: const BoxDecoration(
+            gradient: LinearGradient(
+              colors: [Color(0xff274763), Color(0xff315c89)],
+              begin: Alignment.topLeft,
+              end: Alignment.bottomRight,
+            ),
+          ),
+          child: IosPeerWallpaper(
+            peerId: peer.id,
+            fallback: peer.platform == 'iPadOS'
+                ? Stack(alignment: Alignment.center, children: [
+                    const Icon(Icons.tablet_mac, size: 35, color: Colors.white),
+                    SvgPicture.asset('assets/mac.svg', height: 13),
+                  ])
+                : Icon(
+                    mobileDeviceIcon(peer.platform),
+                    size: 35,
+                    color: Colors.white,
+                  ),
+          ),
+        ),
+      ),
+      const SizedBox(width: 14),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(name.isEmpty ? formatID(peer.id) : name,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.titleSmall
+                    ?.copyWith(fontSize: 16, fontWeight: FontWeight.w500)),
+            const SizedBox(height: 5),
+            Row(children: [
+              AppleDeviceBadge(platform: peer.platform, online: peer.online),
+              const SizedBox(width: 6),
+              if (peer.hasOnlineStatus) getOnline(4, peer.online),
+              if (name.isNotEmpty || peer.hasOnlineStatus)
+                Flexible(
+                  child: Text(
+                      name.isEmpty
+                          ? translate(peer.online ? 'Online' : 'Offline')
+                          : formatID(peer.id),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant))),
+            ]),
+            if (account.isNotEmpty && account != name)
+              Text(account,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+          ],
+        ),
+      ),
+      checkBoxOrActionMorePortrait(peer),
+    ]);
+  }
+
+  Widget _mobileIdentity(Peer peer, {String? account, bool portrait = false}) {
+    final name = peer.alias.isNotEmpty ? peer.alias : peer.hostname;
+    final details = [
+      if (name.isNotEmpty) formatID(peer.id),
+      if (account != null && account.isNotEmpty && account != name) account,
+    ].join(' · ');
+    final secondary = Theme.of(context).textTheme.bodySmall?.copyWith(
+        fontSize: portrait ? 12 : 11,
+        height: 1.2,
+        color: Theme.of(context).colorScheme.onSurfaceVariant);
+    Widget detail(String text) => Tooltip(
+        message: text,
+        child: Text(text,
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: secondary));
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(name.isEmpty ? formatID(peer.id) : name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(context)
+                .textTheme
+                .titleSmall
+                ?.copyWith(fontSize: portrait ? 16 : 14, height: 1.2)),
+        SizedBox(height: portrait ? 5 : 1),
+        Row(children: [
+          AppleDeviceBadge(
+              platform: peer.platform,
+              online: peer.online,
+              size: portrait ? 18 : 14),
+          const SizedBox(width: 5),
+          if (peer.hasOnlineStatus) getOnline(4, peer.online),
+          if (details.isNotEmpty) Expanded(child: detail(details)),
+          if (account != null && _showNote(peer))
+            Expanded(child: detail(peer.note).marginOnly(left: 4)),
+        ]),
+      ],
+    );
+  }
+
   makeChild(bool isPortrait, Peer peer) {
     final name = hideUsernameOnCard == true
         ? peer.hostname
         : '${peer.username}${peer.username.isNotEmpty && peer.hostname.isNotEmpty ? '@' : ''}${peer.hostname}';
+    if (isPortrait && _mobileDeviceList) return _mobileTile(peer, name);
     final greyStyle = TextStyle(
         fontSize: 11,
         color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6));
@@ -157,12 +294,23 @@ class _PeerCardState extends State<_PeerCard>
                     ),
             ),
             alignment: Alignment.center,
-            width: isPortrait ? 50 : 42,
-            height: isPortrait ? 50 : null,
+            clipBehavior: isMobile && !isWeb ? Clip.antiAlias : Clip.none,
+            width: isIOS ? (isPortrait ? 102 : 70) : isPortrait ? 50 : 42,
+            height: isPortrait ? (isIOS ? 65 : 50) : null,
             child: Stack(
+              fit: isIOS ? StackFit.expand : StackFit.loose,
               children: [
-                getPlatformImage(peer.platform, size: isPortrait ? 38 : 30)
-                    .paddingAll(6),
+                if (isMobile && !isWeb)
+                  Positioned.fill(
+                    child: IosPeerWallpaper(
+                      peerId: peer.id,
+                      fallback: Icon(mobileDeviceIcon(peer.platform),
+                          size: 32, color: Colors.white),
+                    ),
+                  )
+                else
+                  getPlatformImage(peer.platform, size: isPortrait ? 38 : 30)
+                      .paddingAll(6),
                 if (_shouldBuildPasswordIcon(peer))
                   Positioned(
                     top: 1,
@@ -174,7 +322,7 @@ class _PeerCardState extends State<_PeerCard>
         Expanded(
           child: Container(
             decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.background,
+              color: isIOS ? Theme.of(context).colorScheme.surface : Theme.of(context).colorScheme.background,
               borderRadius: BorderRadius.only(
                 topRight: Radius.circular(_tileRadius),
                 bottomRight: Radius.circular(_tileRadius),
@@ -183,7 +331,9 @@ class _PeerCardState extends State<_PeerCard>
             child: Row(
               children: [
                 Expanded(
-                  child: Column(
+                  child: isMobile && !isWeb
+                      ? _mobileIdentity(peer, account: name, portrait: isPortrait)
+                      : Column(
                     children: [
                       Row(children: [
                         getOnline(isPortrait ? 4 : 8, peer.online),
@@ -314,9 +464,23 @@ class _PeerCardState extends State<_PeerCard>
                             crossAxisAlignment: CrossAxisAlignment.center,
                             children: [
                               Container(
+                                height: isMobile && !isWeb ? 52 : null,
                                 padding: const EdgeInsets.all(6),
-                                child:
-                                    getPlatformImage(peer.platform, size: 60),
+                                child: isMobile && !isWeb
+                                    ? SizedBox(
+                                        width: 106, height: 60,
+                                        child: ClipRRect(
+                                          borderRadius: BorderRadius.circular(10),
+                                          child: IosPeerWallpaper(
+                                            peerId: peer.id,
+                                            fallback: Icon(
+                                              mobileDeviceIcon(peer.platform),
+                                              size: 36,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ))
+                                    : getPlatformImage(peer.platform, size: 60),
                               ),
                               Row(
                                 children: [
@@ -367,7 +531,9 @@ class _PeerCardState extends State<_PeerCard>
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       Expanded(
-                          child: Row(children: [
+                          child: isMobile && !isWeb
+                              ? _mobileIdentity(peer).paddingSymmetric(vertical: 4)
+                              : Row(children: [
                         getOnline(8, peer.online),
                         Expanded(
                             child: Text(
@@ -446,8 +612,10 @@ class _PeerCardState extends State<_PeerCard>
     } else {
       if (isWebDesktop) return _actionMoreWeb(peer);
       return InkWell(
-          child: const Padding(
-              padding: EdgeInsets.all(12), child: Icon(Icons.more_vert)),
+          child: Padding(
+              padding: const EdgeInsets.all(12),
+              child: Icon(Icons.more_vert,
+                  semanticLabel: _mobileDeviceList ? translate('More') : null)),
           onTapDown: (e) {
             final x = e.globalPosition.dx;
             final y = e.globalPosition.dy;
@@ -616,8 +784,13 @@ abstract class BasePeerCard extends StatelessWidget {
     bool isTerminalRunAsAdmin = false,
     String loginMethod = '',
   }) {
+    final unavailable = isMobile && !isWeb &&
+        (isTerminal || isViewCamera) && isHandheldPeer(peer);
     return MenuEntryButton<String>(
-      childBuilder: (TextStyle? style) => Text(title, style: style),
+      enabled: unavailable ? false.obs : null,
+      childBuilder: (TextStyle? style) => Text(
+          unavailable ? '$title · ${translate("Unsupported on this device")}' : title,
+          style: style),
       proc: () {
         if (isTerminalRunAsAdmin) {
           setEnvTerminalAdmin();
@@ -869,7 +1042,8 @@ abstract class BasePeerCard extends StatelessWidget {
   }
 
   @protected
-  MenuEntryBase<String> _renameAction(String id) {
+  MenuEntryBase<String> _renameAction(BuildContext context) {
+    final id = peer.id;
     return MenuEntryButton<String>(
       childBuilder: (TextStyle? style) => Text(
         translate('Rename'),
@@ -877,6 +1051,37 @@ abstract class BasePeerCard extends StatelessWidget {
       ),
       proc: () async {
         String oldName = await _getAlias(id);
+        if (isMobile && !isWeb &&
+            (tab == PeerTabIndex.recent || tab == PeerTabIndex.fav)) {
+          if (oldName.isEmpty) {
+            oldName =
+                tab == PeerTabIndex.fav ? mobileFavoriteAlias(id) : peer.alias;
+          }
+          if (!context.mounted) return;
+          final name = await showCupertinoDialog<String>(
+              context: context,
+              builder: (_) => DeviceRenameDialog(id: id, alias: oldName));
+          if (name == null || name == oldName) return;
+          if (tab == PeerTabIndex.fav) {
+            await renameMobileFavorite(id, name);
+          } else {
+            await bind.mainSetPeerAlias(id: id, alias: name);
+            if (mobileFavoriteAlias(id).isNotEmpty) {
+              await setMobileFavoriteAlias(id, '');
+            }
+          }
+          // The home screen keeps only the first copy of a device in both lists.
+          if (tab == PeerTabIndex.recent ||
+              gFFI.recentPeersModel.peers.any((p) => p.id == id)) {
+            bind.mainLoadRecentPeers();
+          }
+          if (tab == PeerTabIndex.fav ||
+              gFFI.favoritePeersModel.peers.any((p) => p.id == id)) {
+            bind.mainLoadFavPeers();
+          }
+          showToast(translate('Successful'));
+          return;
+        }
         renameDialog(
             oldName: oldName,
             onSubmit: (String newName) async {
@@ -922,11 +1127,16 @@ abstract class BasePeerCard extends StatelessWidget {
             case PeerTabIndex.recent:
               await bind.mainRemovePeer(id: id);
               bind.mainLoadRecentPeers();
+              if (isMobile && !isWeb) bind.mainLoadFavPeers();
               break;
             case PeerTabIndex.fav:
               final favs = (await bind.mainGetFav()).toList();
               if (favs.remove(id)) {
                 await bind.mainStoreFav(favs: favs);
+                if (isMobile && !isWeb) {
+                  await setMobileFavoriteAlias(id, '');
+                  bind.mainLoadRecentPeers();
+                }
                 bind.mainLoadFavPeers();
               }
               break;
@@ -1002,6 +1212,7 @@ abstract class BasePeerCard extends StatelessWidget {
           if (!favs.contains(id)) {
             favs.add(id);
             await bind.mainStoreFav(favs: favs);
+            if (isMobile && !isWeb) await bind.mainLoadFavPeers();
           }
           showToast(translate('Successful'));
         }();
@@ -1036,7 +1247,13 @@ abstract class BasePeerCard extends StatelessWidget {
           final favs = (await bind.mainGetFav()).toList();
           if (favs.remove(id)) {
             await bind.mainStoreFav(favs: favs);
-            await reloadFunc();
+            if (isMobile && !isWeb) {
+              await setMobileFavoriteAlias(id, '');
+              await bind.mainLoadRecentPeers();
+              await bind.mainLoadFavPeers();
+            } else {
+              await reloadFunc();
+            }
           }
           showToast(translate('Successful'));
         }();
@@ -1090,7 +1307,7 @@ class RecentPeerCard extends BasePeerCard {
       menuItems.add(_createShortCutAction(peer.id));
     }
     if (isMobile || isDesktop || isWebDesktop) {
-      menuItems.add(_renameAction(peer.id));
+      menuItems.add(_renameAction(context));
     }
     if (await bind.mainPeerHasPassword(id: peer.id)) {
       menuItems.add(_unrememberPasswordAction(peer.id));
@@ -1133,7 +1350,7 @@ class FavoritePeerCard extends BasePeerCard {
       menuItems.add(_createShortCutAction(peer.id));
     }
     if (isMobile || isDesktop || isWebDesktop) {
-      menuItems.add(_renameAction(peer.id));
+      menuItems.add(_renameAction(context));
     }
     if (await bind.mainPeerHasPassword(id: peer.id)) {
       menuItems.add(_unrememberPasswordAction(peer.id));
@@ -1214,7 +1431,7 @@ class AddressBookPeerCard extends BasePeerCard {
     }
     if (gFFI.abModel.current.canWrite()) {
       if (isMobile || isDesktop || isWebDesktop) {
-        menuItems.add(_renameAction(peer.id));
+        menuItems.add(_renameAction(context));
       }
       if (gFFI.abModel.current.isPersonal() && peer.hash.isNotEmpty) {
         menuItems.add(_unrememberPasswordAction(peer.id));

@@ -46,18 +46,8 @@ class HomePageState extends State<HomePage> {
       return;
     }
     if (_chatRoute?.isActive == true) return;
-    final chat = ChatPage(type: ChatPageType.mobileMain);
     final route = MaterialPageRoute<void>(
-      builder: (context) => Scaffold(
-        appBar: AppBar(
-          title: AnimatedBuilder(
-            animation: gFFI.chatModel,
-            builder: (_, __) => appTitle(),
-          ),
-          actions: chat.appBarActions,
-        ),
-        body: chat,
-      ),
+      builder: (_) => MobileMessageCenter(conversationTitle: appTitle),
     );
     gFFI.chatModel.hideChatIconOverlay();
     gFFI.chatModel.hideChatWindowOverlay();
@@ -208,6 +198,53 @@ class HomePageState extends State<HomePage> {
       );
     }
     return Text(appDisplayName);
+  }
+}
+
+class MobileMessageCenter extends StatelessWidget {
+  const MobileMessageCenter({super.key, required this.conversationTitle});
+
+  final Widget Function() conversationTitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = ChatPage(type: ChatPageType.mobileMain);
+    return AnimatedBuilder(
+      animation: chat.chatModel,
+      child: chat,
+      builder: (context, child) {
+        final empty = chat.chatModel.messages.isEmpty;
+        return Scaffold(
+          appBar: AppBar(
+            title: empty ? Text(translate('Message center')) : conversationTitle(),
+            actions: empty ? null : chat.appBarActions,
+          ),
+          body: empty ? _emptyBody(context) : child,
+        );
+      },
+    );
+  }
+
+  Widget _emptyBody(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final theme = Theme.of(context);
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Icon(Icons.mark_email_read_outlined, size: 42, color: theme.hintColor),
+          const SizedBox(height: 14),
+          Text(zh ? '暂无消息' : 'No messages yet',
+              style: theme.textTheme.titleMedium),
+          const SizedBox(height: 6),
+          Text(
+            zh ? '连接设备后，可在这里查看聊天消息' : 'Chat messages appear here when you connect.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(color: theme.hintColor),
+          ),
+        ]),
+      ),
+    );
   }
 }
 

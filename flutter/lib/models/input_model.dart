@@ -645,7 +645,7 @@ class InputModel {
       if (!alt) {
         alt = true;
       }
-      toReleaseKeys.lastLAltKeyEvent = upEvent(e);
+      toReleaseKeys.lastRAltKeyEvent = upEvent(e);
     } else if (e.logicalKey == LogicalKeyboardKey.controlLeft) {
       if (!ctrl) {
         ctrl = true;
@@ -1237,16 +1237,32 @@ class InputModel {
     return null;
   }
 
-  /// Send Key Event
+  Future<void>? _desktopKeyDispatch;
+
   void newKeyboardMode(
       String character, int usbHid, bool down, bool iosCapsLock) {
     final lockModes = _buildLockModes(iosCapsLock);
-    bind.sessionHandleFlutterKeyEvent(
+    Future<void> send() => bind.sessionHandleFlutterKeyEvent(
         sessionId: sessionId,
         character: character,
         usbHid: usbHid,
         lockModes: lockModes,
         downOrUp: down);
+    if (!isMacOS && !isWindows) {
+      send();
+      return;
+    }
+
+    // The bridge uses a worker pool. A release must not overtake its press.
+    _desktopKeyDispatch = (_desktopKeyDispatch ?? Future<void>.value())
+        .then((_) async {
+      final session = parent.target;
+      if (session == null || session.closed) return;
+      if (down && (!keyboardPerm || isViewOnly || isViewCamera)) return;
+      await send();
+    }).catchError((Object error) {
+      debugPrint('Desktop key dispatch failed: ${error.runtimeType}');
+    });
   }
 
   void mapKeyboardModeRaw(RawKeyEvent e, bool iosCapsLock) {
@@ -1896,6 +1912,19 @@ class InputModel {
     }
   }
 
+  void onPointCancelImage(PointerCancelEvent e) {
+    if (!isDesktop || e.kind != ui.PointerDeviceKind.mouse) return;
+    _queryOtherWindowCoords = false;
+    // A cancelled drag has no subsequent up. Release only forwarded buttons.
+    final held = _pressedMouseButtons & _lastButtons;
+    _lastButtons = 0;
+    for (int button = 1; button <= held; button <<= 1) {
+      if (held & button != 0) {
+        handleMouse({'type': _kMouseEventUp, 'buttons': button}, e.position);
+      }
+    }
+  }
+
   void onPointMoveImage(PointerMoveEvent e) {
     if (isViewOnly && !showMyCursor) return;
     if (isViewCamera) return;
@@ -2123,7 +2152,9 @@ class InputModel {
       if (selfGetControl) {
         cursorModel.gotMouseControl = true;
       } else {
-        lastMousePos = ui.Offset(x, y);
+        // After the protection interval, measure displacement from the last
+        // protected point. Slow desktop moves can each be below the threshold.
+        if (!stateGlobal.usesSessionHeader) lastMousePos = ui.Offset(x, y);
         return true;
       }
     }
@@ -2187,13 +2218,14 @@ class InputModel {
       moveCanvas: moveCanvas,
       edgeScroll: edgeScroll,
     );
-    if (pos == null) {
+    // A release has no coordinates on the wire, even outside the canvas.
+    if (pos == null && !isMatchingMouseUp) {
       return null;
     }
     if (isMatchingMouseUp) {
       _pressedMouseButtons &= ~buttons;
     }
-    if (type != '') {
+    if (type != '' || pos == null) {
       evt['x'] = '0';
       evt['y'] = '0';
     } else {

@@ -11,6 +11,7 @@ const kShortcutActionRefresh = 'refresh';
 const kShortcutActionToggleBlockInput = 'toggle_block_input';
 const kShortcutActionToggleRecording = 'toggle_recording';
 const kShortcutActionSwitchSides = 'switch_sides';
+const kShortcutActionOpenFileTransfer = 'open_file_transfer';
 const kShortcutActionCloseTab = 'close_tab';
 const kShortcutActionToggleToolbar = 'toggle_toolbar';
 const kShortcutActionRestartRemote = 'restart_remote';
@@ -31,6 +32,7 @@ const kShortcutActionsRunOnKeyUp = {
   kShortcutActionSwitchTabPrev,
   kShortcutActionRestartRemote,
   kShortcutActionSwitchSides,
+  kShortcutActionOpenFileTransfer,
   kShortcutActionToggleChat,
 };
 const kShortcutActionToggleMute = 'toggle_mute';

@@ -1,102 +1,244 @@
 part of 'page_body.dart';
 
 extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
+  static const _functions = <String, String?>{
+    'Use or release the remote mouse': kShortcutActionToggleRelativeMouseMode,
+    'Disable privacy mode while being controlled': null,
+    'Switch to the previous screen': kShortcutActionSwitchDisplayPrev,
+    'Switch to next screen': kShortcutActionSwitchDisplayNext,
+    'Show or hide the floating button': null,
+    'Mute or unmute': kShortcutActionToggleMute,
+    'Hide or show all client windows': null,
+    'Send Ctrl+Alt+Delete': kShortcutActionSendCtrlAltDel,
+    'Open file transfer': kShortcutActionOpenFileTransfer,
+    'Turn the privacy screen on or off': null,
+    'End remote control immediately': kShortcutActionCloseTab,
+    'Switch remote sessions': kShortcutActionSwitchTabNext,
+    'Show or hide network status': kShortcutActionToggleQualityMonitor,
+    'Enter or exit mini window mode': null,
+    'Switch between viewing and controlling': kShortcutActionToggleViewOnly,
+    'Show or hide the toolbar in view mode': kShortcutActionToggleToolbar,
+    'Toggle annotations in view mode': null,
+  };
+
+  static const _windowsKeys = {
+    'Command (⌘) key': 'Win',
+    'Option (⌥) key': 'Alt',
+    'Control (⌃) key': 'Ctrl',
+    'Delete key': 'Backspace',
+    'Fn + Delete key': 'Delete',
+  };
+
+  bool _hasCustomShortcuts() {
+    final current = shortcutBindingMapsFrom(_readJson()['bindings']);
+    final defaults = _defaultBindings();
+    if (current.length != defaults.length) return true;
+    return !defaults.every((item) => current.any((binding) =>
+        item['action'] == binding['action'] &&
+        item['key'] == binding['key'] &&
+        setEquals(shortcutModSetFrom(item['mods']),
+            shortcutModSetFrom(binding['mods']))));
+  }
+
+  Future<void> _confirmWorkspaceReset() async {
+    final confirmed = await showMiaoDesktopDialog<bool>(
+      context,
+      builder: (ctx) => MiaoDesktopDialog(
+        title: translate('Restore default shortcuts'),
+        content: Text(translate('shortcut-reset-confirm-tip')),
+        actions: [
+          MiaoDesktopDialogButton(
+            label: translate('Cancel'),
+            autofocus: true,
+            onPressed: () => Navigator.of(ctx).pop(false),
+          ),
+          MiaoDesktopDialogButton(
+            label: translate('OK'),
+            primary: true,
+            onPressed: () => Navigator.of(ctx).pop(true),
+          ),
+        ],
+      ),
+    );
+    if (mounted && confirmed == true) await _resetToDefaults();
+  }
+
   Widget _workspaceShortcuts(bool enabled) {
-    Widget shortcutRow(KeyboardShortcutActionEntry entry) {
-      final shortcut =
-          ShortcutDisplay.formatFor(entry.id, requireEnabled: false);
-      return Container(
-        constraints: const BoxConstraints(minHeight: 39),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: const BoxDecoration(
-            border: Border(
-                bottom: BorderSide(color: Color(0xffe9e9e9), width: .5))),
-        child: Row(children: [
-          Expanded(
-              child: Text(translate(entry.labelKey),
-                  style: const TextStyle(fontSize: 13))),
-          if (shortcut != null)
+    final groups = _groupsForCurrentPlatform();
+    final available = {for (final e in allActionEntries(groups)) e.id: e};
+    final dim = translate('Not available in this version');
+    const grey = TextStyle(fontSize: 11, color: Colors.black54);
+
+    Widget section(String title, String description, {Widget? controls}) =>
+        Padding(
+            padding: const EdgeInsets.fromLTRB(6, 0, 6, 8),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Row(children: [
+                Expanded(
+                    child: Text(translate(title),
+                        style: const TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            height: 1.4))),
+                if (controls != null) controls,
+              ]),
+              const SizedBox(height: 2),
+              Text(translate(description), style: grey),
+            ]));
+
+    Widget card(List<Widget> rows) => Container(
+        margin: const EdgeInsets.only(bottom: 20),
+        padding: const EdgeInsets.symmetric(horizontal: 9),
+        decoration: BoxDecoration(
+            color: const Color(0xfffafafa),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(color: const Color(0xffe9e9e9))),
+        child: Column(children: [
+          for (int i = 0; i < rows.length; i++) ...[
+            if (i > 0) const Divider(height: 1),
+            ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 39),
+                child: rows[i]),
+          ],
+        ]));
+
+    Widget button(String label, VoidCallback? action) => TextButton(
+        onPressed: action,
+        style: TextButton.styleFrom(
+            minimumSize: const Size(50, 24),
+            visualDensity: VisualDensity.standard,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+            backgroundColor: const Color(0xffeaeaea),
+            foregroundColor: Colors.black87,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(5))),
+        child: Text(translate(label), style: const TextStyle(fontSize: 13)));
+
+    Widget footer(String label, VoidCallback? action) =>
+        Align(alignment: Alignment.centerRight, child: button(label, action));
+
+    Widget keycap(String key) => Container(
+        constraints: const BoxConstraints(minWidth: 27, minHeight: 20),
+        margin: const EdgeInsets.only(left: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+            color: enabled ? const Color(0xffe1f0ff) : const Color(0xffeaeaea),
+            borderRadius: BorderRadius.circular(4)),
+        child: Text(ShortcutDisplay.nativeKeyLabel(key),
+            style: TextStyle(
+                fontSize: 12,
+                color: enabled ? const Color(0xff0065df) : Colors.black38)));
+
+    Widget shortcutRow(String label, KeyboardShortcutActionEntry? entry) {
+      final active = enabled && entry != null;
+      final shortcut = entry == null
+          ? null
+          : ShortcutDisplay.formatFor(entry.id, requireEnabled: false);
+      return Tooltip(
+          message: entry == null
+              ? dim
+              : enabled
+                  ? ''
+                  : translate('Enable keyboard shortcuts in remote session'),
+          child: Row(children: [
             Expanded(
-                child: FittedBox(
-                    alignment: Alignment.centerRight,
-                    fit: BoxFit.scaleDown,
-                    child: Row(children: [
-                      for (final key in shortcut.split('+'))
-                        Container(
-                            margin: const EdgeInsets.only(left: 4),
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 3),
-                            decoration: BoxDecoration(
-                                color: const Color(0xffe1f0ff),
-                                borderRadius: BorderRadius.circular(4)),
-                            child: Text(
-                                defaultTargetPlatform != TargetPlatform.macOS
-                                    ? key
-                                    : const {
-                                          'Cmd': '⌘',
-                                          'Option': '⌥',
-                                          'Shift': '⇧',
-                                          'Ctrl': '⌃',
-                                          'Right': '→',
-                                          'Left': '←'
-                                        }[key] ??
-                                        key,
-                                style: const TextStyle(
-                                    fontSize: 12, color: Color(0xff0065df)))),
-                    ]))),
-          SizedBox(
-              width: 32,
-              height: 30,
-              child: shortcut == null
-                  ? null
-                  : IconButton(
-                      padding: EdgeInsets.zero,
-                      tooltip: translate('Clear'),
-                      onPressed: () => _onClear(entry),
-                      icon: const Icon(Icons.close, size: 15))),
-          TextButton(
-              onPressed: () => _onEdit(entry),
-              style: TextButton.styleFrom(
-                  minimumSize: const Size(50, 24),
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  backgroundColor: const Color(0xffeaeaea),
-                  foregroundColor: Colors.black87,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(5))),
-              child: Text(translate('Edit'),
-                  style: const TextStyle(fontSize: 13))),
-        ]),
-      );
+                child: Text(label,
+                    style: TextStyle(
+                        fontSize: 13,
+                        color: active ? Colors.black87 : Colors.black38))),
+            if (shortcut != null)
+              Expanded(
+                  child: FittedBox(
+                      alignment: Alignment.centerRight,
+                      fit: BoxFit.scaleDown,
+                      child: Row(children: [
+                        for (final key in shortcut.split('+')) keycap(key)
+                      ]))),
+            SizedBox(
+                width: 32,
+                height: 30,
+                child: shortcut == null
+                    ? null
+                    : IconButton(
+                        padding: EdgeInsets.zero,
+                        tooltip: translate('Clear'),
+                        onPressed: active ? () => _onClear(entry) : null,
+                        icon: const Icon(Icons.close, size: 15))),
+            button('Edit', active ? () => _onEdit(entry) : null),
+          ]));
     }
 
+    final extra = {
+      for (final group in groups)
+        group.titleKey: allActionEntries([group])
+            .where((entry) => !_functions.containsValue(entry.id))
+            .toList(),
+    };
     return ListView(padding: const EdgeInsets.all(20), children: [
-      widget.headerBanner!,
-      if (enabled) ...[
-        Text(translate('shortcut-page-description'),
-            style: const TextStyle(fontSize: 11, color: Colors.black54)),
-        for (final group in _groupsForCurrentPlatform()) ...[
-          Padding(
-              padding: const EdgeInsets.fromLTRB(6, 15, 6, 7),
-              child: Text(translate(group.titleKey),
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600))),
-          DecoratedBox(
-              decoration: BoxDecoration(
-                  color: const Color(0xfffafafa),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xffe9e9e9))),
-              child: Column(children: [
-                for (final entry in allActionEntries([group]))
-                  shortcutRow(entry),
+      section(
+          'Local-only shortcuts', 'Keyboard shortcuts are handled locally.'),
+      card([
+        Row(children: [
+          Expanded(
+              child: Text(translate('No shortcuts configured'),
+                  style: const TextStyle(fontSize: 13, color: Colors.black54))),
+          Text(dim, style: grey),
+        ]),
+        Tooltip(message: dim, child: footer('Add local shortcut', null)),
+      ]),
+      section(
+          'Function shortcuts',
+          !enabled
+              ? 'Enable keyboard shortcuts in remote session'
+              : ShortcutModel.isPassThrough()
+                  ? 'shortcut-passthrough-tip'
+                  : 'These shortcuts trigger local actions without being sent to the remote device.',
+          controls: widget.headerBanner),
+      card([
+        for (final item in _functions.entries)
+          shortcutRow(translate(item.key), available[item.value]),
+        footer('Restore default shortcuts',
+            enabled && _hasCustomShortcuts() ? _confirmWorkspaceReset : null),
+      ]),
+      section('Remote Windows key mapping',
+          'Map local keys to the corresponding keys on a remote Windows device.'),
+      card([
+        for (final item in _windowsKeys.entries)
+          Tooltip(
+              message: dim,
+              child: Row(children: [
+                Expanded(
+                    child: Text(translate(item.key),
+                        style: const TextStyle(
+                            color: Colors.black38, fontSize: 13))),
+                Text(item.value,
+                    style:
+                        const TextStyle(color: Colors.black38, fontSize: 13)),
+                const SizedBox(width: 8),
+                const Icon(Icons.unfold_more, size: 16, color: Colors.black38),
               ])),
-        ],
-        Align(
-            alignment: Alignment.centerRight,
-            child: TextButton(
-                onPressed: resetToDefaultsWithConfirm,
-                child: Text(translate('Reset to defaults'),
-                    style: const TextStyle(fontSize: 13)))),
+        Row(children: [
+          Expanded(child: Text(dim, style: grey)),
+          button('Restore default key mappings', null)
+        ]),
+      ]),
+      if (enabled) ...[
+        section('Advanced settings', 'shortcut-page-description'),
+        for (final group in extra.entries)
+          if (group.value.isNotEmpty) ...[
+            Padding(
+                padding: const EdgeInsets.fromLTRB(6, 0, 6, 7),
+                child: Text(translate(group.key),
+                    style: const TextStyle(
+                        fontSize: 13, fontWeight: FontWeight.w600))),
+            card([
+              for (final entry in group.value)
+                shortcutRow(_labelFor(entry.id), entry)
+            ]),
+          ],
       ],
     ]);
   }

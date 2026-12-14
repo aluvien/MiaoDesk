@@ -30,15 +30,18 @@ class MessageKey {
 
   MessageKey(this.peerId, this.connId);
 
+  // Independent desktop windows can receive messages from the same peer.
+  Object get _channel => isMacOS || isWindows ? connId : isOut;
+
   @override
   bool operator ==(other) {
     return other is MessageKey &&
         other.peerId == peerId &&
-        other.isOut == isOut;
+        other._channel == _channel;
   }
 
   @override
-  int get hashCode => peerId.hashCode ^ isOut.hashCode;
+  int get hashCode => Object.hash(peerId, _channel);
 }
 
 class MessageBody {
@@ -350,13 +353,19 @@ class ChatModel with ChangeNotifier {
   }
 
   changeCurrentKey(MessageKey key) {
+    // The connection manager reuses its editor when the first panel closes.
+    if (isConnManager && (isMacOS || isWindows) && _currentKey != key) {
+      textController.clear();
+    }
     updateConnIdOfKey(key);
     String? peerName;
     if (key.connId == clientModeID) {
       peerName = parent.target?.ffiModel.pi.username;
     } else {
       peerName = parent.target?.serverModel.clients
-          .firstWhereOrNull((client) => client.peerId == key.peerId)
+          .firstWhereOrNull((client) => isMacOS || isWindows
+              ? client.id == key.connId
+              : client.peerId == key.peerId)
           ?.name;
     }
     if (!_messages.containsKey(key)) {
@@ -512,11 +521,34 @@ class ChatModel with ChangeNotifier {
     _messages[key]?.insert(message);
   }
 
+  void onClientAdded(MessageKey key) {
+    if ((isMacOS || isWindows) && !_messages.containsKey(key)) {
+      // Only a new connection can replace a disconnected one. Never move a
+      // conversation when a surviving window receives its first message.
+      final peers = parent.target?.serverModel.clients
+          .where((client) => client.peerId == key.peerId)
+          .toList();
+      if (peers != null &&
+          peers.length == 2 &&
+          peers.first.disconnected &&
+          peers.last.id == key.connId &&
+          !peers.last.disconnected &&
+          peers.first.type_() == peers.last.type_()) {
+        final old = MessageKey(key.peerId, peers.first.id);
+        final history = _messages.remove(old);
+        if (history != null) _messages[key] = history;
+        if (_currentKey == old) _currentKey = key;
+      }
+    }
+    updateConnIdOfKey(key);
+  }
+
   updateConnIdOfKey(MessageKey key) {
-    if (_messages.keys
-            .toList()
-            .firstWhereOrNull((e) => e == key && e.connId != key.connId) !=
-        null) {
+    if (!(isMacOS || isWindows) &&
+        _messages.keys
+                .toList()
+                .firstWhereOrNull((e) => e == key && e.connId != key.connId) !=
+            null) {
       final value = _messages.remove(key);
       if (value != null) {
         _messages[key] = value;

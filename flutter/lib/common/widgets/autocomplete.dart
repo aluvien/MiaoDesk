@@ -1,11 +1,14 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' show CupertinoButton;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import '../../../models/platform_model.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
+import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/common/widgets/apple_device_badge.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 
 @visibleForTesting
@@ -25,8 +28,12 @@ List<Peer> mergeAutocompletePeers({
     final existingPeer = combinedPeers[peer.id];
     if (existingPeer == null) {
       combinedPeers[peer.id] = Peer.copy(peer);
-    } else if (peer.online) {
-      existingPeer.online = true;
+      return;
+    }
+    if (peer.online) existingPeer.online = true;
+    if (isMobile && !isWeb) {
+      if (existingPeer.alias.isEmpty) existingPeer.alias = peer.alias;
+      if (existingPeer.platform.isEmpty) existingPeer.platform = peer.platform;
     }
   }
 
@@ -131,6 +138,9 @@ class AllPeersLoader {
     _setState = setState;
     _isCleared = false;
     gFFI.recentPeersModel.addListener(_mergeAllPeers);
+    if (isMobile && !isWeb) {
+      gFFI.favoritePeersModel.addListener(_mergeAllPeers);
+    }
     gFFI.lanPeersModel.addListener(_mergeAllPeers);
     gFFI.abModel.addPeerUpdateListener(_listenerKey, _mergeAllPeers);
     gFFI.groupModel.addPeerUpdateListener(_listenerKey, _mergeAllPeers);
@@ -142,6 +152,9 @@ class AllPeersLoader {
 
   void clear() {
     gFFI.recentPeersModel.removeListener(_mergeAllPeers);
+    if (isMobile && !isWeb) {
+      gFFI.favoritePeersModel.removeListener(_mergeAllPeers);
+    }
     gFFI.lanPeersModel.removeListener(_mergeAllPeers);
     gFFI.abModel.removePeerUpdateListener(_listenerKey);
     gFFI.groupModel.removePeerUpdateListener(_listenerKey);
@@ -160,6 +173,12 @@ class AllPeersLoader {
 
     if (gFFI.recentPeersModel.peers.isEmpty) {
       bind.mainLoadRecentPeers();
+    }
+    if (isMobile &&
+        !isWeb &&
+        gFFI.peerTabModel.isVisibleEnabled[PeerTabIndex.fav.index] &&
+        gFFI.favoritePeersModel.peers.isEmpty) {
+      bind.mainLoadFavPeers();
     }
     if (gFFI.lanPeersModel.peers.isEmpty) {
       bind.mainLoadLanPeers();
@@ -183,7 +202,12 @@ class AllPeersLoader {
       addressBookPeers: gFFI.abModel.allPeers(),
       groupPeers: gFFI.groupModel.peers,
       lanPeers: gFFI.lanPeersModel.peers,
-      recentPeers: gFFI.recentPeersModel.peers,
+      recentPeers: isMobile &&
+              !isWeb &&
+              gFFI.peerTabModel.isVisibleEnabled[PeerTabIndex.fav.index]
+          ? gFFI.recentPeersModel.peers
+              .followedBy(gFFI.favoritePeersModel.peers)
+          : gFFI.recentPeersModel.peers,
       restRecentPeerIds: gFFI.recentPeersModel.restPeerIds,
     );
     _applyLastOnlineState(peers);
@@ -296,6 +320,54 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
     }
   }
 
+  Widget _mobileSuggestion(BuildContext context, String account) {
+    final peer = widget.peer;
+    final name = peer.alias.isNotEmpty ? peer.alias : peer.hostname;
+    final id = formatID(peer.id);
+    final theme = Theme.of(context);
+    final detail = theme.textTheme.bodySmall
+        ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    return CupertinoButton(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+      onPressed: widget.onSelect,
+      child: Row(children: [
+        Expanded(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(name.isEmpty ? id : name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall
+                      ?.copyWith(fontSize: 16, fontWeight: FontWeight.w500)),
+              const SizedBox(height: 4),
+              Row(children: [
+                AppleDeviceBadge(platform: peer.platform, online: peer.online),
+                const SizedBox(width: 6),
+                getOnline(5, peer.online),
+                Flexible(
+                  child: Text(
+                    [
+                      if (name.isNotEmpty) id,
+                      if (account.isNotEmpty && account != name) account,
+                    ].join('  ·  '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: detail,
+                  ),
+                ),
+              ]),
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        Icon(Icons.north_west_rounded,
+            size: 16, color: theme.colorScheme.onSurfaceVariant),
+      ]),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final double tileRadius = 5;
@@ -304,7 +376,7 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
     final greyStyle = TextStyle(
         fontSize: 11,
         color: Theme.of(context).textTheme.titleLarge?.color?.withOpacity(0.6));
-    final child = GestureDetector(
+    Widget standardTile() => GestureDetector(
         onTap: () => widget.onSelect(),
         child: Padding(
             padding: EdgeInsets.only(left: 5, right: 5),
@@ -315,21 +387,22 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
                   mainAxisSize: MainAxisSize.max,
                   children: [
                     Container(
-                        decoration: BoxDecoration(
-                          color: str2color(
-                              '${widget.peer.id}${widget.peer.platform}', 0x7f),
-                          borderRadius: BorderRadius.only(
-                            topLeft: Radius.circular(tileRadius),
-                            bottomLeft: Radius.circular(tileRadius),
+                          decoration: BoxDecoration(
+                            color: str2color(
+                                '${widget.peer.id}${widget.peer.platform}',
+                                0x7f),
+                            borderRadius: BorderRadius.only(
+                              topLeft: Radius.circular(tileRadius),
+                              bottomLeft: Radius.circular(tileRadius),
+                            ),
                           ),
-                        ),
-                        alignment: Alignment.center,
-                        width: 42,
-                        height: null,
-                        child: Padding(
-                            padding: EdgeInsets.all(6),
-                            child: getPlatformImage(widget.peer.platform,
-                                size: 30))),
+                          alignment: Alignment.center,
+                          width: 42,
+                          height: null,
+                          child: Padding(
+                              padding: EdgeInsets.all(6),
+                              child: getPlatformImage(widget.peer.platform,
+                                  size: 30))),
                     Expanded(
                       child: Container(
                           padding: EdgeInsets.only(left: 10),
@@ -384,15 +457,16 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
                                                         : Container(),
                                                   ])),
                                               Align(
-                                                alignment: Alignment.centerLeft,
-                                                child: Text(
-                                                  name,
-                                                  style: greyStyle,
-                                                  textAlign: TextAlign.start,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
+                                                  alignment:
+                                                      Alignment.centerLeft,
+                                                  child: Text(
+                                                    name,
+                                                    style: greyStyle,
+                                                    textAlign: TextAlign.start,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                  ),
                                                 ),
-                                              ),
                                             ],
                                           )))),
                             ],
@@ -410,7 +484,10 @@ class AutocompletePeerTileState extends State<AutocompletePeerTile> {
               ? '${translate('Tags')}: ${widget.peer.tags.join(', ')}'
               : '',
       child: Stack(children: [
-        child,
+        if (isMobile && !isWeb)
+          _mobileSuggestion(context, name)
+        else
+          standardTile(),
         if (colors.isNotEmpty)
           Positioned(
             top: 5,

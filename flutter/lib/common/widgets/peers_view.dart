@@ -16,6 +16,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../common.dart';
 import '../../models/peer_model.dart';
 import '../../models/platform_model.dart';
+import '../formatter/id_formatter.dart';
 import 'peer_card.dart';
 
 typedef PeerFilter = bool Function(Peer peer);
@@ -57,7 +58,14 @@ final peerSearchText = "".obs;
 /// for peer sort, global obs value
 RxString? _peerSort;
 RxString get peerSort {
-  _peerSort ??= bind.getLocalFlutterOption(k: kOptionPeerSorting).obs;
+  if (_peerSort == null) {
+    final saved = bind.getLocalFlutterOption(k: kOptionPeerSorting);
+    // On mobile the sort menu can mount while the recent list is still listening.
+    _peerSort = (isMobile && !PeerSortType.values.contains(saved)
+            ? PeerSortType.remoteId
+            : saved)
+        .obs;
+  }
   return _peerSort!;
 }
 
@@ -192,13 +200,21 @@ class _PeersViewState extends State<_PeersView>
               mainAxisAlignment: MainAxisAlignment.center,
               children: [
                 Icon(
-                  Icons.sentiment_very_dissatisfied_rounded,
-                  color: Theme.of(context).tabBarTheme.labelColor,
+                  isMobile
+                      ? (widget.peers.loadEvent == LoadEvent.favorite
+                          ? Icons.star_border_rounded
+                          : Icons.devices_rounded)
+                      : Icons.sentiment_very_dissatisfied_rounded,
+                  color: isMobile
+                      ? Theme.of(context).colorScheme.primary
+                      : Theme.of(context).tabBarTheme.labelColor,
                   size: 40,
                 ).paddingOnly(bottom: 10),
                 Text(
                   translate(
-                    _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
+                    isMobile && widget.peers.loadEvent == LoadEvent.favorite
+                        ? 'No favorite devices'
+                        : _emptyMessages[widget.peers.loadEvent] ?? 'Empty',
                   ),
                   textAlign: TextAlign.center,
                   style: TextStyle(
@@ -237,6 +253,18 @@ class _PeersViewState extends State<_PeersView>
             var peers = snapshot.data!;
             if (peers.length > 1000) peers = peers.sublist(0, 1000);
             gFFI.peerTabModel.setCurrentTabCachedPeers(peers);
+            if (isMobile && peers.isEmpty && peerSearchText.value.isNotEmpty) {
+              return Center(
+                child: TextButton.icon(
+                  icon: const Icon(Icons.search_off_rounded),
+                  label: Text(translate('Clear')),
+                  onPressed: () {
+                    peerSearchTextController.clear();
+                    peerSearchText.value = '';
+                  },
+                ),
+              );
+            }
             buildOnePeer(Peer peer, bool isPortrait) {
               final visibilityChild = VisibilityDetector(
                 key: ValueKey(_cardId(peer.id)),
@@ -397,11 +425,13 @@ class _PeersViewState extends State<_PeersView>
       return peers;
     }
     searchText = searchText.toLowerCase();
+    final compactId = isMobile ? trimID(searchText) : searchText;
+    final groupedId = compactId != searchText && int.tryParse(compactId) != null;
     final matches = await Future.wait(
         peers.map((peer) => matchPeer(searchText, peer, widget.peerTabIndex)));
     final filteredList = List<Peer>.empty(growable: true);
     for (var i = 0; i < peers.length; i++) {
-      if (matches[i]) {
+      if (matches[i] || (groupedId && peers[i].id.contains(compactId))) {
         filteredList.add(peers[i]);
       }
     }
@@ -476,10 +506,34 @@ class FavoritePeersView extends BasePeersView {
       : super(
           key: key,
           peerTabIndex: PeerTabIndex.fav,
-          peerCardBuilder: (Peer peer) => FavoritePeerCard(
-            peer: peer,
-            menuPadding: menuPadding,
-          ),
+          peerCardBuilder: (Peer peer) {
+            FavoritePeerCard card(Peer device) =>
+                FavoritePeerCard(peer: device, menuPadding: menuPadding);
+            if (!isMobile || isWeb || peer.platform.isNotEmpty) {
+              return card(peer);
+            }
+            return ListenableBuilder(
+              listenable: Listenable.merge([
+                gFFI.peerTabModel,
+                gFFI.recentPeersModel,
+                gFFI.lanPeersModel,
+              ]),
+              builder: (context, _) {
+                final visible = gFFI.peerTabModel.isVisibleEnabled;
+                for (final source in [
+                  if (visible[PeerTabIndex.recent.index]) gFFI.recentPeersModel,
+                  if (visible[PeerTabIndex.lan.index]) gFFI.lanPeersModel,
+                ]) {
+                  for (final known in source.peers) {
+                    if (known.id == peer.id && known.platform.isNotEmpty) {
+                      return card(Peer.copy(peer)..platform = known.platform);
+                    }
+                  }
+                }
+                return card(peer);
+              },
+            );
+          },
         );
 
   @override

@@ -58,6 +58,8 @@ final List<KeyboardShortcutActionGroup> kKeyboardShortcutActionGroups = [
         kShortcutActionSendClipboardKeystrokes, 'Send clipboard keystrokes'),
     KeyboardShortcutActionEntry(kShortcutActionResetCanvas, 'Reset canvas'),
     KeyboardShortcutActionEntry(
+        kShortcutActionOpenFileTransfer, 'Open file transfer'),
+    KeyboardShortcutActionEntry(
         kShortcutActionSendCtrlAltDel, 'Insert Ctrl + Alt + Del'),
     KeyboardShortcutActionEntry(
         kShortcutActionRestartRemote, 'Restart remote device'),

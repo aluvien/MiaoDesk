@@ -10,6 +10,7 @@ import 'package:zxing2/qrcode.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 import '../widgets/dialog.dart';
+import '../widgets/ios_workspace_style.dart';
 
 class ScanPage extends StatefulWidget {
   @override
@@ -34,8 +35,12 @@ class _ScanPageState extends State<ScanPage> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      backgroundColor: isIOS ? IosWorkspaceStyle.background(context) : null,
       appBar: AppBar(
-        title: const Text('Scan QR'),
+        backgroundColor: isIOS ? IosWorkspaceStyle.background(context) : null,
+        foregroundColor: isIOS ? Theme.of(context).colorScheme.onSurface : null,
+        elevation: isIOS ? 0 : null,
+        title: isIOS ? Text(translate('Scan QR code')) : const Text('Scan QR'),
         actions: [
           _buildImagePickerButton(),
           _buildFlashToggleButton(),
@@ -55,7 +60,7 @@ class _ScanPageState extends State<ScanPage> {
       key: qrKey,
       onQRViewCreated: _onQRViewCreated,
       overlay: QrScannerOverlayShape(
-        borderColor: Colors.red,
+        borderColor: isIOS ? Theme.of(context).colorScheme.primary : Colors.red,
         borderRadius: 10,
         borderLength: 30,
         borderWidth: 10,
@@ -78,7 +83,14 @@ class _ScanPageState extends State<ScanPage> {
 
   void _onPermissionSet(BuildContext context, QRViewController ctrl, bool p) {
     if (!p) {
-      showToast('No permission');
+      if (isIOS && mounted) {
+        final zh = Localizations.localeOf(context).languageCode == 'zh';
+        showToast(zh
+            ? '请在系统设置中允许相机访问，或从相册选择二维码'
+            : 'Allow camera access in Settings or choose a QR code from Photos.');
+      } else if (!isIOS) {
+        showToast('No permission');
+      }
     }
   }
 
@@ -103,14 +115,18 @@ class _ScanPageState extends State<ScanPage> {
           showServerSettingFromQr(result.text);
         }
       } catch (e) {
-        showToast('No QR code found');
+        if (mounted) {
+          showToast(isIOS && Localizations.localeOf(context).languageCode == 'zh'
+              ? '未找到二维码'
+              : 'No QR code found');
+        }
       }
     }
   }
 
   Widget _buildImagePickerButton() {
     return IconButton(
-      color: Colors.white,
+      color: isIOS ? Theme.of(context).colorScheme.onSurface : Colors.white,
       icon: Icon(Icons.image_search),
       iconSize: 32.0,
       onPressed: _pickImage,
@@ -119,7 +135,7 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildFlashToggleButton() {
     return IconButton(
-      color: Colors.yellow,
+      color: isIOS ? Theme.of(context).colorScheme.onSurface : Colors.yellow,
       icon: Icon(Icons.flash_on),
       iconSize: 32.0,
       onPressed: () async {
@@ -130,7 +146,7 @@ class _ScanPageState extends State<ScanPage> {
 
   Widget _buildCameraSwitchButton() {
     return IconButton(
-      color: Colors.white,
+      color: isIOS ? Theme.of(context).colorScheme.onSurface : Colors.white,
       icon: Icon(Icons.switch_camera),
       iconSize: 32.0,
       onPressed: () async {

@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/common.dart' show isMobile;
 import 'package:flutter_hbb/common/widgets/autocomplete.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -30,6 +31,23 @@ Peer _peer({
 }
 
 void main() {
+  test('mobile suggestions fill missing device labels from duplicate IDs', () {
+    final mobile = isMobile;
+    addTearDown(() => isMobile = mobile);
+    isMobile = true;
+    final peers = mergeAutocompletePeers(
+      addressBookPeers: [_peer(id: '1', alias: 'Office')],
+      lanPeers: [_peer(id: '2')..platform = 'Android'],
+      recentPeers: [
+        _peer(id: '1', alias: 'Home')..platform = 'Windows',
+        _peer(id: '2', alias: 'Nova')..platform = 'Linux',
+      ],
+    );
+
+    expect(peers.map((p) => p.alias), ['Office', 'Nova']);
+    expect(peers.map((p) => p.platform), ['Windows', 'Android']);
+  });
+
   test('merged autocomplete peers keep address book metadata and online state',
       () {
     final peers = mergeAutocompletePeers(

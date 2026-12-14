@@ -28,8 +28,10 @@ import 'package:flutter/material.dart';
 
 import '../../../common.dart';
 import '../../../consts.dart';
+import '../../../desktop/widgets/miaodesk_dialog.dart';
 import '../../../models/platform_model.dart';
 import '../../../models/shortcut_model.dart';
+import '../../../mobile/widgets/ios_workspace_style.dart';
 import 'display.dart';
 import 'recording_dialog.dart';
 import 'shortcut_actions.dart';
@@ -135,20 +137,42 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _resetToDefaults() async {
-    final json = _readJson();
+  List<Map<String, dynamic>> _defaultBindings() {
     // Single source of truth lives in `ShortcutModel.currentPlatformCapabilities`
     // — the same helper feeds the first-enable seed pass, this Reset action,
     // and the action-list filter below, so the three can never disagree on
     // which actions belong on this platform.
-    json['bindings'] = filterDefaultBindingsForPlatform(
+    return filterDefaultBindingsForPlatform(
       jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
       ShortcutModel.currentPlatformCapabilities(),
     );
+  }
+
+  Future<void> _resetToDefaults() async {
+    final json = _readJson();
+    json['bindings'] = _defaultBindings();
     await _writeJson(json);
   }
 
   String _labelFor(String actionId) {
+    if (widget.workspace) {
+      for (final action in _WorkspaceShortcuts._functions.entries) {
+        if (action.value == actionId) return translate(action.key);
+      }
+      for (final group in kKeyboardShortcutActionGroups) {
+        for (final child
+            in group.children.whereType<KeyboardShortcutActionSubgroup>()) {
+          for (final entry in child.entries) {
+            if (entry.id != actionId) continue;
+            final prefix = translate(child.titleKey);
+            final label = translate(entry.labelKey);
+            return label.toLowerCase().startsWith(prefix.toLowerCase())
+                ? label
+                : '$prefix · $label';
+          }
+        }
+      }
+    }
     // Intentionally walks the unfiltered list (via the recursive helper, so
     // both direct entries and subgroup entries are covered) — a stale
     // cross-platform binding (e.g. Toggle Toolbar carried over from
@@ -177,8 +201,11 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     final bindings = shortcutBindingMapsFrom(json['bindings']);
     final result = await showRecordingDialog(
       context: context,
+      workspace: widget.workspace,
       actionId: entry.id,
-      actionLabel: translate(entry.labelKey),
+      actionLabel: widget.workspace
+          ? _labelFor(entry.id)
+          : translate(entry.labelKey),
       existingBindings: bindings,
       actionLabelLookup: _labelFor,
     );
@@ -224,7 +251,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
       return _workspaceShortcuts(enabled);
     }
     return ListView(
-      padding: const EdgeInsets.all(16),
+      padding: EdgeInsets.all(isIOS ? IosWorkspaceStyle.gutter : 16),
       children: [
         if (widget.headerBanner != null) ...[
           widget.headerBanner!,
@@ -248,7 +275,9 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           padding: const EdgeInsets.symmetric(horizontal: 8),
           child: Text(
             translate('shortcut-page-description'),
-            style: TextStyle(color: theme.hintColor),
+            style: TextStyle(color: isIOS
+                ? IosWorkspaceStyle.secondaryText(context)
+                : theme.hintColor),
           ),
         ),
         const SizedBox(height: 16),
@@ -259,7 +288,21 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               for (final group in _groupsForCurrentPlatform())
-                _buildGroup(context, group),
+                if (isIOS)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 12),
+                    child: Material(
+                      color: IosWorkspaceStyle.surface(context),
+                      borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+                      clipBehavior: Clip.antiAlias,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(14, 0, 4, 8),
+                        child: _buildGroup(context, group),
+                      ),
+                    ),
+                  )
+                else
+                  _buildGroup(context, group),
             ],
           ),
       ],
@@ -269,6 +312,18 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   Widget _toggleRow(
       bool value, String labelKey, Future<void> Function(bool) onChanged,
       {String? tooltipKey}) {
+    if (isIOS) {
+      return Material(
+        color: IosWorkspaceStyle.surface(context),
+        borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+        child: SwitchListTile.adaptive(
+          activeColor: IosWorkspaceStyle.accent,
+          value: value,
+          title: Text(translate(labelKey), style: const TextStyle(fontSize: 16)),
+          onChanged: onChanged,
+        ),
+      );
+    }
     return Row(
       children: [
         Checkbox(

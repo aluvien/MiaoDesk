@@ -1,11 +1,15 @@
 import 'dart:convert';
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart' show SchedulerPhase;
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/widgets/audio_input.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/display.dart';
+import 'package:flutter_hbb/common/widgets/session_menu_icon.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/models/chat_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
@@ -25,6 +29,8 @@ import './popup_menu.dart';
 import './kb_layout_type_chooser.dart';
 import 'package:flutter_hbb/utils/scale.dart';
 import 'package:flutter_hbb/common/widgets/custom_scale_base.dart';
+
+part 'remote_control_center.dart';
 
 enum _ToolbarEdge { top, right, bottom, left }
 
@@ -391,18 +397,25 @@ typedef DismissFunc = void Function();
 
 class RemoteMenuEntry {
   static MenuEntryButton<String> insertLock(
-    SessionID sessionId,
+    FFI ffi,
     EdgeInsets? padding, {
     DismissFunc? dismissFunc,
     DismissCallback? dismissCallback,
   }) {
+    final model = ffi.ffiModel;
     return MenuEntryButton<String>(
-      childBuilder: (TextStyle? style) => Text(
-        translate('Insert Lock'),
-        style: style,
-      ),
+      enabled: (!model.isPeerAndroid).obs,
+      childBuilder: (style) {
+        final label = Text(translate('Insert Lock'), style: style);
+        return model.isPeerAndroid
+            ? Tooltip(message: translate('Unsupported on this device'), child: label)
+            : label;
+      },
       proc: () {
-        bind.sessionLockScreen(sessionId: sessionId);
+        if (ffi.closed || model.isPeerAndroid || !model.keyboard || model.viewOnly) {
+          return;
+        }
+        bind.sessionLockScreen(sessionId: ffi.sessionId);
         if (dismissFunc != null) {
           dismissFunc();
         }
@@ -444,6 +457,8 @@ class RemoteToolbar extends StatefulWidget {
   final Function(int, Function(bool)) onEnterOrLeaveImageSetter;
   final Function(int) onEnterOrLeaveImageCleaner;
   final Function(VoidCallback) setRemoteState;
+  final bool controlCenter;
+  final ValueChanged<bool>? onControlCenterOpenChanged;
 
   RemoteToolbar({
     Key? key,
@@ -453,6 +468,8 @@ class RemoteToolbar extends StatefulWidget {
     required this.onEnterOrLeaveImageSetter,
     required this.onEnterOrLeaveImageCleaner,
     required this.setRemoteState,
+    this.controlCenter = false,
+    this.onControlCenterOpenChanged,
   }) : super(key: key);
 
   @override
@@ -626,6 +643,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   @override
   initState() {
     super.initState();
+    if (widget.controlCenter) return;
 
     final cached = _cachedToolbarDockingOptions(widget.ffi.sessionId);
     final multiEdgeEnabled =
@@ -664,6 +682,7 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   @override
   void didUpdateWidget(covariant RemoteToolbar oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.controlCenter) return;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await _syncDockingOptions(force: false);
     });
@@ -678,12 +697,15 @@ class _RemoteToolbarState extends State<RemoteToolbar> {
   @override
   dispose() {
     ++_dockingOptionSyncSerial;
-    widget.onEnterOrLeaveImageCleaner(identityHashCode(this));
+    if (!widget.controlCenter) {
+      widget.onEnterOrLeaveImageCleaner(identityHashCode(this));
+    }
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
+    if (widget.controlCenter) return _ControlCenter(widget);
     return Obx(() {
       // Wait for initialization to complete to prevent flickering
       if (!widget.state.initialized.value ||
@@ -1304,6 +1326,14 @@ class _MonitorMenu extends StatelessWidget {
   }
 }
 
+String _inputUnavailable(FfiModel model) {
+  if (model.viewOnly) return translate('Session is view only');
+  if (!model.keyboard) {
+    return '${translate("Enable keyboard/mouse")} · ${translate("Off")}';
+  }
+  return translate('Not available');
+}
+
 class _ControlMenu extends StatelessWidget {
   final String id;
   final FFI ffi;
@@ -1320,45 +1350,75 @@ class _ControlMenu extends StatelessWidget {
         color: _ToolbarTheme.blueColor,
         hoverColor: _ToolbarTheme.hoverBlueColor,
         ffi: ffi,
-        menuChildrenGetter: (_) => toolbarControls(context, id, ffi).map((e) {
-              if (e.divider) {
-                return Divider();
-              } else {
-                final hint = e.actionId == null
-                    ? null
-                    : ShortcutDisplay.formatFor(e.actionId!);
-                final child = hint == null
-                    ? e.child
-                    : Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Flexible(child: e.child),
-                          Flexible(
-                            child: Padding(
-                              padding: const EdgeInsets.only(left: 16),
-                              child: Text(
-                                hint,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context)
-                                    .textTheme
-                                    .bodySmall
-                                    ?.copyWith(
-                                      color: Theme.of(context).hintColor,
-                                    ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                return MenuButton(
-                    child: child,
-                    onPressed: e.onPressed,
-                    ffi: ffi,
-                    trailingIcon: e.trailingIcon);
-              }
-            }).toList());
+        menuChildrenGetter: (_) => menuItems(context));
   }
+
+  List<Widget> menuItems(BuildContext context) =>
+      toolbarControls(context, id, ffi).map((e) {
+        if (e.divider) {
+          return Divider();
+        } else {
+          final hint = stateGlobal.usesSessionHeader || e.actionId == null
+              ? null
+              : ShortcutDisplay.formatFor(e.actionId!);
+          final child = hint == null
+              ? e.child
+              : Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(child: e.child),
+                    Flexible(
+                      child: Padding(
+                        padding: const EdgeInsets.only(left: 16),
+                        child: Text(
+                          hint,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              Theme.of(context).textTheme.bodySmall?.copyWith(
+                                    color: Theme.of(context).hintColor,
+                                  ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+          if (e.onPressed == null &&
+              stateGlobal.usesSessionHeader &&
+              const {
+                kShortcutActionSendClipboardKeystrokes,
+                kShortcutActionSendCtrlAltDel,
+                kShortcutActionInsertLock,
+                kShortcutActionToggleBlockInput,
+                kShortcutActionRestartRemote,
+                kShortcutActionSwitchSides,
+              }.contains(e.actionId)) {
+            return Tooltip(
+              message: e.actionId == kShortcutActionInsertLock &&
+                      ffi.ffiModel.isPeerAndroid
+                  ? translate('Unsupported on this device')
+                  : _inputUnavailable(ffi.ffiModel),
+              child: MenuButton(child: child),
+            );
+          }
+          if (e.actionId == kShortcutActionScreenshot &&
+              stateGlobal.usesSessionHeader &&
+              ffi.ffiModel.pi.currentDisplay == kAllDisplayValue) {
+            return Tooltip(
+              message: translate('screenshot-merged-screen-not-supported-tip'),
+              child: MenuButton(child: child),
+            );
+          }
+          return MenuButton(
+              child: child,
+              onPressed: e.onPressed,
+              ffi: ffi,
+              trailingIcon: e.trailingIcon ??
+                  (stateGlobal.usesSessionHeader
+                      ? _controlCenterShortcut(context, e.actionId)
+                      : null));
+        }
+      }).toList();
 }
 
 class ScreenAdjustor {
@@ -1401,7 +1461,8 @@ class ScreenAdjustor {
             children: [
               MenuButton(
                   child: Text(translate('Adjust Window')),
-                  onPressed: () => doAdjustWindow(context),
+                  onPressed: () =>
+                      doAdjustWindow(context.mounted ? context : null),
                   ffi: ffi),
               Divider(),
             ],
@@ -1551,7 +1612,7 @@ class ScreenAdjustor {
             : 0.0;
         final windowEdge = kWindowBorderWidth + resizePadding;
         horizontalEdges = windowEdge * 2;
-        verticalEdges = kDesktopRemoteTabBarHeight + windowEdge * 2;
+        verticalEdges = stateGlobal.windowedTabBarHeight + windowEdge * 2;
       } else {
         horizontalEdges = CanvasModel.leftToEdge + CanvasModel.rightToEdge;
         verticalEdges = CanvasModel.topToEdge + CanvasModel.bottomToEdge;
@@ -1766,7 +1827,9 @@ class _DisplayMenuState extends State<_DisplayMenu> {
       final menuChildren = <Widget>[
         _screenAdjustor.adjustWindow(context),
         viewStyle(customPercent: _customPercent),
-        scrollStyle(state, colorScheme),
+        scrollStyle(() {
+          if (state.mounted) state.setState(() {});
+        }, colorScheme),
         imageQuality(),
         codec(),
         if (ffi.connType == ConnType.defaultConn)
@@ -1849,6 +1912,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
               return RdoMenuButton<String>(
                   value: e.value,
                   groupValue: e.groupValue,
+                  shortcut: e.actionId,
                   onChanged: (value) {
                     // Perform the original change
                     e.onChanged?.call(value);
@@ -1887,7 +1951,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
     });
   }
 
-  scrollStyle(_IconSubmenuButtonState state, ColorScheme colorScheme) {
+  scrollStyle(VoidCallback refresh, ColorScheme colorScheme) {
     return futureBuilder(future: () async {
       final viewStyle =
           await bind.sessionGetViewStyle(sessionId: ffi.sessionId) ?? '';
@@ -1913,7 +1977,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         await bind.sessionSetScrollStyle(
             sessionId: ffi.sessionId, value: value);
         widget.ffi.canvasModel.updateScrollStyle();
-        state.setState(() {});
+        refresh();
       }
 
       onChangeEdgeScrollEdgeThickness(double? value) async {
@@ -1922,15 +1986,19 @@ class _DisplayMenuState extends State<_DisplayMenu> {
         await bind.sessionSetEdgeScrollEdgeThickness(
             sessionId: ffi.sessionId, value: newThickness);
         widget.ffi.canvasModel.updateEdgeScrollEdgeThickness(newThickness);
-        state.setState(() {});
+        refresh();
       }
 
-      return Obx(() => Column(children: [
+      return Obx(() {
+        final overflow = widget.ffi.canvasModel.imageOverflow.value;
+        final fitsWindow = widget is _ControlCenter && !overflow;
+        final controls = Column(
+          children: [
             RdoMenuButton<String>(
               child: Text(translate('ScrollAuto')),
               value: kRemoteScrollStyleAuto,
               groupValue: groupValue,
-              onChanged: widget.ffi.canvasModel.imageOverflow.value
+              onChanged: overflow
                   ? (value) => onChangeScrollStyle(value)
                   : null,
               closeOnActivate: groupValue != kRemoteScrollStyleEdge,
@@ -1940,7 +2008,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
               child: Text(translate('Scrollbar')),
               value: kRemoteScrollStyleBar,
               groupValue: groupValue,
-              onChanged: widget.ffi.canvasModel.imageOverflow.value
+              onChanged: overflow
                   ? (value) => onChangeScrollStyle(value)
                   : null,
               closeOnActivate: groupValue != kRemoteScrollStyleEdge,
@@ -1952,7 +2020,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                 value: kRemoteScrollStyleEdge,
                 groupValue: groupValue,
                 closeOnActivate: false,
-                onChanged: widget.ffi.canvasModel.imageOverflow.value
+                onChanged: overflow
                     ? (value) => onChangeScrollStyle(value)
                     : null,
                 ffi: widget.ffi,
@@ -1961,12 +2029,24 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                   offstage: groupValue != kRemoteScrollStyleEdge,
                   child: EdgeThicknessControl(
                     value: edgeScrollEdgeThickness.toDouble(),
-                    onChanged: onChangeEdgeScrollEdgeThickness,
+                    onChanged:
+                        fitsWindow ? null : onChangeEdgeScrollEdgeThickness,
                     colorScheme: colorScheme,
                   )),
             ],
             Divider(),
-          ]));
+          ],
+        );
+        if (!fitsWindow) return controls;
+        final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+        final language = lang.isEmpty || lang == 'default' ? localeName : lang;
+        return Tooltip(
+          message: language.startsWith('zh')
+              ? '画面已完整显示，放大画面或缩小窗口后可滚动。'
+              : 'The image fits in the window. Zoom in or resize the window to scroll.',
+          child: controls,
+        );
+      });
     });
   }
 
@@ -2004,6 +2084,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
                   .map((e) => RdoMenuButton(
                       value: e.value,
                       groupValue: e.groupValue,
+                      shortcut: e.actionId,
                       onChanged: e.onChanged,
                       child: e.child,
                       ffi: ffi))
@@ -2022,6 +2103,7 @@ class _DisplayMenuState extends State<_DisplayMenu> {
             ...v
                 .map((e) => CkbMenuButton(
                     value: e.value,
+                    shortcut: e.actionId,
                     onChanged: e.onChanged,
                     child: e.child,
                     ffi: ffi))
@@ -2100,6 +2182,8 @@ class _CustomScaleMenuControlsState
               (CustomScaleControls.maxPercent - CustomScaleControls.minPercent)
                   .round(),
           onChanged: onSliderChanged,
+          onChangeEnd: onSliderChangeEnd,
+          semanticFormatterCallback: (pos) => '${mapPosToPercent(pos)}%',
         ),
       ),
     );
@@ -2221,15 +2305,19 @@ class _RectValueThumbShape extends SliderComponentShape {
 }
 
 class _ResolutionsMenu extends StatefulWidget {
+  final int? targetDisplay;
   final String id;
   final FFI ffi;
   final ScreenAdjustor screenAdjustor;
+  final Size? localDisplaySize;
 
   _ResolutionsMenu({
     Key? key,
+    this.targetDisplay,
     required this.id,
     required this.ffi,
     required this.screenAdjustor,
+    this.localDisplaySize,
   }) : super(key: key);
 
   @override
@@ -2252,12 +2340,23 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
   PeerInfo get pi => widget.ffi.ffiModel.pi;
   FfiModel get ffiModel => widget.ffi.ffiModel;
   Rect? get rect => scaledRect();
-  List<Resolution> get resolutions => pi.resolutions;
+  List<Resolution> get resolutions => widget.localDisplaySize == null
+      ? pi.resolutions
+      : pi.currentResolutions ?? const [];
   bool get isWayland => bind.mainCurrentIsWayland();
 
   @override
   void initState() {
     super.initState();
+    // The control center already has the window's display in physical pixels.
+    // Avoid a synchronous native display scan and populate the first menu frame.
+    final size = widget.localDisplaySize;
+    if (size != null) {
+      if (size.isFinite && !size.isEmpty) {
+        _localResolution = Resolution(size.width.round(), size.height.round());
+      }
+      return;
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _getLocalResolutionWayland();
     });
@@ -2281,9 +2380,24 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
   Widget build(BuildContext context) {
     final isVirtualDisplay = ffiModel.isVirtualDisplayResolution;
     final visible = ffiModel.keyboard &&
-        (isVirtualDisplay || resolutions.length > 1) &&
+        (widget.localDisplaySize == null || !ffiModel.viewOnly) &&
+        (isVirtualDisplay ||
+            (widget.localDisplaySize == null
+                ? resolutions.length > 1
+                : sessionHasAlternateResolution(pi))) &&
         pi.currentDisplay != kAllDisplayValue;
-    if (!visible) return Offstage();
+    if (!visible) {
+      if (widget.localDisplaySize == null) return const Offstage();
+      final title = translate('Resolution');
+      return Tooltip(
+        message: ffiModel.viewOnly || !ffiModel.keyboard
+            ? _inputUnavailable(ffiModel)
+            : pi.currentDisplay == kAllDisplayValue
+                ? _unavailableControl(translate('All monitors'))
+                : translate('Unsupported on this device'),
+        child: SubmenuButton(menuChildren: const [], child: Text(title)),
+      );
+    }
     final showOriginalBtn =
         ffiModel.isOriginalResolutionSet && !ffiModel.isOriginalResolution;
     final showFitLocalBtn = !_isRemoteResolutionFitLocal();
@@ -2364,9 +2478,20 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
     }
   }
 
-  // This widget has been unmounted, so the State no longer has a context
+  // Menu callbacks can run after dismissal and a simultaneous display switch.
+  bool get _targetAvailable {
+    final target = widget.targetDisplay;
+    return target == null ||
+        (!ffi.closed &&
+            target == pi.currentDisplay &&
+            target >= 0 &&
+            target < pi.displays.length &&
+            ffiModel.keyboard &&
+            !ffiModel.viewOnly);
+  }
+
   _onChanged(String? value) async {
-    if (pi.currentDisplay == kAllDisplayValue) {
+    if (pi.currentDisplay == kAllDisplayValue || !_targetAvailable) {
       return;
     }
     stateGlobal.setLastResolutionGroupValue(
@@ -2394,7 +2519,12 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
   }
 
   _changeResolution(int w, int h) async {
-    if (pi.currentDisplay == kAllDisplayValue) {
+    if (pi.currentDisplay == kAllDisplayValue || !_targetAvailable) {
+      return;
+    }
+    if (widget.localDisplaySize != null &&
+        !ffiModel.isVirtualDisplayResolution &&
+        !resolutions.any((r) => r.width == w && r.height == h)) {
       return;
     }
     await bind.sessionChangeResolution(
@@ -2404,6 +2534,7 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
       height: h,
     );
     Future.delayed(Duration(seconds: 3), () async {
+      if (!_targetAvailable) return;
       final rect = ffiModel.rect;
       if (rect == null) {
         return;
@@ -2415,7 +2546,8 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
         if (widget.screenAdjustor.isFullscreen) {
           return;
         }
-        if ((await widget.screenAdjustor.isWindowMaximized()) == false) {
+        if ((await widget.screenAdjustor.isWindowMaximized()) == false &&
+            _targetAvailable) {
           // This delayed callback can outlive the menu State, so its context
           // is unsafe.
           widget.screenAdjustor.doAdjustWindow();
@@ -2493,6 +2625,9 @@ class _ResolutionsMenuState extends State<_ResolutionsMenu> {
 
   Widget _resolutionInput(TextEditingController controller) {
     return TextField(
+      style: widget.localDisplaySize == null
+          ? null
+          : const TextStyle(fontSize: 13),
       decoration: InputDecoration(
         border: InputBorder.none,
         isDense: true,
@@ -2564,13 +2699,36 @@ class _KeyboardMenu extends StatelessWidget {
   Widget build(BuildContext context) {
     var ffiModel = Provider.of<FfiModel>(context);
     if (!ffiModel.keyboard) return Offstage();
+    return _IconSubmenuButton(
+        tooltip: 'Keyboard Settings',
+        svg: "assets/keyboard_mouse.svg",
+        ffi: ffi,
+        color: _ToolbarTheme.blueColor,
+        hoverColor: _ToolbarTheme.hoverBlueColor,
+        menuChildrenGetter: (_) => menuItems());
+  }
+
+  Widget _controlOnly(Widget child) =>
+      stateGlobal.usesSessionHeader && ffi.ffiModel.viewOnly
+          ? Tooltip(message: translate('Session is view only'), child: child)
+          : child;
+
+  bool get _unsupportedViewMode =>
+      stateGlobal.usesSessionHeader && versionCmp(pi.version, '1.2.0') < 0;
+
+  Widget _viewModeOption(Widget child) => _unsupportedViewMode
+      ? Tooltip(message: translate('Unsupported on this device'), child: child)
+      : child;
+
+  List<Widget> menuItems() {
     toolbarToggles() {
       final toggles = toolbarKeyboardToggles(ffi)
-          .map((e) => CkbMenuButton(
+          .map((e) => _controlOnly(CkbMenuButton(
               value: e.value,
+              shortcut: e.onChanged == null ? null : e.actionId,
               onChanged: e.onChanged,
               child: e.child,
-              ffi: ffi) as Widget)
+              ffi: ffi)))
           .toList();
       if (toggles.isNotEmpty) {
         toggles.add(Divider());
@@ -2578,26 +2736,20 @@ class _KeyboardMenu extends StatelessWidget {
       return toggles;
     }
 
-    return _IconSubmenuButton(
-        tooltip: 'Keyboard Settings',
-        svg: "assets/keyboard_mouse.svg",
-        ffi: ffi,
-        color: _ToolbarTheme.blueColor,
-        hoverColor: _ToolbarTheme.hoverBlueColor,
-        menuChildrenGetter: (_) => [
-              keyboardMode(),
-              localKeyboardType(),
-              inputSource(),
-              Divider(),
-              viewMode(),
-              if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
-                  .contains(pi.platform))
-                showMyCursor(),
-              Divider(),
-              ...toolbarToggles(),
-              ...mouseSpeed(),
-              ...mobileActions(),
-            ]);
+    return <Widget>[
+      _controlOnly(keyboardMode()),
+      _controlOnly(localKeyboardType()),
+      _controlOnly(inputSource()),
+      Divider(),
+      _viewModeOption(viewMode()),
+      if ([kPeerPlatformWindows, kPeerPlatformMacOS, kPeerPlatformLinux]
+          .contains(pi.platform))
+        _viewModeOption(showMyCursor()),
+      Divider(),
+      ...toolbarToggles(),
+      ...mouseSpeed(),
+      ...mobileActions(),
+    ];
   }
 
   mouseSpeed() {
@@ -2611,7 +2763,7 @@ class _KeyboardMenu extends StatelessWidget {
           onPressed: enabled ? () => trackpadSpeedDialog(sessionId, ffi) : null,
           ffi: ffi,
         );
-        speedWidgets.add(trackpad);
+        speedWidgets.add(_controlOnly(trackpad));
       }
     }
     return speedWidgets;
@@ -2672,6 +2824,12 @@ class _KeyboardMenu extends StatelessWidget {
           child: Text(text),
           value: mode.key,
           groupValue: groupValue,
+          shortcut: !enabled ? null : switch (mode.key) {
+            kKeyLegacyMode => kShortcutActionKeyboardModeLegacy,
+            kKeyMapMode => kShortcutActionKeyboardModeMap,
+            kKeyTranslateMode => kShortcutActionKeyboardModeTranslate,
+            _ => null,
+          },
           onChanged: enabled ? onChanged : null,
           ffi: ffi,
         ));
@@ -2743,6 +2901,7 @@ class _KeyboardMenu extends StatelessWidget {
     final enabled = versionCmp(pi.version, '1.2.0') >= 0 && ffiModel.keyboard;
     return CkbMenuButton(
         value: ffiModel.viewOnly,
+        shortcut: enabled ? kShortcutActionToggleViewOnly : null,
         onChanged: enabled
             ? (value) async {
                 if (value == null) return;
@@ -2764,7 +2923,8 @@ class _KeyboardMenu extends StatelessWidget {
     final ffiModel = ffi.ffiModel;
     return CkbMenuButton(
             value: ffiModel.showMyCursor,
-            onChanged: (value) async {
+            shortcut: _unsupportedViewMode ? null : kShortcutActionToggleShowMyCursor,
+            onChanged: _unsupportedViewMode ? null : (value) async {
               if (value == null) return;
               await bind.sessionToggleOption(
                   sessionId: ffi.sessionId, value: kOptionToggleShowMyCursor);
@@ -2792,32 +2952,33 @@ class _KeyboardMenu extends StatelessWidget {
     if (pi.platform != kPeerPlatformAndroid) return [];
     final enabled = versionCmp(pi.version, '1.2.7') >= 0;
     if (!enabled) return [];
+    bool allowed() =>
+        !ffi.closed && ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
+    Widget action(String label, VoidCallback send) {
+      if (!allowed()) {
+        return Tooltip(
+            message: ffi.ffiModel.viewOnly
+                ? translate('Session is view only')
+                : _unavailableControl(translate(label)),
+            child: MenuButton(child: Text(translate(label))));
+      }
+      return MenuButton(
+          child: Text(translate(label)),
+          onPressed: () {
+            if (allowed()) send();
+          },
+          ffi: ffi);
+    }
+
+    final input = ffi.inputModel;
     return [
       Divider(),
-      MenuButton(
-          child: Text(translate('Back')),
-          onPressed: () => ffi.inputModel.onMobileBack(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Home')),
-          onPressed: () => ffi.inputModel.onMobileHome(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Apps')),
-          onPressed: () => ffi.inputModel.onMobileApps(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Volume up')),
-          onPressed: () => ffi.inputModel.onMobileVolumeUp(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Volume down')),
-          onPressed: () => ffi.inputModel.onMobileVolumeDown(),
-          ffi: ffi),
-      MenuButton(
-          child: Text(translate('Power')),
-          onPressed: () => ffi.inputModel.onMobilePower(),
-          ffi: ffi),
+      action('Back', input.onMobileBack),
+      action('Home', input.onMobileHome),
+      action('Apps', input.onMobileApps),
+      action('Volume up', input.onMobileVolumeUp),
+      action('Volume down', input.onMobileVolumeDown),
+      action('Power', input.onMobilePower),
     ];
   }
 }
@@ -3201,13 +3362,37 @@ class _SubmenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SubmenuButton(
+    final nested =
+        context.findAncestorWidgetOfExactType<_ControlSubmenu>() != null;
+    // Allow for the root, its 320 px submenu and the Windows caption buttons.
+    final room = nested
+        ? MediaQuery.sizeOf(context).width - (isWindows ? 720 : 560)
+        : 0.0;
+    final openLeft = room >= 196;
+    final style =
+        MenuTheme.of(context).style ?? _ToolbarTheme.defaultMenuStyle(context);
+    Widget content(Widget item) => openLeft
+        ? Directionality(textDirection: Directionality.of(context), child: item)
+        : item;
+    SubmenuButton button(MenuController? controller) => SubmenuButton(
+      controller: controller,
       key: key,
-      child: child,
-      menuChildren:
-          menuChildren.map((e) => _buildPointerTrackWidget(e, ffi)).toList(),
-      menuStyle: _ToolbarTheme.defaultMenuStyle(context),
+      child: child == null ? null : content(child!),
+      menuChildren: menuChildren
+          .map((e) => content(_buildPointerTrackWidget(e, ffi)))
+          .toList(),
+      menuStyle: openLeft
+          ? style.copyWith(
+              maximumSize: WidgetStatePropertyAll(Size(room, double.infinity)))
+          : style,
     );
+    if (openLeft) {
+      // Continue left from the right-edge control center. Flutter flips the
+      // flyout if space runs out. Keep each item's own reading direction.
+      return Directionality(
+          textDirection: TextDirection.rtl, child: _ControlSubmenu(button));
+    }
+    return nested ? _ControlSubmenu(button) : button(null);
   }
 }
 
@@ -3243,11 +3428,13 @@ class MenuButton extends StatelessWidget {
 
 class CkbMenuButton extends StatelessWidget {
   final bool? value;
+  final String? shortcut;
   final ValueChanged<bool?>? onChanged;
   final Widget? child;
   final FFI? ffi;
   const CkbMenuButton(
       {Key? key,
+      this.shortcut,
       required this.value,
       required this.onChanged,
       required this.child,
@@ -3256,6 +3443,19 @@ class CkbMenuButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (stateGlobal.usesSessionHeader && value != null) {
+      return _controlCenterChoice(
+        selected: value!,
+        shortcut: _controlCenterShortcut(context, shortcut),
+        onPressed: onChanged == null
+            ? null
+            : () {
+                if (ffi != null) _menuDismissCallback(ffi!);
+                onChanged!(!value!);
+              },
+        child: child,
+      );
+    }
     return CheckboxMenuButton(
       key: key,
       value: value,
@@ -3274,6 +3474,7 @@ class CkbMenuButton extends StatelessWidget {
 
 class RdoMenuButton<T> extends StatelessWidget {
   final T value;
+  final String? shortcut;
   final T? groupValue;
   final ValueChanged<T?>? onChanged;
   final Widget? child;
@@ -3282,6 +3483,7 @@ class RdoMenuButton<T> extends StatelessWidget {
   final bool closeOnActivate;
   const RdoMenuButton({
     Key? key,
+    this.shortcut,
     required this.value,
     required this.groupValue,
     required this.child,
@@ -3292,6 +3494,21 @@ class RdoMenuButton<T> extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (stateGlobal.usesSessionHeader) {
+      return _controlCenterChoice(
+        selected: value == groupValue,
+        shortcut: _controlCenterShortcut(context, shortcut),
+        exclusive: true,
+        closeOnActivate: closeOnActivate,
+        onPressed: onChanged == null
+            ? null
+            : () {
+                if (ffi != null && closeOnActivate) _menuDismissCallback(ffi!);
+                onChanged!(value);
+              },
+        child: child,
+      );
+    }
     return RadioMenuButton(
       value: value,
       groupValue: groupValue,
@@ -3690,9 +3907,13 @@ class InputModeMenu {
   InputModeMenu({required this.key, required this.menu});
 }
 
-_menuDismissCallback(FFI ffi) => ffi.inputModel.refreshMousePos();
+void _menuDismissCallback(FFI ffi) {
+  // Only the floating toolbar restores the cursor underneath its overlay.
+  if (!stateGlobal.usesSessionHeader) ffi.inputModel.refreshMousePos();
+}
 
 Widget _buildPointerTrackWidget(Widget child, FFI? ffi) {
+  if (stateGlobal.usesSessionHeader) return MouseRegion(child: child);
   return Listener(
     onPointerHover: (PointerHoverEvent e) => {
       if (ffi != null) {ffi.inputModel.lastMousePos = e.position}

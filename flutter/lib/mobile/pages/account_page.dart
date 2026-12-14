@@ -8,6 +8,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../../common.dart';
 import '../../models/platform_model.dart';
 import '../widgets/ios_workspace_style.dart';
+import 'received_files_page.dart';
 import 'scan_page.dart';
 
 class MobileAccountPage extends StatelessWidget {
@@ -101,11 +102,14 @@ class MobileAccountPage extends StatelessWidget {
 
   Widget _buildIosPage(BuildContext context) {
     final canScan = !bind.isDisableSettings();
+    final accountEnabled = !bind.isDisableAccount();
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final muted = Theme.of(context).colorScheme.onSurface.withOpacity(.55);
     return ListView(
       padding: const EdgeInsets.fromLTRB(
           IosWorkspaceStyle.gutter, 26, IosWorkspaceStyle.gutter, 32),
       children: [
-        if (!bind.isDisableAccount())
+        if (accountEnabled)
           _IosAccountIdentity(canScan: canScan)
         else if (canScan)
           Align(
@@ -119,62 +123,117 @@ class MobileAccountPage extends StatelessWidget {
               ),
             ),
           ),
-        const SizedBox(height: 24),
-        DecoratedBox(
-          decoration: BoxDecoration(
-            color: IosWorkspaceStyle.surface(context),
-            borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+        SizedBox(height: accountEnabled ? 34 : 24),
+        if (accountEnabled) ...[
+          Semantics(
+            enabled: false,
+            container: true,
+            button: true,
+            child: Container(
+              constraints: const BoxConstraints(minHeight: 76),
+              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+              decoration: BoxDecoration(
+                color: IosWorkspaceStyle.filterFill(context),
+                borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+              ),
+              child: Row(children: [
+                Expanded(child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(zh ? '开通会员' : 'Membership',
+                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
+                            color: muted)),
+                    const SizedBox(height: 3),
+                    Text(translate('Not available in this version'),
+                        style: TextStyle(fontSize: 13,
+                            color: muted)),
+                  ],
+                )),
+                const SizedBox(width: 8),
+                FilledButton.icon(
+                  onPressed: null,
+                  style: FilledButton.styleFrom(
+                      minimumSize: const Size(82, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  icon: const Icon(Icons.diamond_outlined, size: 16),
+                  label: Text(zh ? '开通' : 'Join'),
+                ),
+              ]),
+            ),
           ),
+          const SizedBox(height: 12),
+        ],
+        Material(
+          color: IosWorkspaceStyle.surface(context),
+          borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+          clipBehavior: Clip.antiAlias,
           child: Column(
             children: [
-            if (onChat != null)
-              Obx(() => _AccountAction(
-                    icon: Icons.chat_bubble_outline,
-                    title: translate('Chat'),
-                    trailing: gFFI.chatModel.mobileUnreadSum.value > 0
-                        ? Row(mainAxisSize: MainAxisSize.min, children: [
-                            unreadMessageCountBuilder(
-                                gFFI.chatModel.mobileUnreadSum),
-                            const SizedBox(width: 8),
-                            const Icon(Icons.chevron_right),
-                          ])
-                        : const Icon(Icons.chevron_right),
-                    onTap: onChat,
-                  )),
-            if (onShareScreen != null)
-              AnimatedBuilder(
-                animation: gFFI.serverModel,
-                builder: (_, __) => _AccountAction(
-                  icon: Icons.mobile_screen_share_outlined,
-                  title: translate('Share screen'),
-                  trailing: gFFI.serverModel.isStart
-                      ? Row(mainAxisSize: MainAxisSize.min, children: [
-                          Icon(Icons.circle,
-                              size: 10, color: Colors.green.shade600),
-                          const SizedBox(width: 6),
-                          Text(translate('Ready')),
-                          const SizedBox(width: 8),
-                          const Icon(Icons.chevron_right),
-                        ])
-                      : const Icon(Icons.chevron_right),
-                  onTap: onShareScreen,
-                ),
+              _IosAccountAction(
+                icon: Icons.move_to_inbox_outlined,
+                title: translate('Received files'),
+                onTap: () => Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (_) => const ReceivedFilesPage())),
               ),
-              for (final item in [
-                (Icons.move_to_inbox_outlined, 'Received files'),
-                (Icons.receipt_long_outlined, 'Purchase history'),
-                (Icons.mail_outline, 'Message center'),
-                (Icons.help_outline, 'Help and feedback'),
-                (Icons.headset_mic_outlined, 'Online support'),
-              ]) ...[
-                _IosAccountAction(icon: item.$1, title: translate(item.$2), onTap: null),
-                _IosAccountDivider(),
-              ],
+              _IosAccountDivider(),
+              _IosAccountAction(
+                icon: Icons.receipt_long_outlined,
+                title: translate('Purchase history'),
+                onTap: null,
+              ),
+              _IosAccountDivider(),
+              _IosAccountAction(
+                icon: Icons.mail_outline,
+                title: translate('Message center'),
+                onTap: onChat,
+                trailing: onChat == null
+                    ? null
+                    : Obx(() {
+                        final count = gFFI.chatModel.mobileUnreadSum.value;
+                        return count > 0
+                            ? Badge(label: Text('$count'))
+                            : const SizedBox.shrink();
+                      }),
+              ),
+              _IosAccountDivider(),
+              _IosAccountAction(
+                icon: Icons.help_outline,
+                title: translate('Help and feedback'),
+                onTap: null,
+              ),
+              _IosAccountDivider(),
+              _IosAccountAction(
+                icon: Icons.headset_mic_outlined,
+                title: translate('Online support'),
+                onTap: null,
+              ),
+              _IosAccountDivider(),
               _IosAccountAction(
                 icon: Icons.settings_outlined,
                 title: translate('Settings'),
                 onTap: () => _openSettings(context),
               ),
+              if (onShareScreen != null) ...[
+                _IosAccountDivider(),
+                AnimatedBuilder(
+                  animation: gFFI.serverModel,
+                  builder: (_, __) => _IosAccountAction(
+                    icon: Icons.mobile_screen_share_outlined,
+                    title: translate('Share screen'),
+                    trailing: gFFI.serverModel.isStart
+                        ? Row(mainAxisSize: MainAxisSize.min, children: [
+                            Icon(Icons.circle,
+                                size: 10, color: Colors.green.shade600),
+                            const SizedBox(width: 6),
+                            Text(translate('Ready')),
+                          ])
+                        : null,
+                    onTap: onShareScreen,
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -402,38 +461,48 @@ class _IosAccountAction extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.onTap,
+    this.trailing,
   });
 
   final IconData icon;
   final String title;
   final VoidCallback? onTap;
+  final Widget? trailing;
 
   @override
   Widget build(BuildContext context) {
-    final disabled = onTap == null;
-    return IconTheme.merge(data: IconThemeData(color: disabled ? Theme.of(context).disabledColor : null),
-      child: SizedBox(
-      height: 61,
-      child: InkWell(
-        onTap: onTap,
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 18),
-          child: Row(
-            children: [
-              Icon(icon, size: 21),
-              const SizedBox(width: 14),
-              Expanded(child: Text(title,style: TextStyle(fontSize: 16,
-                  color: disabled ? Theme.of(context).disabledColor : null))),
-              if (disabled)
-                Icon(Icons.chevron_right, color: Theme.of(context).disabledColor)
-              else
-              Icon(Icons.chevron_right,
-                  color: Theme.of(context).colorScheme.onSurfaceVariant),
-            ],
+    final disabledColor = onTap == null ? Theme.of(context).disabledColor : null;
+    return Semantics(
+      container: true,
+      enabled: onTap != null,
+      button: true,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 61),
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 18),
+            child: Row(
+              children: [
+                Icon(icon, size: 21, color: disabledColor),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Text(title,
+                      style: TextStyle(fontSize: 16, color: disabledColor)),
+                ),
+                if (trailing != null) ...[
+                  trailing!,
+                  const SizedBox(width: 8),
+                ],
+                if (onTap != null)
+                  Icon(Icons.chevron_right,
+                      color: Theme.of(context).colorScheme.onSurfaceVariant),
+              ],
+            ),
           ),
         ),
       ),
-    ));
+    );
   }
 }
 

@@ -2838,7 +2838,7 @@ pub struct LoginConfigHandler {
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
     login_method: login_method::LoginMethod,
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "android", target_os = "ios"))]
     viewing_session: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
@@ -2961,7 +2961,7 @@ impl LoginConfigHandler {
         self.login_method = Default::default();
         // This local-only entry mode must precede the first login packet and
         // survive reconnects without changing the peer's saved preferences.
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         let login_method = {
             self.viewing_session =
                 login_method == "ios-view-only" && conn_type == ConnType::DEFAULT_CONN;
@@ -3221,7 +3221,7 @@ impl LoginConfigHandler {
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.viewing_session && name == "view-only" {
             return None;
         }
@@ -3500,7 +3500,7 @@ impl LoginConfigHandler {
     // `get_toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.viewing_session && name == "view-only" {
             return true;
         }

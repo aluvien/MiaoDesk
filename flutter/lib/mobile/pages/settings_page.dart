@@ -18,11 +18,25 @@ import '../../consts.dart';
 import '../../models/model.dart';
 import '../../models/platform_model.dart';
 import '../widgets/deploy_dialog.dart';
+import '../widgets/ios_workspace_style.dart';
+import '../../common/miaodesk_release.dart';
 import '../../models/shortcut_model.dart';
 import '../widgets/dialog.dart';
 import 'home_page.dart';
 import 'mobile_keyboard_shortcuts_page.dart';
 import 'scan_page.dart';
+
+SettingsThemeData? _settingsColors(BuildContext context) {
+  if (!isIOS) return null;
+  return SettingsThemeData(
+    settingsListBackground: IosWorkspaceStyle.background(context),
+    settingsSectionBackground: IosWorkspaceStyle.surface(context),
+    dividerColor: IosWorkspaceStyle.divider(context),
+    leadingIconsColor: Theme.of(context).colorScheme.onSurface,
+    titleTextColor: IosWorkspaceStyle.secondaryText(context),
+    trailingTextColor: IosWorkspaceStyle.secondaryText(context),
+  );
+}
 
 class SettingsPage extends StatefulWidget implements PageShape {
   SettingsPage({super.key, this.onLanguageChanged});
@@ -737,39 +751,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
     final disabledSettings = bind.isDisableSettings();
     final hideSecuritySettings =
         bind.mainGetBuildinOption(key: kOptionHideSecuritySetting) == 'Y';
-    final settings = SettingsList(
-      sections: [
-        customClientSection,
-        if (!bind.isDisableAccount())
-          SettingsSection(
-            title: Text(translate('Account')),
-            tiles: [
-              SettingsTile(
-                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
-                    ? translate('Login')
-                    : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})')),
-                leading: Obx(() {
-                  final avatar = bind.mainResolveAvatarUrl(
-                      avatar: gFFI.userModel.avatar.value);
-                  return buildAvatarWidget(
-                        avatar: avatar,
-                        size: 28,
-                        borderRadius: null,
-                        fallback: Icon(Icons.person),
-                      ) ??
-                      Icon(Icons.person);
-                }),
-                onPressed: (context) {
-                  if (gFFI.userModel.userName.value.isEmpty) {
-                    loginDialog();
-                  } else {
-                    logOutConfirmDialog();
-                  }
-                },
-              ),
-            ],
-          ),
-        SettingsSection(title: Text(translate("Settings")), tiles: [
+    final networkTiles = <AbstractSettingsTile>[
           if (!disabledSettings && !_hideNetwork && !_hideServer)
             SettingsTile(
                 title: Text(translate('ID/Relay Server')),
@@ -796,6 +778,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                 }),
           if (!disabledSettings && !_hideNetwork && !_hideWebSocket)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Use WebSocket')),
               initialValue: _allowWebSocket,
               onToggle: isOptionFixed(kOptionAllowWebSocket)
@@ -811,6 +794,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!_isUsingPublicServer)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Allow insecure TLS fallback')),
               initialValue: _allowInsecureTlsFallback,
               onToggle: isOptionFixed(kOptionAllowInsecureTLSFallback)
@@ -843,6 +827,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!incomingOnly)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Enable TCP hole punching')),
               initialValue: _enableTcpPunch,
               onToggle: isOptionFixed(kOptionEnableTcpPunch)
@@ -858,6 +843,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!incomingOnly)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Enable UDP hole punching')),
               initialValue: _enableUdpPunch,
               onToggle: isOptionFixed(kOptionEnableUdpPunch)
@@ -873,6 +859,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!incomingOnly)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Enable IPv6 P2P connection')),
               initialValue: _enableIpv6Punch,
               onToggle: isOptionFixed(kOptionEnableIpv6Punch)
@@ -888,6 +875,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!incomingOnly)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('Enable WebRTC P2P connection')),
               initialValue: _enableWebrtc,
               onToggle: isOptionFixed(kOptionEnableWebrtc)
@@ -901,6 +889,51 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
                       });
                     },
             ),
+    ];
+    final colors = _settingsColors(context);
+    final settings = SettingsList(
+      lightTheme: colors,
+      darkTheme: colors,
+      contentPadding: isIOS
+          ? const EdgeInsets.fromLTRB(2, 0, 2, 36)
+          : null,
+      sections: [
+        if (!isIOS || bind.isCustomClient()) customClientSection,
+        if (!bind.isDisableAccount())
+          SettingsSection(
+            title: Text(translate('Account')),
+            tiles: [
+              SettingsTile(
+                title: Obx(() => Text(gFFI.userModel.userName.value.isEmpty
+                    ? translate('Login')
+                    : isIOS
+                        ? translate('Logout')
+                        : '${translate('Logout')} (${gFFI.userModel.accountLabelWithHandle})')),
+                leading: Obx(() {
+                  final avatar = bind.mainResolveAvatarUrl(
+                      avatar: gFFI.userModel.avatar.value);
+                  return buildAvatarWidget(
+                        avatar: avatar,
+                        size: 28,
+                        borderRadius: null,
+                        fallback: Icon(Icons.person),
+                      ) ??
+                      Icon(Icons.person);
+                }),
+                onPressed: (context) {
+                  if (gFFI.userModel.userName.value.isEmpty) {
+                    loginDialog();
+                  } else {
+                    logOutConfirmDialog();
+                  }
+                },
+              ),
+            ],
+          ),
+        if (isIOS && networkTiles.isNotEmpty)
+          SettingsSection(title: Text(translate('Network')), tiles: networkTiles),
+        SettingsSection(title: Text(translate(isIOS ? 'General' : 'Settings')), tiles: [
+          if (!isIOS) ...networkTiles,
           SettingsTile(
               title: Text(translate('Language')),
               leading: Icon(Icons.translate),
@@ -923,10 +956,12 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             SettingsTile.navigation(
               leading: Icon(Icons.keyboard_outlined),
               title: Text(translate('Keyboard shortcuts')),
-              description: Text(ShortcutModel.isEnabled()
+              description: isIOS ? null : Text(ShortcutModel.isEnabled()
                   ? translate('On')
                   : translate('Off')),
-              trailing: Icon(Icons.arrow_forward_ios),
+              trailing: isIOS
+                  ? const Icon(Icons.chevron_right_rounded)
+                  : const Icon(Icons.arrow_forward_ios),
               onPressed: (context) {
                 Navigator.push(
                     context,
@@ -939,6 +974,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!bind.isDisableAccount())
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title: Text(translate('note-at-conn-end-tip')),
               initialValue: _allowAskForNoteAtEndOfConnection,
               onToggle: (v) async {
@@ -957,6 +993,7 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
             ),
           if (!incomingOnly)
             SettingsTile.switchTile(
+              activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
               title:
                   Text(translate('keep-awake-during-outgoing-sessions-label')),
               initialValue: _preventSleepWhileConnected,
@@ -1063,7 +1100,15 @@ class _SettingsState extends State<SettingsPage> with WidgetsBindingObserver {
         SettingsSection(
           title: Text(translate("About")),
           tiles: [
-            SettingsTile(
+            if (isIOS || isAndroid)
+              SettingsTile(
+                title: Text(appDisplayName),
+                leading: const Icon(Icons.info_outline),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onPressed: showMiaoDeskAbout,
+              )
+            else
+              SettingsTile(
                 onPressed: (context) async {
                   await launchUrl(Uri.parse(url));
                 },
@@ -1161,6 +1206,7 @@ void showLanguageSettings(OverlayDialogManager dialogManager, {VoidCallback? onC
 
       final isOptFixed = isOptionFixed(kCommConfKeyLang);
       return CustomAlertDialog(
+        title: isIOS ? Text(translate('Language')) : null,
         content: Column(
           children: [
                 getRadio(Text(translate('Default')), defaultOptionLang, lang,
@@ -1272,15 +1318,20 @@ class __DisplayPageState extends State<_DisplayPage> {
       if (h265) _RadioEntry('H265', 'h265')
     ];
     RxBool showCustomImageQuality = false.obs;
+    final colors = _settingsColors(context);
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
             onPressed: () => Navigator.pop(context),
             icon: Icon(Icons.arrow_back_ios)),
         title: Text(translate('Display Settings')),
-        centerTitle: true,
+        centerTitle: !isIOS,
       ),
-      body: SettingsList(sections: [
+      body: SettingsList(
+        lightTheme: colors,
+        darkTheme: colors,
+        contentPadding: isIOS ? const EdgeInsets.fromLTRB(2, 0, 2, 36) : null,
+        sections: [
         SettingsSection(
           tiles: [
             _getPopupDialogRadioEntry(
@@ -1351,6 +1402,7 @@ class __DisplayPageState extends State<_DisplayPage> {
     final value = getOtherDefaultSettingOption(key) == 'Y';
     final isOptFixed = isOtherDefaultSettingReadOnly(key);
     return SettingsTile.switchTile(
+      activeSwitchColor: isIOS ? IosWorkspaceStyle.accent : null,
       initialValue: value,
       title: Text(translate(label)),
       onToggle: isOptFixed

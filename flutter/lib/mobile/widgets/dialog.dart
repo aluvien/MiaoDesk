@@ -8,6 +8,7 @@ import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:get/get.dart';
 
 import '../../common.dart';
+import '../../desktop/widgets/network_dialog.dart';
 import '../../models/platform_model.dart';
 
 void _showSuccess() {
@@ -68,16 +69,28 @@ Future<void> showServerSettings(OverlayDialogManager dialogManager,
   if (usesMiaoDeskPreset(options)) {
     final change = await dialogManager.show<bool>((_, close, context) {
       final zh = Localizations.localeOf(context).languageCode == 'zh';
+      final title = zh ? '妙连默认服务器' : 'MiaoDesk default server';
+      final content = Text(zh
+          ? '当前使用内置配置。更换服务器后，原有设备可能无法连接。'
+          : 'Using the built-in configuration. Switching servers may disconnect existing devices.');
+      final changeLabel = zh ? '使用自定义服务器' : 'Use custom server';
+      if (isMacOS || isWindows) {
+        return DesktopNetworkDialog(
+          title: title,
+          content: content,
+          onCancel: () => close(false),
+          onSave: () => close(true),
+          saveLabel: changeLabel,
+        );
+      }
       return CustomAlertDialog(
-        title: Text(zh ? '妙连默认服务器' : 'MiaoDesk default server'),
-        content: Text(zh
-            ? '当前使用内置配置。更换服务器后，原有设备可能无法连接。'
-            : 'Using the built-in configuration. Switching servers may disconnect existing devices.'),
+        title: Text(title),
+        content: content,
         actions: [
           dialogButton('Cancel', onPressed: () => close(false), isOutline: true),
           TextButton(
             onPressed: () => close(true),
-            child: Text(zh ? '使用自定义服务器' : 'Use custom server'),
+            child: Text(changeLabel),
           ),
         ],
       );
@@ -94,7 +107,8 @@ Future<void> showServerSettingsWithValue(
     ServerConfig serverConfig,
     OverlayDialogManager dialogManager,
     void Function(VoidCallback)? upSetState) async {
-  const labelWidth = 120.0;
+  final compact = isMacOS || isWindows;
+  final labelWidth = compact ? 98.0 : 120.0;
   const labelSpacing = 8.0;
   var isInProgress = false;
   final idCtrl = TextEditingController(text: serverConfig.idServer);
@@ -149,7 +163,7 @@ Future<void> showServerSettingsWithValue(
                 controller: controller,
                 errorMsg: errorMsg,
                 contentPadding:
-                    EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+                    EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 6 : 12),
                 showLabelText: false,
                 validator: validator,
                 autofocus: autofocus,
@@ -167,14 +181,7 @@ Future<void> showServerSettingsWithValue(
       ).workaroundFreezeLinuxMint();
     }
 
-    return CustomAlertDialog(
-      title: Row(
-        children: [
-          Expanded(child: Text(translate('ID/Relay Server'))),
-          ...ServerConfigImportExportWidgets(controllers, errMsgs),
-        ],
-      ),
-      content: ConstrainedBox(
+    final content = ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 500),
         child: Form(
           child: Obx(() => Column(
@@ -223,23 +230,38 @@ Future<void> showServerSettingsWithValue(
                 ],
               )),
         ),
-      ),
+      );
+    Future<void> save() async {
+      if (compact && isInProgress) return;
+      if (await submit()) {
+        close();
+        showToast(translate('Successful'));
+        upSetState?.call(() {});
+      } else {
+        showToast(translate('Failed'));
+      }
+    }
+
+    final tools = ServerConfigImportExportWidgets(controllers, errMsgs);
+    if (compact) {
+      return DesktopNetworkDialog(
+        title: translate('ID/Relay Server'),
+        content: content,
+        tools: tools,
+        onCancel: close,
+        onSave: save,
+        saving: isInProgress,
+      );
+    }
+    return CustomAlertDialog(
+      title: Row(children: [
+        Expanded(child: Text(translate('ID/Relay Server'))),
+        ...tools,
+      ]),
+      content: content,
       actions: [
-        dialogButton('Cancel', onPressed: () {
-          close();
-        }, isOutline: true),
-        dialogButton(
-          'OK',
-          onPressed: () async {
-            if (await submit()) {
-              close();
-              showToast(translate('Successful'));
-              upSetState?.call(() {});
-            } else {
-              showToast(translate('Failed'));
-            }
-          },
-        ),
+        dialogButton('Cancel', onPressed: close, isOutline: true),
+        dialogButton('OK', onPressed: save),
       ],
     );
   });

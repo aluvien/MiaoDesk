@@ -12,6 +12,7 @@ import 'package:flutter_hbb/web/dummy.dart'
     if (dart.library.html) 'package:flutter_hbb/web/web_unique.dart';
 
 import '../consts.dart';
+import '../mobile/received_files.dart';
 import '../utils/android_documents.dart';
 import 'model.dart';
 import 'platform_model.dart';
@@ -668,11 +669,16 @@ class FileController {
     }
     jobController.registerTransferConflictBatch(transferJobIds);
     for (final (from, jobID) in transferJobs) {
+      final destination = PathUtil.join(toPath, from.name, isWindows);
+      if (isMobile && !isWeb && isRemoteToLocal) {
+        final index = jobController.getJob(jobID);
+        if (index >= 0) jobController.jobTable[index].to = destination;
+      }
       bind.sessionSendFiles(
           sessionId: sessionId,
           actId: jobID,
           path: from.path,
-          to: PathUtil.join(toPath, from.name, isWindows),
+          to: destination,
           fileNum: 0,
           includeHidden: showHidden,
           isRemote: isRemoteToLocal,
@@ -1221,6 +1227,15 @@ class JobController {
       } catch (_) {}
       if (fileNum != null) job.fileNum = fileNum;
       if (speed != null) job.speed = speed;
+      if (isMobile &&
+          !isWeb &&
+          job.type == JobType.transfer &&
+          job.isRemoteToLocal &&
+          job.state == JobState.inProgress &&
+          job.err.isEmpty &&
+          job.to.isNotEmpty) {
+        unawaited(ReceivedFiles.record(job.to));
+      }
       job.state = JobState.done;
     }
     jobTable.refresh();

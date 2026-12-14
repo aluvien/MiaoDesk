@@ -50,6 +50,10 @@ const CORE_MAIN_EXIT_FAILURE: i32 = 1;
 
 pub type FlutterSession = Arc<Session<FlutterHandler>>;
 
+#[cfg(any(target_os = "ios", test))]
+#[path = "platform/ios_clipboard.rs"]
+pub(crate) mod ios_clipboard;
+
 lazy_static::lazy_static! {
     pub(crate) static ref CUR_SESSION_ID: RwLock<SessionID> = Default::default(); // For desktop only
     static ref GLOBAL_EVENT_STREAM: RwLock<HashMap<String, StreamSink<String>>> = Default::default(); // rust to dart event channel
@@ -658,7 +662,11 @@ impl FlutterHandler {
                 let scaled_width = (d.width as f64 / d.scale).round() as i32;
                 h.insert("scaled_width", scaled_width);
             }
-            msg_vec.push(h);
+            let mut display = serde_json::json!(h);
+            if !d.name.is_empty() {
+                display["name"] = serde_json::json!(d.name);
+            }
+            msg_vec.push(display);
         }
         serde_json::ser::to_string(&msg_vec).unwrap_or("".to_owned())
     }

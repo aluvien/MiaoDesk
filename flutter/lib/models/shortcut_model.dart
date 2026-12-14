@@ -10,7 +10,10 @@ import '../common/widgets/dialog.dart'
 import '../common/widgets/keyboard_shortcuts/shortcut_utils.dart';
 import '../common/widgets/keyboard_shortcuts/shortcut_actions.dart';
 import '../common/widgets/toolbar.dart'
-    show allowDisplaySwitchInPrivacyMode, showVirtualDisplayMenu;
+    show
+        allowDisplaySwitchInPrivacyMode,
+        canManageVirtualDisplays,
+        showVirtualDisplayMenu;
 import '../consts.dart';
 import '../desktop/widgets/remote_toolbar.dart' show ToolbarState;
 import 'chat_model.dart' show ChatModel, MessageKey, VoiceCallStatus;
@@ -202,9 +205,8 @@ class ShortcutModel {
   /// action belongs to.
   ///
   /// Capability rationale:
-  ///   * Fullscreen / Toolbar / Pin: rendered wherever the
-  ///     desktop layout applies (native desktop + Web). Native mobile is
-  ///     permanently full-screen and doesn't have a desktop-style toolbar.
+  ///   * Fullscreen: desktop layout only. macOS and Windows use the session
+  ///     header, so only Linux and Web offer the floating toolbar shortcuts.
   ///   * Screenshot / Switch Sides: native desktop only. The Web bridge
   ///     throws UnimplementedError for `sessionTakeScreenshot`; mobile
   ///     toolbars don't surface either action.
@@ -227,16 +229,17 @@ class ShortcutModel {
       includeRelativeMouseModeShortcut:
           isDesktop && !(isLinux && bind.mainCurrentIsWayland()),
       includeTabShortcuts: isDesktop,
-      includeToolbarShortcut: desktopLayout,
+      includeToolbarShortcut: isLinux || isWeb,
       includeCloseTabShortcut: isDesktop,
       includeSwitchSidesShortcut: isDesktop,
       includeRecordingShortcut: !isWeb && !isIOS,
       includeResetCanvasShortcut: isMobile,
-      includePinToolbarShortcut: desktopLayout,
+      includePinToolbarShortcut: isLinux || isWeb,
       includeViewModeShortcut: true,
       includeVoiceCallShortcut: !isWeb && !isIOS,
       excludedActions: Set.unmodifiable({
         if (!isDesktop) ...[
+          kShortcutActionOpenFileTransfer,
           kShortcutActionSwitchDisplayAll,
           kShortcutActionToggleEnableFileCopyPaste,
         ],
@@ -343,11 +346,12 @@ void registerSessionShortcutActions(
   // but the desktop toolbar uses a separate `_RecordMenu` widget that has no
   // `actionId`. Without this explicit registration a desktop user could bind
   // Toggle Recording in settings and the press would have no handler.
-  // `recordingModel.toggle()` itself short-circuits on iOS and on sessions
-  // without recording permission.
   if (isDesktop) {
     ffi.shortcutModel.register(kShortcutActionToggleRecording, () {
-      ffi.recordingModel.toggle();
+      if (ffi.recordingModel.start ||
+          ffi.ffiModel.permissions['recording'] != false) {
+        ffi.recordingModel.toggle();
+      }
     });
   }
 
@@ -512,6 +516,9 @@ void registerSessionShortcutActions(
   // toggle goes on, so the user can never control the remote with their own
   // cursor visible.
   ffi.shortcutModel.register(kShortcutActionToggleShowMyCursor, () async {
+    if (stateGlobal.usesSessionHeader &&
+        (!ffi.ffiModel.keyboard ||
+            versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0)) return;
     await bind.sessionToggleOption(
         sessionId: sessionId, value: kOptionToggleShowMyCursor);
     final showMyCursor = await bind.sessionGetToggleOption(
@@ -561,6 +568,7 @@ void registerSessionShortcutActions(
   ffi.shortcutModel.register(kShortcutActionPlugOutAllVirtualDisplays, () {
     if (ffi.connType != ConnType.defaultConn ||
         !showVirtualDisplayMenu(ffi) ||
+        !canManageVirtualDisplays(ffi) ||
         PrivacyModeState.find(ffi.id).value.isNotEmpty ||
         (ffi.ffiModel.pi.isAmyuniIdd &&
             ffi.ffiModel.pi.amyuniVirtualDisplayCount == 0)) {
@@ -653,6 +661,9 @@ void registerSessionShortcutActions(
   // Mirrors the desktop callback: toggle + sync FfiModel.viewOnly +
   // FfiModel.showMyCursor (the toolbar keeps these in step).
   ffi.shortcutModel.register(kShortcutActionToggleViewOnly, () async {
+    if (isDesktop &&
+        (!ffi.ffiModel.keyboard ||
+            versionCmp(ffi.ffiModel.pi.version, '1.2.0') < 0)) return;
     await bind.sessionToggleOption(
         sessionId: sessionId, value: kOptionToggleViewOnly);
     final viewOnly = await bind.sessionGetToggleOption(
@@ -665,12 +676,11 @@ void registerSessionShortcutActions(
     ffi.ffiModel.setShowMyCursor(showMyCursor);
   });
 
-  // Toggle Reverse mouse wheel — read current 'Y'/'N' (falling back to user
-  // default), flip, write back.
+  // Match the active session's wheel direction shown in Peripherals.
   ffi.shortcutModel.register(kShortcutActionToggleReverseMouseWheel, () async {
     if (!ffi.ffiModel.keyboard || ffi.ffiModel.viewOnly) return;
     var cur = bind.sessionGetReverseMouseWheelSync(sessionId: sessionId) ?? '';
-    if (cur == '') {
+    if (cur == '' && !isMobile && !stateGlobal.usesSessionHeader) {
       cur = bind.mainGetUserDefaultOption(key: kKeyReverseMouseWheel);
     }
     final next = cur == 'Y' ? 'N' : 'Y';
@@ -680,6 +690,11 @@ void registerSessionShortcutActions(
   // Toggle Relative mouse mode (gaming mode). Desktop only.
   if (isDesktop && !isWeb) {
     ffi.shortcutModel.register(kShortcutActionToggleRelativeMouseMode, () {
+      if (!ffi.inputModel.relativeMouseMode.value &&
+          (ffi.connType != ConnType.defaultConn ||
+              !ffi.ffiModel.keyboard ||
+              ffi.ffiModel.viewOnly ||
+              !ffi.inputModel.isRelativeMouseModeSupported)) return;
       ffi.inputModel.toggleRelativeMouseMode();
     });
   }

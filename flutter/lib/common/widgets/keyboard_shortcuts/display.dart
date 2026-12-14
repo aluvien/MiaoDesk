@@ -23,6 +23,25 @@ class ShortcutDisplay {
     _cachedParsed = null;
   }
 
+  static String nativeKeyLabel(String key) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.macOS) return key;
+    return const {
+          'Cmd': '⌘',
+          'Option': '⌥',
+          'Shift': '⇧',
+          'Control': '⌃',
+          'Right': '→',
+          'Left': '←',
+          'Up': '↑',
+          'Down': '↓',
+          'Enter': '⏎',
+          'Tab': '⇥',
+          'Backspace': '⌫',
+          'Del': '⌦',
+        }[key] ??
+        key;
+  }
+
   static String? formatFor(String actionId, {bool requireEnabled = true}) {
     final raw = bind.mainGetLocalOption(key: kShortcutLocalConfigKey);
     if (raw.isEmpty) return null;

@@ -12,11 +12,14 @@ import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
+import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
 import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-bool isEditOsPassword = false;
+// The edit icon can also trigger its parent action. Only suppress that
+// action in the session that owns the editor.
+final _editingOsPassword = Expando<bool>();
 const String kPeerOptionAllowWaylandKeyboard = 'allow-wayland-keyboard';
 const String kWaylandKeyboardIssueUrl =
     'https://github.com/rustdesk/rustdesk/issues/14586';
@@ -78,6 +81,32 @@ bool _isWindowsMode1PrivacyImpl(String privacyModeImpl) {
       privacyModeImpl == kPrivacyModeImplExcludeFromCapture;
 }
 
+(int, int) sessionDisplayResolution(Display display) => (
+      (display.width / display.scale).round(),
+      (display.height / display.scale).round(),
+    );
+
+bool sessionHasAlternateResolution(PeerInfo pi) {
+  final display = pi.tryGetDisplayIfNotAllDisplay();
+  if (display == null) return false;
+  final current = sessionDisplayResolution(display);
+  return pi.currentResolutions?.any((r) => (r.width, r.height) != current) ??
+      false;
+}
+
+String sessionMonitorLabel(PeerInfo pi, int index) {
+  final display = pi.displays[index];
+  final name = display.name.trim();
+  // Quartz and DXGI may report a native handle instead of a monitor model.
+  final deviceId = (pi.platform == kPeerPlatformMacOS &&
+          RegExp(r'^[0-9]+$').hasMatch(name)) ||
+      (pi.platform == kPeerPlatformWindows &&
+          RegExp(r'^\\\\\.\\DISPLAY[0-9]+$', caseSensitive: false).hasMatch(name));
+  final (width, height) = sessionDisplayResolution(display);
+  final detail = name.isEmpty || deviceId ? '$width×$height' : name;
+  return "${translate('Display screen')} ${index + 1} ($detail)";
+}
+
 // macOS privacy mode blacks out all online displays. Windows Mode 1 also
 // covers every local monitor with privacy overlay windows, so remote display
 // switching does not weaken local privacy protection.
@@ -99,6 +128,7 @@ bool allowDisplaySwitchInPrivacyMode(PeerInfo pi, String privacyModeImpl) {
 /// appear here. `kShortcutActionToggleRecording` is platform-conditional
 /// and handled separately in the unregister pass below.
 const _kToolbarOwnedActionIds = <String>[
+  kShortcutActionOpenFileTransfer,
   kShortcutActionSendCtrlAltDel,
   kShortcutActionRestartRemote,
   kShortcutActionInsertLock,
@@ -219,7 +249,11 @@ List<TToggleMenu> _registerToggleMenuShortcuts(
   }
   for (final menu in menus) {
     final actionId = menu.actionId;
-    if (actionId == null) continue;
+    // These two shortcuts read live session state on every key press.
+    // The menu only needs their IDs to display the bindings.
+    if (actionId == null ||
+        actionId == kShortcutActionToggleReverseMouseWheel ||
+        actionId == kShortcutActionToggleRelativeMouseMode) continue;
     final onChanged = menu.onChanged;
     if (onChanged == null) {
       ffi.shortcutModel.unregister(actionId);
@@ -256,23 +290,25 @@ List<TRadioMenu<T>> _registerRadioMenuShortcuts<T>(
 
 handleOsPasswordEditIcon(
     SessionID sessionId, OverlayDialogManager dialogManager) {
-  isEditOsPassword = true;
-  showSetOSPassword(
-      sessionId, false, dialogManager, null, () => isEditOsPassword = false);
+  _editingOsPassword[dialogManager] = true;
+  showSetOSPassword(sessionId, false, dialogManager, null,
+      () => _editingOsPassword[dialogManager] = null);
 }
 
-handleOsPasswordAction(
-    SessionID sessionId, OverlayDialogManager dialogManager) async {
-  if (isEditOsPassword) {
-    isEditOsPassword = false;
+handleOsPasswordAction(SessionID sessionId, OverlayDialogManager dialogManager,
+    bool Function() canType) async {
+  if (!canType()) return;
+  if (_editingOsPassword[dialogManager] == true) {
+    _editingOsPassword[dialogManager] = null;
     return;
   }
   final password =
       await bind.sessionGetOption(sessionId: sessionId, arg: 'os-password') ??
           '';
+  if (!canType()) return;
   if (password.isEmpty) {
-    showSetOSPassword(sessionId, true, dialogManager, password,
-        () => isEditOsPassword = false);
+    showSetOSPassword(sessionId, true, dialogManager, password, null,
+        canLogin: canType);
   } else {
     bind.sessionInputOsPassword(sessionId: sessionId, value: password);
   }
@@ -475,66 +511,94 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
               showRequestElevationDialog(sessionId, ffi.dialogManager)),
     );
   }
+  bool canType() => !ffi.closed && ffiModel.keyboard && !ffiModel.viewOnly;
   // osPassword
   if (isDefaultConn &&
-      perms['keyboard'] != false &&
+      (ffiModel.keyboard || stateGlobal.usesSessionHeader) &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarOsPassword) != 'Y') {
     v.add(
       TTextMenu(
-        child: Row(children: [
-          Text(translate('OS Password')),
-        ]),
-        trailingIcon: Transform.scale(
-          scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
-          child: IconButton(
-            onPressed: () {
-              if (isMobile && Navigator.canPop(context)) {
-                Navigator.pop(context);
-              }
-              handleOsPasswordEditIcon(sessionId, ffi.dialogManager);
-            },
-            icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
-          ),
-        ),
-        onPressed: () => handleOsPasswordAction(sessionId, ffi.dialogManager),
+        child: canType()
+            ? Text(translate('OS Password'))
+            : Tooltip(
+                message: translate(ffiModel.viewOnly
+                    ? 'Session is view only'
+                    : 'Not available'),
+                child: Text(translate('OS Password'))),
+        // A nested IconButton leaves the desktop menu over the editor.
+        trailingIcon: !canType() ? null : stateGlobal.usesSessionHeader
+            ? SizedBox.square(
+                dimension: 26,
+                child: Tooltip(
+                  message: translate('Edit'),
+                  child: MenuItemButton(
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.zero),
+                      alignment: Alignment.center,
+                    ),
+                    onPressed: () =>
+                        handleOsPasswordEditIcon(sessionId, ffi.dialogManager),
+                    child: const Icon(Icons.edit, size: 16),
+                  ),
+                ),
+              )
+            : Transform.scale(
+                scale: (isDesktop || isWebDesktop) ? 0.8 : 1,
+                child: IconButton(
+                  onPressed: () {
+                    if (isMobile && Navigator.canPop(context)) {
+                      Navigator.pop(context);
+                    }
+                    handleOsPasswordEditIcon(sessionId, ffi.dialogManager);
+                  },
+                  icon: Icon(Icons.edit, color: isMobile ? MyTheme.accent : null),
+                ),
+              ),
+        onPressed: canType()
+            ? () => handleOsPasswordAction(sessionId, ffi.dialogManager, canType)
+            : null,
       ),
     );
   }
   // paste
   if (isDefaultConn &&
       pi.platform != kPeerPlatformAndroid &&
-      perms['keyboard'] != false &&
+      (ffiModel.keyboard || stateGlobal.usesSessionHeader) &&
       bind.mainGetBuildinOption(key: kOptionHideToolbarSendClipboardKeystrokes) !=
           'Y') {
+    Future<void> paste() async {
+      if (!canType()) return;
+      Future<void> sendClipboardKeystrokes() async {
+        if (!canType()) return;
+        ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
+        if (canType() && data != null && data.text != null) {
+          bind.sessionInputString(
+              sessionId: sessionId, value: data.text ?? "");
+        }
+      }
+
+      final allowWaylandKeyboard =
+          mainGetPeerBoolOptionSync(id, kPeerOptionAllowWaylandKeyboard);
+      if (shouldShowWaylandKeyboardPrompt(
+        connectionId: sessionId.toString(),
+        isWaylandPeer: isWaylandPeer,
+        allowWaylandKeyboardRemembered: allowWaylandKeyboard,
+      )) {
+        ffi.inputModel.keyboardInputAllowed = false;
+        showWaylandKeyboardInputWarningDialog(
+          id: id,
+          connectionId: sessionId.toString(),
+          ffi: ffi,
+          onEnable: sendClipboardKeystrokes,
+        );
+        return;
+      }
+      await sendClipboardKeystrokes();
+    }
+
     v.add(TTextMenu(
         child: Text(translate('Send clipboard keystrokes')),
-        onPressed: () async {
-          Future<void> sendClipboardKeystrokes() async {
-            ClipboardData? data = await Clipboard.getData(Clipboard.kTextPlain);
-            if (data != null && data.text != null) {
-              bind.sessionInputString(
-                  sessionId: sessionId, value: data.text ?? "");
-            }
-          }
-
-          final allowWaylandKeyboard =
-              mainGetPeerBoolOptionSync(id, kPeerOptionAllowWaylandKeyboard);
-          if (shouldShowWaylandKeyboardPrompt(
-            connectionId: sessionId.toString(),
-            isWaylandPeer: isWaylandPeer,
-            allowWaylandKeyboardRemembered: allowWaylandKeyboard,
-          )) {
-            ffi.inputModel.keyboardInputAllowed = false;
-            showWaylandKeyboardInputWarningDialog(
-              id: id,
-              connectionId: sessionId.toString(),
-              ffi: ffi,
-              onEnable: sendClipboardKeystrokes,
-            );
-            return;
-          }
-          await sendClipboardKeystrokes();
-        },
+        onPressed: canType() ? paste : null,
         actionId: kShortcutActionSendClipboardKeystrokes));
   }
   if (isDefaultConn &&
@@ -594,25 +658,33 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
 
   if (isDefaultConn && isDesktop) {
+    final mobileHost = stateGlobal.usesSessionHeader && ffiModel.isPeerMobile;
+    Widget desktopTool(String title) => mobileHost
+        ? Tooltip(
+            message: translate('Unsupported on this device'),
+            child: Text(title))
+        : Text(title);
+
     v.add(
       TTextMenu(
           child: Text(translate('Transfer file')),
+          actionId: kShortcutActionOpenFileTransfer,
           onPressed: () => connectWithToken(isFileTransfer: true)),
     );
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarViewCamera) != 'Y' &&
         !isViewCameraMenuHidden()) {
       v.add(
         TTextMenu(
-            child: Text(translate('View camera')),
-            onPressed: () => connectWithToken(isViewCamera: true)),
+            child: desktopTool(translate('View camera')),
+            onPressed: mobileHost ? null : () => connectWithToken(isViewCamera: true)),
       );
     }
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarTerminal) != 'Y' &&
         !isTerminalMenuHidden()) {
       v.add(
         TTextMenu(
-            child: Text('${translate('Terminal')} (beta)'),
-            onPressed: () => connectWithToken(isTerminal: true)),
+            child: desktopTool('${translate('Terminal')} (beta)'),
+            onPressed: mobileHost ? null : () => connectWithToken(isTerminal: true)),
       );
     }
     if (bind.mainGetBuildinOption(key: kOptionHideToolbarTcpTunneling) != 'Y' &&
@@ -653,13 +725,16 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   }
   // ctrlAltDel
   if (isDefaultConn &&
-      !ffiModel.viewOnly &&
-      ffiModel.keyboard &&
+      (canType() || stateGlobal.usesSessionHeader) &&
       (pi.platform == kPeerPlatformLinux || pi.sasEnabled)) {
     v.add(
       TTextMenu(
-          child: Text('${translate("Insert Ctrl + Alt + Del")}'),
-          onPressed: () => bind.sessionCtrlAltDel(sessionId: sessionId),
+          child: Text(translate('Insert Ctrl + Alt + Del')),
+          onPressed: canType()
+              ? () {
+                  if (canType()) bind.sessionCtrlAltDel(sessionId: sessionId);
+                }
+              : null,
           actionId: kShortcutActionSendCtrlAltDel),
     );
   }
@@ -672,17 +747,23 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
     v.add(
       TTextMenu(
           child: Text(translate('Restart remote device')),
-          onPressed: () =>
-              showRestartRemoteDevice(pi, id, sessionId, ffi.dialogManager),
+          onPressed: canRestartRemoteDevice(ffi)
+              ? () => showRestartRemoteDevice(pi, id, ffi, ffi.dialogManager)
+              : null,
           actionId: kShortcutActionRestartRemote),
     );
   }
   // insertLock
-  if (isDefaultConn && !ffiModel.viewOnly && ffi.ffiModel.keyboard) {
+  bool canLock() => canType() && !ffiModel.isPeerAndroid;
+  if (isDefaultConn && (canType() || stateGlobal.usesSessionHeader)) {
     v.add(
       TTextMenu(
           child: Text(translate('Insert Lock')),
-          onPressed: () => bind.sessionLockScreen(sessionId: sessionId),
+          onPressed: canLock()
+              ? () {
+                  if (canLock()) bind.sessionLockScreen(sessionId: sessionId);
+                }
+              : null,
           actionId: kShortcutActionInsertLock),
     );
   }
@@ -690,33 +771,47 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
   if (isDefaultConn &&
       ffi.ffiModel.keyboard &&
       ffi.ffiModel.permissions['block_input'] != false &&
-      pi.platform == kPeerPlatformWindows) // privacy-mode != true ??
-  {
+      pi.platform == kPeerPlatformWindows) {
+    // A session may still need to restore local input after entering view-only.
+    bool canToggleBlock() =>
+        !ffi.closed &&
+        ffiModel.keyboard &&
+        ffiModel.permissions['block_input'] != false &&
+        (!ffiModel.viewOnly || BlockInputState.find(id).value);
+    void toggleBlock() {
+      if (!canToggleBlock()) return;
+      final blocked = BlockInputState.find(id);
+      bind.sessionToggleOption(
+          sessionId: sessionId,
+          value: blocked.value ? 'unblock-input' : 'block-input');
+      blocked.value = !blocked.value;
+    }
+
     v.add(TTextMenu(
-        child: Obx(() => Text(translate(
-            '${BlockInputState.find(id).value ? 'Unb' : 'B'}lock user input'))),
-        onPressed: () {
-          RxBool blockInput = BlockInputState.find(id);
-          bind.sessionToggleOption(
-              sessionId: sessionId,
-              value: '${blockInput.value ? 'un' : ''}block-input');
-          blockInput.value = !blockInput.value;
-        },
+        child: Obx(() => Text(translate(BlockInputState.find(id).value
+            ? 'Unblock user input'
+            : 'Block user input'))),
+        onPressed: canToggleBlock() ? toggleBlock : null,
         actionId: kShortcutActionToggleBlockInput));
   }
   // switchSides
   if (isDefaultConn &&
       isDesktop &&
-      ffiModel.keyboard &&
+      (ffiModel.keyboard || stateGlobal.usesSessionHeader) &&
       pi.platform != kPeerPlatformAndroid &&
       versionCmp(pi.version, '1.2.0') >= 0 &&
-      bind.mainGetBuildinOption(key: kOptionHideToolbarSwitchSides) != 'Y' &&
-      bind.peerGetSessionsCount(id: id, connType: ffi.connType.index) == 1) {
-    v.add(TTextMenu(
-        child: Text(translate('Switch Sides')),
-        onPressed: () =>
-            showConfirmSwitchSidesDialog(sessionId, id, ffi.dialogManager),
-        actionId: kShortcutActionSwitchSides));
+      bind.mainGetBuildinOption(key: kOptionHideToolbarSwitchSides) != 'Y') {
+    bool singleSession() =>
+        bind.peerGetSessionsCount(id: id, connType: ffi.connType.index) == 1;
+    bool canSwitch() => canType() && singleSession();
+    if (singleSession()) {
+      v.add(TTextMenu(
+          child: Text(translate('Switch Sides')),
+          onPressed: canType()
+              ? () => showConfirmSwitchSidesDialog(ffi, id, canSwitch)
+              : null,
+          actionId: kShortcutActionSwitchSides));
+    }
   }
   // refresh
   if (pi.version.isNotEmpty) {
@@ -746,7 +841,16 @@ List<TTextMenu> toolbarControls(BuildContext context, String id, FFI ffi) {
             )
           ],
         ),
-        onPressed: () => ffi.recordingModel.toggle(),
+        onPressed: isIOS
+            ? null
+            : () {
+                if (ffi.closed || ffi.id != id) return;
+                if (!ffi.recordingModel.start &&
+                    (ffiModel.viewOnly || perms['recording'] == false)) {
+                  return;
+                }
+                ffi.recordingModel.toggle();
+              },
         actionId: kShortcutActionToggleRecording));
   }
 
@@ -956,7 +1060,9 @@ Future<List<TToggleMenu>> toolbarCursor(
   final pi = ffiModel.pi;
   final sessionId = ffi.sessionId;
 
-  // show remote cursor
+  // Read the current follow setting before deciding whether visibility is editable.
+  bool? following;
+  const followOption = 'follow-remote-cursor';
   if (pi.platform != kPeerPlatformAndroid &&
       !ffi.canvasModel.cursorEmbedded &&
       !pi.isWayland) {
@@ -964,10 +1070,14 @@ Future<List<TToggleMenu>> toolbarCursor(
     final lockState = ShowRemoteCursorLockState.find(id);
     final enabled = !ffiModel.viewOnly;
     final option = 'show-remote-cursor';
-    if (pi.currentDisplay == kAllDisplayValue ||
-        bind.sessionIsMultiUiSession(sessionId: sessionId)) {
-      lockState.value = false;
+    if (pi.displays.length > 1 &&
+        versionCmp(pi.version, "1.2.4") >= 0 &&
+        pi.currentDisplay != kAllDisplayValue &&
+        !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
+      following = bind.sessionGetToggleOptionSync(
+          sessionId: sessionId, arg: followOption);
     }
+    lockState.value = following ?? false;
     v.add(TToggleMenu(
         child: Text(translate('Show remote cursor')),
         value: state.value,
@@ -983,22 +1093,13 @@ Future<List<TToggleMenu>> toolbarCursor(
             : null));
   }
   // follow remote cursor
-  if (pi.platform != kPeerPlatformAndroid &&
-      !ffi.canvasModel.cursorEmbedded &&
-      !pi.isWayland &&
-      versionCmp(pi.version, "1.2.4") >= 0 &&
-      pi.displays.length > 1 &&
-      pi.currentDisplay != kAllDisplayValue &&
-      !bind.sessionIsMultiUiSession(sessionId: sessionId)) {
-    final option = 'follow-remote-cursor';
-    final value =
-        bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
+  if (following != null) {
+    final value = following;
     final showCursorOption = 'show-remote-cursor';
     final showCursorState = ShowRemoteCursorState.find(id);
     final showCursorLockState = ShowRemoteCursorLockState.find(id);
-    final showCursorEnabled = bind.sessionGetToggleOptionSync(
+    var showCursorEnabled = bind.sessionGetToggleOptionSync(
         sessionId: sessionId, arg: showCursorOption);
-    showCursorLockState.value = value;
     if (value && !showCursorEnabled) {
       await bind.sessionToggleOption(
           sessionId: sessionId, value: showCursorOption);
@@ -1011,10 +1112,15 @@ Future<List<TToggleMenu>> toolbarCursor(
         actionId: kShortcutActionToggleFollowRemoteCursor,
         onChanged: (value) async {
           if (value == null) return;
-          await bind.sessionToggleOption(sessionId: sessionId, value: option);
+          await bind.sessionToggleOption(sessionId: sessionId, value: followOption);
           value = bind.sessionGetToggleOptionSync(
-              sessionId: sessionId, arg: option);
+              sessionId: sessionId, arg: followOption);
           showCursorLockState.value = value;
+          // A persistent menu can change visibility between follow cycles.
+          if (value) {
+            showCursorEnabled = bind.sessionGetToggleOptionSync(
+                sessionId: sessionId, arg: showCursorOption);
+          }
           if (!showCursorEnabled) {
             await bind.sessionToggleOption(
                 sessionId: sessionId, value: showCursorOption);
@@ -1068,6 +1174,22 @@ Future<List<TToggleMenu>> toolbarCursor(
       ownedActionIds: _kToolbarCursorActionIds);
 }
 
+bool sessionSupportsTrueColor(FFI ffi) {
+  final codec = ffi.qualityMonitorModel.data.codecFormat;
+  return (codec == 'AV1' || codec == 'VP9') &&
+      versionCmp(ffi.ffiModel.pi.version, '1.2.4') >= 0;
+}
+
+Future<void> toggleSessionTrueColor(FFI ffi) async {
+  // The active stream can change while the menu is still open.
+  if (ffi.closed || !sessionSupportsTrueColor(ffi)) return;
+  final sessionId = ffi.sessionId;
+  await bind.sessionToggleOption(sessionId: sessionId, value: 'i444');
+  if (!ffi.closed && ffi.sessionId == sessionId) {
+    await bind.sessionChangePreferCodec(sessionId: sessionId);
+  }
+}
+
 Future<List<TToggleMenu>> toolbarDisplayToggle(
     BuildContext context, String id, FFI ffi) async {
   List<TToggleMenu> v = [];
@@ -1097,11 +1219,19 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         value: value,
         actionId: kShortcutActionToggleMute,
         onChanged: (value) {
-          if (value == null) return;
+          if (value == null || ffi.closed || perms['audio'] == false) return;
           bind.sessionToggleOption(sessionId: sessionId, value: option);
         },
         child: Text(translate('Mute'))));
   }
+
+  bool canChangeControlOption([String? permission]) =>
+      !stateGlobal.usesSessionHeader ||
+      (!ffi.closed &&
+          ffiModel.keyboard &&
+          !ffiModel.viewOnly &&
+          (permission == null || ffiModel.permissions[permission] != false));
+
   // file copy and paste
   // If the version is less than 1.2.4, file copy and paste is supported on Windows only.
   final isSupportIfPeer_1_2_3 = versionCmp(pi.version, '1.2.4') < 0 &&
@@ -1116,14 +1246,17 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
       perms['file'] != false &&
       (isSupportIfPeer_1_2_3 || isSupportIfPeer_1_2_4)) {
     final enabled = !ffiModel.viewOnly;
-    final value = bind.sessionGetToggleOptionSync(
-        sessionId: sessionId, arg: kOptionEnableFileCopyPaste);
+    final value = (enabled || !stateGlobal.usesSessionHeader) &&
+        bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionEnableFileCopyPaste);
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleEnableFileCopyPaste,
         onChanged: enabled
             ? (value) {
-                if (value == null) return;
+                if (value == null || !canChangeControlOption('file')) {
+                  return;
+                }
                 bind.sessionToggleOption(
                     sessionId: sessionId, value: kOptionEnableFileCopyPaste);
               }
@@ -1142,7 +1275,9 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         actionId: kShortcutActionToggleDisableClipboard,
         onChanged: enabled
             ? (value) {
-                if (value == null) return;
+                if (value == null || !canChangeControlOption('clipboard')) {
+                  return;
+                }
                 bind.sessionToggleOption(sessionId: sessionId, value: option);
               }
             : null,
@@ -1152,14 +1287,14 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   if (isDefaultConn && ffiModel.keyboard && !ffiModel.isPeerAndroid) {
     final enabled = !ffiModel.viewOnly;
     final option = 'lock-after-session-end';
-    final value =
+    final value = enabled &&
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleLockAfterSessionEnd,
         onChanged: enabled
             ? (value) {
-                if (value == null) return;
+                if (value == null || !canChangeControlOption()) return;
                 bind.sessionToggleOption(sessionId: sessionId, value: option);
               }
             : null,
@@ -1167,7 +1302,10 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
   }
 
   final privacyModeState = PrivacyModeState.find(id);
+  // The session header already offers this under Displays. Avoid reading the
+  // legacy toolbar preference from disk for each control center submenu.
   if (pi.isSupportMultiDisplay &&
+      !stateGlobal.usesSessionHeader &&
       (privacyModeState.isEmpty ||
           allowDisplaySwitchInPrivacyMode(pi, privacyModeState.value)) &&
       pi.displaysCount.value > 1 &&
@@ -1185,7 +1323,13 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Show displays as individual windows'))));
   }
 
-  final isMultiScreens = !isWeb && (await getScreenRectList()).length > 1;
+  // This runs on menu open. Avoid synchronous native display enumeration on
+  // the UI isolate when Flutter already tracks the attached screens.
+  final isMultiScreens = pi.isSupportMultiDisplay &&
+      !isWeb &&
+      (isMacOS || isWindows
+          ? WidgetsBinding.instance.platformDispatcher.displays.length > 1
+          : (await getScreenRectList()).length > 1);
   if (pi.isSupportMultiDisplay && isMultiScreens) {
     final value = bind.sessionGetUseAllMyDisplaysForTheRemoteSession(
             sessionId: ffi.sessionId) ==
@@ -1200,20 +1344,15 @@ Future<List<TToggleMenu>> toolbarDisplayToggle(
         child: Text(translate('Use all my displays for the remote session'))));
   }
 
-  // 444
-  final codec_format = ffi.qualityMonitorModel.data.codecFormat;
-  if (versionCmp(pi.version, "1.2.4") >= 0 &&
-      (codec_format == "AV1" || codec_format == "VP9")) {
+  if (sessionSupportsTrueColor(ffi)) {
     final option = 'i444';
     final value =
         bind.sessionGetToggleOptionSync(sessionId: sessionId, arg: option);
     v.add(TToggleMenu(
         value: value,
         actionId: kShortcutActionToggleTrueColor,
-        onChanged: (value) async {
-          if (value == null) return;
-          await bind.sessionToggleOption(sessionId: sessionId, value: option);
-          bind.sessionChangePreferCodec(sessionId: sessionId);
+        onChanged: (value) {
+          if (value != null) toggleSessionTrueColor(ffi);
         },
         child: Text(translate('True color (4:4:4)'))));
   }
@@ -1388,6 +1527,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
       ffi.inputModel.isRelativeMouseModeSupported) {
     v.add(TToggleMenu(
         value: ffi.inputModel.relativeMouseMode.value,
+        actionId: stateGlobal.usesSessionHeader
+            ? kShortcutActionToggleRelativeMouseMode
+            : null,
         onChanged: (value) {
           if (value == null) return;
           final previousValue = ffi.inputModel.relativeMouseMode.value;
@@ -1404,7 +1546,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
   if (ffiModel.keyboard) {
     var optionValue =
         bind.sessionGetReverseMouseWheelSync(sessionId: sessionId) ?? '';
-    if (optionValue == '') {
+    // PeerConfig already applied defaults when the session loaded. The live
+    // input path reverses only 'Y', even if the global default changed later.
+    if (optionValue == '' && !isMobile && !stateGlobal.usesSessionHeader) {
       optionValue = bind.mainGetUserDefaultOption(key: kKeyReverseMouseWheel);
     }
     onChanged(bool? value) async {
@@ -1416,6 +1560,9 @@ List<TToggleMenu> toolbarKeyboardToggles(FFI ffi) {
     final enabled = !ffi.ffiModel.viewOnly;
     v.add(TToggleMenu(
         value: optionValue == 'Y',
+        actionId: stateGlobal.usesSessionHeader
+            ? kShortcutActionToggleReverseMouseWheel
+            : null,
         onChanged: enabled ? onChanged : null,
         child: Text(translate('Reverse mouse wheel'))));
   }
@@ -1494,6 +1641,9 @@ bool showVirtualDisplayMenu(FFI ffi) {
   return false;
 }
 
+bool canManageVirtualDisplays(FFI ffi) =>
+    !ffi.closed && ffi.ffiModel.keyboard && !ffi.ffiModel.viewOnly;
+
 List<Widget> getVirtualDisplayMenuChildren(
     FFI ffi, String id, VoidCallback? clickCallBack) {
   if (!showVirtualDisplayMenu(ffi)) {
@@ -1501,20 +1651,28 @@ List<Widget> getVirtualDisplayMenuChildren(
   }
   final pi = ffi.ffiModel.pi;
   final privacyModeState = PrivacyModeState.find(id);
+  bool disabled() =>
+      privacyModeState.isNotEmpty || !canManageVirtualDisplays(ffi);
+
+  void toggle(int index, bool on) {
+    if (disabled() || !showVirtualDisplayMenu(ffi)) {
+      return;
+    }
+    bind.sessionToggleVirtualDisplay(
+        sessionId: ffi.sessionId, index: index, on: on);
+    clickCallBack?.call();
+  }
+
   if (pi.isRustDeskIdd) {
     final virtualDisplays = ffi.ffiModel.pi.RustDeskVirtualDisplays;
     final children = <Widget>[];
     for (var i = 0; i < kMaxVirtualDisplayCount; i++) {
       children.add(Obx(() => CkbMenuButton(
             value: virtualDisplays.contains(i + 1),
-            onChanged: privacyModeState.isNotEmpty
+            onChanged: disabled()
                 ? null
-                : (bool? value) async {
-                    if (value != null) {
-                      bind.sessionToggleVirtualDisplay(
-                          sessionId: ffi.sessionId, index: i + 1, on: value);
-                      clickCallBack?.call();
-                    }
+                : (value) {
+                    if (value != null) toggle(i + 1, value);
                   },
             child: Text('${translate('Virtual display')} ${i + 1}'),
             ffi: ffi,
@@ -1522,15 +1680,8 @@ List<Widget> getVirtualDisplayMenuChildren(
     }
     children.add(Divider());
     children.add(Obx(() => MenuButton(
-          onPressed: privacyModeState.isNotEmpty
-              ? null
-              : () {
-                  bind.sessionToggleVirtualDisplay(
-                      sessionId: ffi.sessionId,
-                      index: kAllVirtualDisplay,
-                      on: false);
-                  clickCallBack?.call();
-                },
+          onPressed:
+              disabled() ? null : () => toggle(kAllVirtualDisplay, false),
           ffi: ffi,
           child: Text(translate('Plug out all')),
         )));
@@ -1542,39 +1693,23 @@ List<Widget> getVirtualDisplayMenuChildren(
       Obx(() => Row(
             children: [
               TextButton(
-                onPressed: privacyModeState.isNotEmpty || count == 0
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: false);
-                        clickCallBack?.call();
-                      },
+                onPressed:
+                    disabled() || count == 0 ? null : () => toggle(0, false),
                 child: Icon(Icons.remove),
               ),
               Text(count.toString()),
               TextButton(
-                onPressed: privacyModeState.isNotEmpty || count == 4
-                    ? null
-                    : () {
-                        bind.sessionToggleVirtualDisplay(
-                            sessionId: ffi.sessionId, index: 0, on: true);
-                        clickCallBack?.call();
-                      },
+                onPressed:
+                    disabled() || count == 4 ? null : () => toggle(0, true),
                 child: Icon(Icons.add),
               ),
             ],
           )),
       Divider(),
       Obx(() => MenuButton(
-            onPressed: privacyModeState.isNotEmpty || count == 0
+            onPressed: disabled() || count == 0
                 ? null
-                : () {
-                    bind.sessionToggleVirtualDisplay(
-                        sessionId: ffi.sessionId,
-                        index: kAllVirtualDisplay,
-                        on: false);
-                    clickCallBack?.call();
-                  },
+                : () => toggle(kAllVirtualDisplay, false),
             ffi: ffi,
             child: Text(translate('Plug out all')),
           )),

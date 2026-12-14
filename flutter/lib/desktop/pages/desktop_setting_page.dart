@@ -22,17 +22,22 @@ import 'package:flutter_hbb/models/server_model.dart';
 import 'package:flutter_hbb/models/shortcut_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:get/get.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:provider/provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:url_launcher/url_launcher_string.dart';
+import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/dialog.dart';
 import '../../common/widgets/login.dart';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
+import '../widgets/custom_verification_code.dart';
+import '../widgets/network_dialog.dart';
 import 'mac_workspace_style.dart';
 
 part 'mac_settings_window.dart';
+part 'desktop_verification.dart';
 
 const double _kTabWidth = 200;
 const double _kTabHeight = 42;
@@ -89,7 +94,14 @@ class DesktopSettingPage extends StatefulWidget {
     SettingsTabKey.about,
   ];
 
-  DesktopSettingPage({Key? key, required this.initialTabkey}) : super(key: key);
+  final bool _compact;
+
+  DesktopSettingPage({Key? key, required this.initialTabkey})
+      : _compact = false,
+        super(key: key);
+
+  const DesktopSettingPage._detail({super.key, required this.initialTabkey})
+      : _compact = true;
 
   @override
   State<DesktopSettingPage> createState() =>
@@ -249,7 +261,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
           children.add(const _Printer());
           break;
         case SettingsTabKey.about:
-          children.add(const _About());
+          children.add(_About(compact: widget._compact));
           break;
       }
     }
@@ -282,6 +294,7 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
   @override
   Widget build(BuildContext context) {
     super.build(context);
+    if (widget._compact) return _compactDetails();
     return Scaffold(
       backgroundColor: Theme.of(context).colorScheme.background,
       body: _buildBlock(
@@ -309,6 +322,50 @@ class _DesktopSettingPageState extends State<DesktopSettingPage>
         ],
       ),
     );
+  }
+
+  Widget _compactDetails() {
+    final tabs = _settingTabs();
+    return _buildBlock(children: [
+      Expanded(
+        child: Column(children: [
+          Obx(() {
+            final current = tabs.firstWhere((tab) => tab.key == selectedTab.value);
+            return PopupMenuButton<SettingsTabKey>(
+              tooltip: translate('Advanced settings'),
+              color: Colors.white,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+              initialValue: current.key,
+              onSelected: (key) => controller.jumpToPage(
+                  tabs.indexWhere((tab) => tab.key == key)),
+              itemBuilder: (_) => [
+                for (final tab in tabs)
+                  PopupMenuItem(
+                      value: tab.key,
+                      height: 32,
+                      child: macLabel(tab.label, size: 13)),
+              ],
+              child: SizedBox(
+                height: 38,
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(current.selected, size: 17, color: macBlue),
+                  const SizedBox(width: 6),
+                  macLabel(current.label, size: 13, weight: FontWeight.w600),
+                  const Icon(Icons.expand_more, size: 16, color: Colors.black54),
+                ]),
+              ),
+            );
+          }),
+          const Divider(height: 1, color: macLine),
+          Expanded(
+            child: PageView(
+                controller: controller,
+                physics: const NeverScrollableScrollPhysics(),
+                children: _children()),
+          ),
+        ]),
+      ),
+    ]);
   }
 
   Widget _header(BuildContext context) {
@@ -1316,33 +1373,48 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
             kUsePermanentPassword,
             kUseBothPasswords,
           ];
-          List<String> passwordValues = [
-            translate('Use one-time password'),
-            translate('Use permanent password'),
-            translate('Use both passwords'),
-          ];
+          final desktopVerification = isMacOS || isWindows;
+          final passwordValues = desktopVerification
+              ? [
+                  for (final key in passwordKeys)
+                    translate(_verificationMethods[key]!)
+                ]
+              : [
+                  translate('Use one-time password'),
+                  translate('Use permanent password'),
+                  translate('Use both passwords'),
+                ];
           bool tmpEnabled = model.verificationMethod != kUsePermanentPassword;
           bool permEnabled = model.verificationMethod != kUseTemporaryPassword;
           String currentValue =
               passwordValues[passwordKeys.indexOf(model.verificationMethod)];
+          final methodLocked = locked ||
+              (desktopVerification && isOptionFixed(kOptionVerificationMethod));
           List<Widget> radios = passwordValues
               .map((value) => _Radio<String>(
                     context,
                     value: value,
                     groupValue: currentValue,
                     label: value,
-                    onChanged: locked
+                    onChanged: methodLocked
                         ? null
                         : ((value) async {
+                            final method =
+                                passwordKeys[passwordValues.indexOf(value)];
                             callback() async {
-                              await model.setVerificationMethod(
-                                  passwordKeys[passwordValues.indexOf(value)]);
+                              await model.setVerificationMethod(method);
                               await model.updatePasswordModel();
                             }
 
-                            if (value ==
-                                    passwordValues[passwordKeys
-                                        .indexOf(kUsePermanentPassword)] &&
+                            if (desktopVerification) {
+                              _withVerificationAccess(context, !locked, () async {
+                                if (await _prepareVerificationMethod(context, method)) {
+                                  await callback();
+                                }
+                              });
+                              return;
+                            }
+                            if (method == kUsePermanentPassword &&
                                 (await bind.mainGetCommon(
                                         key: "permanent-password-set")) !=
                                     "true") {
@@ -1423,7 +1495,9 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           ];
           final modeValues = [
             translate('Accept sessions via password'),
-            translate('Accept sessions via click'),
+            translate(desktopVerification
+                ? 'Accept via click'
+                : 'Accept sessions via click'),
             translate('Accept sessions via both'),
           ];
           var modeInitialKey = model.approveMode;
@@ -1433,13 +1507,28 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
           final usePassword = model.approveMode != 'click';
 
           final isApproveModeFixed = isOptionFixed(kOptionApproveMode);
-          return _Card(title: 'Password', children: [
+          final title = desktopVerification ? 'Verification method' : 'Password';
+          return _Card(title: title, children: [
             ComboBox(
               enabled: !locked && !isApproveModeFixed,
               keys: modeKeys,
               values: modeValues,
               initialKey: modeInitialKey,
-              onChanged: (key) => model.setApproveMode(key),
+              onChanged: (key) {
+                if (!desktopVerification) {
+                  model.setApproveMode(key);
+                  return;
+                }
+                // Keep the saved selection until access and any code dialog are confirmed.
+                setState(() {});
+                _withVerificationAccess(context, !locked, () async {
+                  if (isOptionFixed(kOptionApproveMode) ||
+                      (_needsCustomCodeForApproval(key) &&
+                          !await _ensureCustomCode(context))) return;
+                  await model.setApproveMode(key);
+                  await model.updatePasswordModel();
+                });
+              },
             ).marginOnly(left: _kContentHMargin),
             if (usePassword) radios[0],
             if (usePassword)
@@ -1454,9 +1543,17 @@ class _SafetyState extends State<_Safety> with AutomaticKeepAliveClientMixin {
                   enabled: tmpEnabled && !locked),
             if (usePassword) numericOneTimePassword,
             if (usePassword) radios[1],
-            if (usePassword && !isChangePermanentPasswordDisabled())
-              _SubButton('Set permanent password', setPasswordDialog,
-                  permEnabled && !locked),
+            if ((desktopVerification || usePassword) &&
+                !isChangePermanentPasswordDisabled())
+              _SubButton(
+                  desktopVerification
+                      ? 'Set custom verification code'
+                      : 'Set permanent password',
+                  desktopVerification
+                      ? () => editDesktopVerificationCode(context,
+                          unlocked: !locked)
+                      : setPasswordDialog,
+                  !locked && (desktopVerification || permEnabled)),
             // if (usePassword)
             //   hide_cm(!locked).marginOnly(left: _kContentHSubMargin - 6),
             if (usePassword) radios[2],
@@ -2614,18 +2711,37 @@ class __PrinterState extends State<_Printer> {
 }
 
 class _About extends StatefulWidget {
-  const _About({Key? key}) : super(key: key);
+  final bool compact;
+  const _About({Key? key, required this.compact}) : super(key: key);
 
   @override
   State<_About> createState() => _AboutState();
 }
 
 class _AboutState extends State<_About> {
+  Future<String> _packageVersion() async {
+    try {
+      final info = await PackageInfo.fromPlatform();
+      return info.buildNumber.isEmpty
+          ? info.version
+          : '${info.version} (${info.buildNumber})';
+    } catch (e) {
+      debugPrint('Could not read MiaoDesk version: $e');
+      return '—';
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final miaodesk = widget.compact &&
+        !isWeb &&
+        (isWindows || isMacOS) &&
+        !bind.isCustomClient();
     return futureBuilder(future: () async {
       final license = await bind.mainGetLicense();
-      final version = await bind.mainGetVersion();
+      final version = miaodesk
+          ? await _packageVersion()
+          : await bind.mainGetVersion();
       final buildDate = await bind.mainGetBuildDate();
       final fingerprint = await bind.mainGetFingerprint();
       final myId = await bind.mainGetMyId();
@@ -2642,11 +2758,16 @@ class _AboutState extends State<_About> {
       final buildDate = data['buildDate'].toString();
       final fingerprint = data['fingerprint'].toString();
       final myId = data['myId'].toString();
+      final title = miaodesk
+          ? (Localizations.localeOf(context).languageCode == 'zh'
+              ? '妙连 · MiaoDesk'
+              : 'MiaoDesk')
+          : translate('About RustDesk');
       const linkStyle = TextStyle(decoration: TextDecoration.underline);
       final scrollController = ScrollController();
       return SingleChildScrollView(
         controller: scrollController,
-        child: _Card(title: translate('About RustDesk'), children: [
+        child: _Card(title: title, children: [
           if (!isWeb && (isWindows || isMacOS) && !bind.isCustomClient())
             TextButton(
               onPressed: () => showMiaoDeskAbout(context),
@@ -2726,12 +2847,20 @@ class _AboutState extends State<_About> {
 
 //#region components
 
+Widget _settingsContent(Widget standard, WidgetBuilder compact) {
+  if (!isMacOS && !isWindows) return standard;
+  return Builder(builder: (context) =>
+      context.findAncestorWidgetOfExactType<MacSettingsWindow>() == null
+          ? standard
+          : compact(context));
+}
+
 // ignore: non_constant_identifier_names
 Widget _Card(
     {required String title,
     required List<Widget> children,
     List<Widget>? title_suffix}) {
-  return Row(
+  final standard = Row(
     children: [
       Flexible(
         child: SizedBox(
@@ -2761,6 +2890,28 @@ Widget _Card(
       ),
     ],
   );
+  return _settingsContent(standard, (_) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+      child: macPanel(
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 10, 12, 8),
+            child: Row(children: [
+              Expanded(child: macLabel(title, size: 13, weight: FontWeight.w600)),
+              ...?title_suffix,
+            ]),
+          ),
+          const Divider(height: 1, indent: 10, endIndent: 10),
+          for (final child in children)
+            Padding(
+                padding: const EdgeInsets.only(top: 4, right: 12),
+                child: child),
+          const SizedBox(height: 8),
+        ]),
+      ),
+    );
+  });
 }
 
 // ignore: non_constant_identifier_names
@@ -3105,12 +3256,21 @@ Widget _SubLabeledWidget(BuildContext context, String label, Widget child,
   ).marginOnly(left: _kContentHSubMargin);
 }
 
+void _unlockSettings(VoidCallback onUnlock) async {
+  final pin = bind.mainGetUnlockPin();
+  if (pin.isEmpty || isUnlockPinDisabled()) {
+    if (await callMainCheckSuperUserPermission()) onUnlock();
+  } else {
+    checkUnlockPinDialog(pin, onUnlock);
+  }
+}
+
 Widget _lock(
   bool locked,
   String label,
   Function() onUnlock,
 ) {
-  return Offstage(
+  final standard = Offstage(
       offstage: !locked,
       child: Row(
         children: [
@@ -3130,23 +3290,18 @@ Widget _lock(
                             ),
                             Text(translate(label)).marginOnly(left: 5),
                           ]).marginSymmetric(vertical: 2)),
-                  onPressed: () async {
-                    final unlockPin = bind.mainGetUnlockPin();
-                    if (unlockPin.isEmpty || isUnlockPinDisabled()) {
-                      bool checked = await callMainCheckSuperUserPermission();
-                      if (checked) {
-                        onUnlock();
-                      }
-                    } else {
-                      checkUnlockPinDialog(unlockPin, onUnlock);
-                    }
-                  },
+                  onPressed: () => _unlockSettings(onUnlock),
                 ).marginSymmetric(horizontal: 2, vertical: 4),
               ).marginOnly(left: _kCardLeftMargin),
             ).marginOnly(top: 10),
           ),
         ],
       ));
+  return _settingsContent(standard, (_) => locked
+      ? Padding(
+          padding: const EdgeInsets.fromLTRB(20, 12, 20, 0),
+          child: macButton(label, () => _unlockSettings(onUnlock)))
+      : const SizedBox.shrink());
 }
 
 _LabeledTextField(
@@ -3266,6 +3421,14 @@ class _ShortcutsConfigureRow extends StatelessWidget {
   Widget build(BuildContext context) {
     return InkWell(
       onTap: () {
+        if (isMacOS || isWindows) {
+          final window =
+              context.findAncestorStateOfType<_MacSettingsWindowState>();
+          if (window != null && window.tabs.containsKey('keyboard')) {
+            window._select('keyboard');
+            return;
+          }
+        }
         Navigator.of(context).push(MaterialPageRoute(
           builder: (_) => const DesktopKeyboardShortcutsPage(),
         ));
@@ -3314,9 +3477,12 @@ Future<void> changeSocks5Proxy() async {
   const String optionProxyUrl = "proxy-url";
   final isOptFixed = isOptionFixed(optionProxyUrl);
 
+  final compact = isMacOS || isWindows;
+  final labelWidth = compact ? 98.0 : 140.0;
   var isInProgress = false;
   await gFFI.dialogManager.show((setState, close, context) {
     submit() async {
+      if (compact && (isOptFixed || isInProgress)) return;
       setState(() {
         proxyMsg = '';
         isInProgress = true;
@@ -3350,9 +3516,7 @@ Future<void> changeSocks5Proxy() async {
       close();
     }
 
-    return CustomAlertDialog(
-      title: Text(translate('Socks5/Http(s) Proxy')),
-      content: ConstrainedBox(
+    final content = ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 500),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -3361,7 +3525,7 @@ Future<void> changeSocks5Proxy() async {
               children: [
                 if (!isMobile)
                   ConstrainedBox(
-                    constraints: const BoxConstraints(minWidth: 140),
+                    constraints: BoxConstraints(minWidth: labelWidth),
                     child: Align(
                         alignment: Alignment.centerRight,
                         child: Row(
@@ -3394,6 +3558,7 @@ Future<void> changeSocks5Proxy() async {
                           isMobile ? translate("default_proxy_tip") : null,
                       helperMaxLines: isMobile ? 3 : null,
                     ),
+                    onSubmitted: compact ? (_) => submit() : null,
                     controller: proxyController,
                     autofocus: true,
                     enabled: !isOptFixed,
@@ -3405,13 +3570,14 @@ Future<void> changeSocks5Proxy() async {
               children: [
                 if (!isMobile)
                   ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
+                      constraints: BoxConstraints(minWidth: labelWidth),
                       child: Text(
                         '${translate("Username")}:',
                         textAlign: TextAlign.right,
                       ).marginOnly(right: 10)),
                 Expanded(
                   child: TextField(
+                    onSubmitted: compact ? (_) => submit() : null,
                     controller: userController,
                     decoration: InputDecoration(
                       labelText: isMobile ? translate('Username') : null,
@@ -3425,7 +3591,7 @@ Future<void> changeSocks5Proxy() async {
               children: [
                 if (!isMobile)
                   ConstrainedBox(
-                      constraints: const BoxConstraints(minWidth: 140),
+                      constraints: BoxConstraints(minWidth: labelWidth),
                       child: Text(
                         '${translate("Password")}:',
                         textAlign: TextAlign.right,
@@ -3434,12 +3600,17 @@ Future<void> changeSocks5Proxy() async {
                   child: Obx(() => TextField(
                         obscureText: obscure.value,
                         decoration: InputDecoration(
+                            counterText: compact ? '' : null,
+                            suffixIconConstraints: compact
+                                ? const BoxConstraints.tightFor(width: 30, height: 26)
+                                : null,
                             labelText: isMobile ? translate('Password') : null,
                             suffixIcon: IconButton(
                                 onPressed: () => obscure.value = !obscure.value,
                                 icon: Icon(obscure.value
                                     ? Icons.visibility_off
                                     : Icons.visibility))),
+                        onSubmitted: compact ? (_) => submit() : null,
                         controller: pwdController,
                         enabled: !isOptFixed,
                         maxLength: bind.mainMaxEncryptLen(),
@@ -3452,7 +3623,19 @@ Future<void> changeSocks5Proxy() async {
               const LinearProgressIndicator().marginOnly(top: 8),
           ],
         ),
-      ),
+      );
+    if (compact) {
+      return DesktopNetworkDialog(
+        title: translate('Socks5/Http(s) Proxy'),
+        content: content,
+        onCancel: close,
+        onSave: isOptFixed ? null : submit,
+        saving: isInProgress,
+      );
+    }
+    return CustomAlertDialog(
+      title: Text(translate('Socks5/Http(s) Proxy')),
+      content: content,
       actions: [
         dialogButton('Cancel', onPressed: close, isOutline: true),
         if (!isOptFixed) dialogButton('OK', onPressed: submit),

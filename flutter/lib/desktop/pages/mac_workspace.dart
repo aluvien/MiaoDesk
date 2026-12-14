@@ -1,5 +1,80 @@
 part of 'desktop_home_page.dart';
 
+const workspaceCloseKey = 'workspace-close-action';
+
+String workspaceCloseAction(String saved,
+    {required bool windows, required bool hasStatusMenu}) {
+  if (windows) return saved == 'minimize' ? 'minimize' : '';
+  return hasStatusMenu && saved != 'quit' ? '' : 'quit';
+}
+
+String get workspaceQuitLabel => switch (translate('Quit')) {
+      '退出' => translate('Verification code') == '驗證碼' ? '退出主程式' : '退出主程序',
+      'Quit' => 'Quit the application',
+      final other => other,
+    };
+
+Future<bool> confirmWorkspaceQuit(BuildContext context) async {
+  final quit = translate('Quit');
+  final message = switch (quit) {
+    '退出' => translate('Verification code') == '驗證碼'
+        ? '退出後將無法遠端控制此裝置，是否繼續？'
+        : '退出后将无法远控此设备，是否继续退出？',
+    _ => 'Quitting will stop remote access to this Mac. Do you want to quit?',
+  };
+  return await showMiaoDesktopDialog<bool>(context,
+          builder: (dialog) => MiaoDesktopDialog(
+                title: quit == '退出' ? '退出妙连' : '$quit $appDisplayName',
+                content: Text(message),
+                actions: [
+                  MiaoDesktopDialogButton(
+                      label: translate('Cancel'),
+                      autofocus: true,
+                      onPressed: () => Navigator.pop(dialog, false)),
+                  MiaoDesktopDialogButton(
+                      label: quit,
+                      primary: true,
+                      onPressed: () => Navigator.pop(dialog, true)),
+                ],
+              )) ==
+      true;
+}
+
+Future<void> _installMacStatusMenu() async {
+  const channel = MethodChannel('me.aluvien.miaodesk/status-menu');
+  channel.setMethodCallHandler((call) async {
+    switch (call.method) {
+      case 'show':
+        await windowOnTop(null);
+        break;
+      case 'security':
+        await MacSettingsWindow.open(SettingsTabKey.safety);
+        break;
+    }
+  });
+  try {
+    final zh = WidgetsBinding.instance.platformDispatcher.locale.languageCode == 'zh';
+    final installed = await channel.invokeMethod<bool>('install', {
+      'show': zh ? '显示主界面' : 'Show main window',
+      if (DesktopSettingPage.tabKeys.contains(SettingsTabKey.safety))
+        'security': zh ? '安全设置…' : 'Security settings…',
+      'help': translate('Help and feedback'),
+      'quit': translate('Quit'),
+    });
+    if (installed == true) {
+      DesktopHomePage.hasStatusMenu = true;
+      return;
+    }
+  } on PlatformException catch (e) {
+    debugPrint('Cannot install macOS status menu: $e');
+  } on MissingPluginException catch (e) {
+    debugPrint('Missing macOS status menu: $e');
+  }
+  // Without a way back to the main window, preserve the original close behavior.
+  channel.setMethodCallHandler(null);
+  rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
+}
+
 class _MacWorkspace extends StatefulWidget {
   const _MacWorkspace(
       {required this.host, required this.page, required this.favorites});
@@ -35,7 +110,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
     super.didUpdateWidget(oldWidget);
     if (widget.page != oldWidget.page) {
       reveal = false;
-      if (page == HomeDestination.favorites) _reloadFavorites();
+      if (page == HomeDestination.favorites || page == HomeDestination.assist) {
+        _reloadFavorites();
+      }
     }
   }
 
@@ -99,10 +176,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                           EdgeInsets.only(left: narrow ? 18 : 32, right: 8),
                       child: Row(children: [
                         Expanded(
-                            child: _drag(Align(
-                                alignment: Alignment.centerLeft,
-                                child: macLabel(title,
-                                    weight: FontWeight.w600, size: 15)))),
+                            child: _drag(Row(children: [
+                          Flexible(
+                              child: macLabel(title,
+                                  weight: FontWeight.w600, size: 15)),
+                          if (page == HomeDestination.devices)
+                            macTool(Icons.tune, 'Manage devices',
+                                () => _go(HomeDestination.manage),
+                                size: 16),
+                        ]))),
                         _tools(),
                         if (isWindows && !kUseCompatibleUiMode) ...[
                           const SizedBox(width: 12),
@@ -232,13 +314,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
           padding: const EdgeInsets.symmetric(horizontal: 2.5),
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
             macTool(Icons.filter_none_rounded, 'Wireless second screen', () => _popover(0)),
-            macTool(Icons.notifications_none_rounded, 'Notifications',
-                () => _popover(1),
+            macTool(Icons.notifications_none_rounded, 'Message center',
+                () => DesktopMessageCenter.open(context),
                 size: 21),
             macTool(Icons.account_circle_outlined, 'Account',
                 bind.isDisableAccount() ? null : () => _popover(2),
                 size: 20),
-            macTool(Icons.menu_rounded, 'Menu', () => _popover(3), size: 20),
+            macTool(Icons.menu_rounded, 'More', () => _popover(3), size: 20),
           ]))));
 
   void _popover(int index) {
@@ -309,7 +391,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                 action('Layout direction',
                                     Icons.screen_rotation_outlined, null)
                               ] else if (index == 1) ...[
-                                macLabel('Notifications',
+                                macLabel('Status',
                                     weight: FontWeight.w600),
                                 const Divider(),
                                 const OnlineStatusWidget(),
@@ -345,17 +427,17 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                     'Security lock', Icons.lock_outline, null),
                                 if (settings)
                                   action('Settings', Icons.settings_outlined,
-                                      DesktopTabPage.onAddSetting),
+                                      MacSettingsWindow.openDefault),
+                                action('Status', Icons.sensors_rounded,
+                                    () => _popover(1)),
                                 action('Help and feedback', Icons.help_outline,
-                                    null),
+                                    () => openMiaoDeskFeedback(context)),
                                 action('Online support',
                                     Icons.headset_mic_outlined, null),
                                 action(
                                     'About',
                                     Icons.info_outline,
                                     () => showMiaoDeskAbout(context)),
-                                action('Manage devices', Icons.devices_outlined,
-                                    () => _go(HomeDestination.manage)),
                                 const Divider(height: 9),
                                 action('Check for updates',
                                     Icons.arrow_circle_up_outlined, () {
@@ -367,16 +449,27 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
         });
   }
 
-  List<Peer> _peers({bool favorites = false}) {
+  List<Peer> _peers({bool favorites = false, bool includePending = false}) {
     final visible = gFFI.peerTabModel.isVisibleEnabled;
     final seen = <String>{trimID(gFFI.serverModel.serverId.text)};
-    return [
+    final peers = [
       if (widget.favorites) ...gFFI.favoritePeersModel.peers,
       if (!favorites && visible[PeerTabIndex.recent.index])
         ...gFFI.recentPeersModel.peers,
       if (!favorites && visible[PeerTabIndex.lan.index])
         ...gFFI.lanPeersModel.peers,
     ].where((p) => p.id.isNotEmpty && seen.add(p.id)).toList();
+    if (favorites) {
+      peers.removeWhere((peer) => !storedFavorites.contains(peer.id));
+    }
+    if (widget.favorites && (favorites || includePending)) {
+      for (final id in storedFavorites) {
+        if (id.isNotEmpty && seen.add(id)) {
+          peers.add(Peer.fromJson({'id': id, 'alias': _pendingName(id)}));
+        }
+      }
+    }
+    return peers;
   }
 
   String _name(Peer p) {
@@ -391,16 +484,12 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
   List<Widget> _devices() {
     if (page == HomeDestination.favorites) {
       final peers = _peers(favorites: true);
-      for (final id in storedFavorites) {
-        if (!peers.any((p) => p.id == id)) {
-          peers.add(Peer.fromJson({'id': id, 'alias': _pendingName(id)}));
-        }
-      }
       return [
         Align(
             alignment: Alignment.centerRight,
-            child: macButton('Add favorite device', () => _favorite(),
-                width: 120)),
+            child: ConstrainedBox(
+                constraints: const BoxConstraints(minWidth: 120, minHeight: 24),
+                child: macButton('Add favorite device', () => _favorite()))),
         const SizedBox(height: 10),
         for (final peer in peers) _device(peer, favorite: true),
         if (peers.isEmpty)
@@ -503,33 +592,57 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                       child: macLabel('This device', size: 11, color: macBlue)),
               ])),
               if (favorite && peer != null) ...[
-                macButton('Connect', () => connect(context, peer.id),
-                    width: 72),
-                PopupMenuButton<int>(
-                    icon: const Icon(Icons.more_horiz,
-                        size: 19, color: Colors.black38),
-                    onSelected: (i) => i == 0 ? _favorite(peer) : _remove(peer),
-                    itemBuilder: (_) => [
-                          PopupMenuItem(value: 0, child: macLabel('Edit')),
-                          PopupMenuItem(value: 1, child: macLabel('Remove'))
-                        ]),
+                ConstrainedBox(
+                    constraints: const BoxConstraints(minWidth: 72, minHeight: 22),
+                    child: macButton('Connect', () => connect(context, peer.id))),
+                SizedBox(
+                    width: 42,
+                    child: PopupMenuButton<int>(
+                        tooltip: translate('More'),
+                        position: PopupMenuPosition.under,
+                        padding: EdgeInsets.zero,
+                        color: Colors.white,
+                        shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(9)),
+                        icon: const Icon(Icons.more_horiz,
+                            size: 19, color: Colors.black38),
+                        onSelected: (i) =>
+                            i == 0 ? _favorite(peer) : _remove(peer),
+                        itemBuilder: (_) => [
+                              PopupMenuItem(
+                                  value: 0,
+                                  height: 30,
+                                  child: macLabel('Edit', size: 13)),
+                              PopupMenuItem(
+                                  value: 1,
+                                  height: 30,
+                                  child: macLabel('Remove from Favorites',
+                                      size: 13, color: Colors.red.shade700))
+                            ])),
               ] else ...[
                 macTool(Icons.info_outline, 'Details', () {
                   if (peer == null) {
                     _go(HomeDestination.assist);
                     return;
                   }
-                  showDialog<void>(
-                      context: context,
-                      builder: (dialog) => AlertDialog(
-                              title: Text(name),
-                              content: Text('${peer.platform} · ${peer.id}'),
+                  showMiaoDesktopDialog<void>(context,
+                      builder: (dialog) => MiaoDesktopDialog(
+                              title: name,
+                              content: SelectableText([
+                                if (peer.platform.isNotEmpty) peer.platform,
+                                peer.id,
+                              ].join(' · ')),
                               actions: [
-                                macButton('Close', () => Navigator.pop(dialog)),
-                                macButton('Connect', () {
-                                  Navigator.pop(dialog);
-                                  connect(context, peer.id);
-                                }),
+                                MiaoDesktopDialogButton(
+                                    label: translate('Close'),
+                                    onPressed: () => Navigator.pop(dialog)),
+                                MiaoDesktopDialogButton(
+                                    label: translate('Connect'),
+                                    primary: true,
+                                    onPressed: () {
+                                      Navigator.pop(dialog);
+                                      connect(context, peer.id);
+                                    }),
                               ]));
                 }),
                 const SizedBox(width: 38),
@@ -553,13 +666,18 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
   String _pendingName(String id) =>
       bind.mainGetLocalOption(key: 'mac-favorite-alias-$id');
   Future<void> _remove(Peer peer) async {
-    final ok = await showDialog<bool>(
-        context: context,
-        builder: (dialog) => AlertDialog(
-                title: Text('${translate("Remove")} · ${_name(peer)}?'),
+    final ok = await showMiaoDesktopDialog<bool>(context,
+        builder: (dialog) => MiaoDesktopDialog(
+                title: translate('Remove from Favorites'),
+                content: Text(_name(peer)),
                 actions: [
-                  macButton('Cancel', () => Navigator.pop(dialog)),
-                  macButton('Remove', () => Navigator.pop(dialog, true))
+                  MiaoDesktopDialogButton(
+                      label: translate('Cancel'),
+                      autofocus: true,
+                      onPressed: () => Navigator.pop(dialog)),
+                  MiaoDesktopDialogButton(
+                      label: translate('Remove'),
+                      onPressed: () => Navigator.pop(dialog, true))
                 ]));
     if (ok != true || !mounted) return;
     final ids = (await bind.mainGetFav()).toList()..remove(peer.id);
@@ -571,121 +689,73 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
   }
 
   Future<void> _favorite([Peer? peer]) async {
-    String input = peer?.id ?? '', alias = peer?.alias ?? '';
-    if (peer != null && alias.isEmpty) alias = _pendingName(peer.id);
-    final accepted = await showDialog<bool>(
-        context: context,
-        barrierColor: Colors.black.withOpacity(.19),
-        builder: (dialog) => StatefulBuilder(builder: (context, refresh) {
-              final id = trimID(input);
-              final valid = RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(id) &&
-                  id != trimID(gFFI.serverModel.serverId.text);
-              Widget field(
-                      String name, String hint, ValueChanged<String>? change,
-                      {String? value}) =>
-                  SizedBox(
-                      height: 57,
-                      child: Row(children: [
-                        Expanded(child: macLabel(name, size: 13)),
-                        Expanded(
-                            flex: 1,
-                            child: TextFormField(
-                                initialValue: value,
-                                autofocus:
-                                    name == 'Partner device ID' && peer == null,
-                                enabled: change != null,
-                                onChanged: change,
-                                style: const TextStyle(fontSize: 13),
-                                decoration: InputDecoration(
-                                    hintText: translate(hint),
-                                    isDense: true,
-                                    filled: true,
-                                    fillColor: change == null
-                                        ? const Color(0xffeeeeee)
-                                        : Colors.white,
-                                    contentPadding: const EdgeInsets.all(7),
-                                    border: OutlineInputBorder(
-                                        borderRadius:
-                                            BorderRadius.circular(5))))),
-                      ]));
-              return Dialog(
-                  backgroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16)),
-                  child: SizedBox(
-                      width: 496,
-                      child: SingleChildScrollView(
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                macLabel(
-                                    peer == null
-                                        ? 'Add favorite device'
-                                        : 'Edit',
-                                    size: 17,
-                                    weight: FontWeight.bold),
-                                const SizedBox(height: 36),
-                                macPanel(
-                                    Column(children: [
-                                      field(
-                                          'Partner device ID',
-                                          'Enter partner device ID',
-                                          peer == null
-                                              ? (v) => refresh(() => input = v)
-                                              : null,
-                                          value: peer?.id),
-                                      const Divider(height: 1),
-                                      field(
-                                          'Device verification code (optional)',
-                                          'Verification code is not saved',
-                                          null),
-                                      const Divider(height: 1),
-                                      field('Note name (optional)',
-                                          'Enter a name', (v) => alias = v,
-                                          value: alias),
-                                    ]),
-                                    padding: const EdgeInsets.symmetric(
-                                        horizontal: 10)),
-                                const SizedBox(height: 18),
-                                const Divider(height: 1),
-                                const SizedBox(height: 17),
-                                Row(
-                                    mainAxisAlignment: MainAxisAlignment.end,
-                                    children: [
-                                      macButton(
-                                          'Cancel', () => Navigator.pop(dialog),
-                                          width: 72),
-                                      const SizedBox(width: 8),
-                                      macButton(
-                                          peer == null ? 'Add' : 'Save',
-                                          valid
-                                              ? () =>
-                                                  Navigator.pop(dialog, true)
-                                              : null,
-                                          width: 72),
-                                    ]),
-                              ]))));
+    final alias = peer == null
+        ? ''
+        : peer.alias.isEmpty
+            ? _pendingName(peer.id)
+            : peer.alias;
+    await showMiaoDesktopDialog<void>(context,
+        builder: (_) => FavoriteDeviceDialog(
+            localId: gFFI.serverModel.serverId.text,
+            favorites: storedFavorites,
+            deviceId: peer?.id,
+            alias: alias,
+            save: (id, name) async {
+              final ids = await bind.mainGetFav();
+              if (!mounted) return 'Failed';
+              if (peer == null && ids.contains(id)) return 'Already exists';
+              if (peer != null && !ids.contains(id)) return 'Failed';
+              if (id == trimID(gFFI.serverModel.serverId.text)) {
+                return 'Local device ID';
+              }
+              // LAN discovery alone does not create a persistent peer profile.
+              final profile = bind.mainGetPeerSync(id: id);
+              final known = profile.isNotEmpty &&
+                  (jsonDecode(profile)["info"]?["platform"] as String? ?? "")
+                      .isNotEmpty;
+              if (known && (name.isNotEmpty || peer != null)) {
+                await bind.mainSetPeerAlias(id: id, alias: name);
+              }
+              await bind.mainSetLocalOption(
+                  key: 'mac-favorite-alias-$id', value: known ? '' : name);
+              if (peer == null) await bind.mainStoreFav(favs: [...ids, id]);
+              await bind.mainLoadFavPeers();
+              await _reloadFavorites();
+              return null;
             }));
-    if (accepted != true || !mounted) return;
-    final id = trimID(input);
-    final ids = await bind.mainGetFav();
-    if (!ids.contains(id)) await bind.mainStoreFav(favs: [...ids, id]);
-    // A peer without platform metadata is not yet persisted by the session layer.
-    final known = _peers().any((p) => p.id == id);
-    if (known && (alias.trim().isNotEmpty || peer != null)) {
-      await bind.mainSetPeerAlias(id: id, alias: alias.trim());
-    }
-    await bind.mainSetLocalOption(
-        key: 'mac-favorite-alias-$id', value: known ? '' : alias.trim());
-    bind.mainLoadFavPeers();
-    await _reloadFavorites();
+  }
+
+  PopupMenuItem<String> _partnerItem(Peer peer) {
+    final name = _name(peer);
+    final id = formatID(peer.id);
+    return PopupMenuItem(
+        value: peer.id,
+        height: 42,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: Row(children: [
+          AppleDeviceBadge(platform: peer.platform, size: 24),
+          const SizedBox(width: 8),
+          Expanded(
+              child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(name == peer.id ? id : name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13)),
+                if (name != peer.id)
+                  Text(id,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11, color: Colors.black54)),
+              ])),
+        ]));
   }
 
   List<Widget> _assistance() {
     final server = gFFI.serverModel;
-    void security() =>
-        MacSettingsWindow.open(SettingsTabKey.safety);
+    final partners = _peers(includePending: true);
     final edit =
         settings && DesktopSettingPage.tabKeys.contains(SettingsTabKey.safety);
     return [
@@ -699,41 +769,45 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                 code.isNotEmpty &&
                 code != '-';
             final id = server.serverId.text;
-            final method = server.approveMode == 'click'
-                ? 'Accept via click'
-                : server.verificationMethod == kUsePermanentPassword
-                    ? 'Use a permanent password only'
-                    : server.verificationMethod == kUseTemporaryPassword
-                        ? 'Use a temporary code only'
-                        : 'Both verification methods';
+            final idReady = id.trim().isNotEmpty &&
+                id != translate('Generating ...') &&
+                id != '-' &&
+                id != '—';
+            final method = desktopVerificationLabel(
+                server.approveMode, server.verificationMethod);
             Widget credentials(String label, String value,
-                    {bool dropdown = false}) =>
-                Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      InkWell(
-                          onTap: dropdown
-                              ? (edit ? security : null)
-                              : () async {
-                                  await Clipboard.setData(
-                                      ClipboardData(text: id));
-                                  showToast(translate('Copied'));
-                                },
-                          child: Row(children: [
-                            Flexible(
-                                child: Text(translate(label),
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12))),
-                            if (dropdown)
-                              const Icon(Icons.unfold_more, size: 15)
-                          ])),
-                      const SizedBox(height: 7),
-                      FittedBox(
-                          fit: BoxFit.scaleDown,
-                          child: Text(value,
-                              style: heading.copyWith(fontSize: 23))),
-                    ]);
+                {bool dropdown = false}) {
+              final title = Row(children: [
+                Flexible(
+                    child: Text(translate(label),
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 12))),
+                if (dropdown) const Icon(Icons.unfold_more, size: 15)
+              ]);
+              final content = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (dropdown)
+                      DesktopVerificationMenu(enabled: edit, child: title)
+                    else
+                      title,
+                    const SizedBox(height: 7),
+                    FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(value,
+                            style: heading.copyWith(fontSize: 23))),
+                  ]);
+              if (dropdown || !idReady) return content;
+              return Tooltip(
+                  message: translate('Copy to clipboard'),
+                  child: InkWell(
+                      onTap: () async {
+                        await Clipboard.setData(ClipboardData(text: id));
+                        showToast(translate('Copied'));
+                      },
+                      child: content));
+            }
             return macPanel(
                 Column(children: [
                   Row(children: [
@@ -744,11 +818,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                         'Y') ...[
                       macLabel('Allow remote assistance', size: 13),
                       const SizedBox(width: 12),
-                      Obx(() => macSwitch(
-                          !widget.host.svcStopped.value,
-                          isOptionFixed(kOptionStopService)
-                              ? null
-                              : start_service)),
+                      Obx(() => desktopAssistanceSwitch(
+                          !widget.host.svcStopped.value, start_service)),
                     ],
                   ]),
                   const SizedBox(height: 20),
@@ -767,13 +838,16 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                         'One-time Password',
                         canCopy ? () => setState(() => reveal = !reveal) : null,
                         size: 17),
-                    macTool(Icons.settings_outlined, 'Settings',
-                        edit ? security : null,
+                    macTool(Icons.settings_outlined,
+                        'Set custom verification code',
+                        edit && !isChangePermanentPasswordDisabled()
+                            ? () => editDesktopVerificationCode(context)
+                            : null,
                         size: 17),
                     const SizedBox(width: 6),
                     macButton(
                         'Copy and share',
-                        id.isEmpty
+                        !idReady
                             ? null
                             : () async {
                                 await Clipboard.setData(ClipboardData(
@@ -823,14 +897,17 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(5)),
                           suffixIcon: PopupMenuButton<String>(
+                              enabled: partners.isNotEmpty,
+                              tooltip: translate('Partner device ID'),
                               icon: const Icon(Icons.expand_more, size: 16),
                               padding: EdgeInsets.zero,
-                              onSelected: (s) => target.text = s,
-                              itemBuilder: (_) => [
-                                    for (final p in _peers())
-                                      PopupMenuItem(
-                                          value: p.id, child: Text(_name(p)))
-                                  ])))),
+                              position: PopupMenuPosition.under,
+                              offset: const Offset(-134, 2),
+                              constraints: const BoxConstraints.tightFor(width: 224),
+                              shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9)),
+                              onSelected: (id) => target.text = formatID(id),
+                              itemBuilder: (_) => partners.map(_partnerItem).toList())))),
               const SizedBox(width: 36),
               ValueListenableBuilder<TextEditingValue>(
                   valueListenable: target,

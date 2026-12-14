@@ -58,6 +58,16 @@ bool isSpecialHoldDragActive = false;
 // Cache the last focal point to calculate deltas in special hold-drag mode.
 Offset _lastSpecialHoldDragFocalPoint = Offset.zero;
 
+// AccessibilityListener sends a second down/up pair for Android size-1
+// touches. Count only the replay when deciding whether two fingers tapped.
+class _ReplayedTwoFingerTap extends DoubleFinerTapGestureRecognizer {
+  _ReplayedTwoFingerTap({super.supportedDevices});
+
+  @override
+  bool isPointerAllowed(PointerDownEvent event) =>
+      event.size != 1 && super.isPointerAllowed(event);
+}
+
 class RawTouchGestureDetectorRegion extends StatefulWidget {
   final Widget child;
   final FFI ffi;
@@ -255,7 +265,7 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch) {
+    if (handleTouch && ffiModel.isPeerMobile) {
       await inputModel.tapUp(MouseButtons.left);
     }
   }
@@ -314,6 +324,12 @@ class _RawTouchGestureDetectorRegionState
 
     // mobile mouse mode or desktop touch screen
     final isMobileMouseMode = isMobile && !ffiModel.touchMode;
+    // A virtual mouse button can also receive an Android accessibility replay.
+    if (isMobileMouseMode && !isWeb &&
+        ffi.cursorModel.shouldBlock(
+            _doubleFinerTapPosition.dx, _doubleFinerTapPosition.dy)) {
+      return;
+    }
     // We can't use `d.localPosition` here because it's always (0, 0) on desktop.
     final isDesktopInRemoteRect = (isDesktop || isWebDesktop) &&
         ffi.cursorModel.isInRemoteRect(_doubleFinerTapPosition);
@@ -531,11 +547,15 @@ class _RawTouchGestureDetectorRegionState
         };
 
   makeGestures(BuildContext context) {
-    return <Type, GestureRecognizerFactory>{
+    // RawPointerMouseRegion already sends physical mouse clicks. They must
+    // not start a double tap or drag with the next finger on the screen.
+    final devices =
+        isMobile && !isWeb && !widget.isCamera ? kTouchBasedDeviceKinds : null;
+    final gestures = <Type, GestureRecognizerFactory>{
       // Official
       TapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<TapGestureRecognizer>(
-              () => TapGestureRecognizer(), (instance) {
+              () => TapGestureRecognizer(supportedDevices: devices), (instance) {
         instance
           ..onTapDown = onTapDown
           ..onTapUp = onTapUp
@@ -543,14 +563,16 @@ class _RawTouchGestureDetectorRegionState
       }),
       DoubleTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleTapGestureRecognizer>(
-              () => DoubleTapGestureRecognizer(), (instance) {
+              () => DoubleTapGestureRecognizer(supportedDevices: devices),
+              (instance) {
         instance
           ..onDoubleTapDown = onDoubleTapDown
           ..onDoubleTap = onDoubleTap;
       }),
       LongPressGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
-              () => LongPressGestureRecognizer(), (instance) {
+              () => LongPressGestureRecognizer(supportedDevices: devices),
+              (instance) {
         instance
           ..onLongPressDown = onLongPressDown
           ..onLongPressUp = onLongPressUp
@@ -560,7 +582,7 @@ class _RawTouchGestureDetectorRegionState
       // Customized
       HoldTapMoveGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<HoldTapMoveGestureRecognizer>(
-              () => HoldTapMoveGestureRecognizer(),
+              () => HoldTapMoveGestureRecognizer(supportedDevices: devices),
               (instance) => instance
                 ..onHoldDragStart = onHoldDragStart
                 ..onHoldDragUpdate = onHoldDragUpdate
@@ -568,14 +590,16 @@ class _RawTouchGestureDetectorRegionState
                 ..onHoldDragEnd = onHoldDragEnd),
       DoubleFinerTapGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<DoubleFinerTapGestureRecognizer>(
-              () => DoubleFinerTapGestureRecognizer(), (instance) {
+              () => DoubleFinerTapGestureRecognizer(supportedDevices: devices),
+              (instance) {
         instance
           ..onDoubleFinerTap = onDoubleFinerTap
           ..onDoubleFinerTapDown = onDoubleFinerTapDown;
       }),
       CustomTouchGestureRecognizer:
           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
-              () => CustomTouchGestureRecognizer(), (instance) {
+              () => CustomTouchGestureRecognizer(supportedDevices: devices),
+              (instance) {
         instance.onOneFingerPanStart =
             (DragStartDetails d) => onOneFingerPanStart(context, d);
         instance
@@ -588,6 +612,15 @@ class _RawTouchGestureDetectorRegionState
           ..onThreeFingerVerticalDragUpdate = onThreeFingerVerticalDragUpdate;
       }),
     };
+    if (context.findAncestorWidgetOfExactType<AccessibilityListener>() == null) {
+      return gestures;
+    }
+    final original = gestures.remove(DoubleFinerTapGestureRecognizer)!;
+    gestures[_ReplayedTwoFingerTap] =
+        GestureRecognizerFactoryWithHandlers<_ReplayedTwoFingerTap>(
+            () => _ReplayedTwoFingerTap(supportedDevices: devices),
+            original.initializer);
+    return gestures;
   }
 }
 
@@ -622,6 +655,7 @@ class RawPointerMouseRegion extends StatelessWidget {
         onPointerUp?.call(evt);
         inputModel.onPointUpImage(evt);
       },
+      onPointerCancel: inputModel.onPointCancelImage,
       onPointerMove: inputModel.onPointMoveImage,
       onPointerSignal: inputModel.onPointerSignalImage,
       onPointerPanZoomStart: inputModel.onPointerPanZoomStart,

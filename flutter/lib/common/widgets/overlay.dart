@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import '../../consts.dart';
 import '../../desktop/widgets/tabbar_widget.dart';
+import '../../mobile/session_metrics.dart' show sessionDelay;
 import '../../models/chat_model.dart';
 import '../../models/model.dart';
 import 'chat_page.dart';
@@ -74,8 +75,10 @@ class DraggableChatWindow extends StatelessWidget {
   }
 
   Widget _buildMobileAppBar(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final foreground = isIOS ? scheme.onSurface : Colors.white;
     return Container(
-      color: Theme.of(context).colorScheme.primary,
+      color: isIOS ? scheme.surface : scheme.primary,
       height: 50,
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -84,10 +87,10 @@ class DraggableChatWindow extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 15),
               child: Text(
                 translate("Chat"),
-                style: const TextStyle(
-                    color: Colors.white,
-                    fontFamily: 'WorkSans',
-                    fontWeight: FontWeight.bold,
+                style: TextStyle(
+                    color: foreground,
+                    fontFamily: isIOS ? null : 'WorkSans',
+                    fontWeight: isIOS ? FontWeight.w600 : FontWeight.bold,
                     fontSize: 20),
               )),
           Row(
@@ -97,18 +100,18 @@ class DraggableChatWindow extends StatelessWidget {
                   onPressed: () {
                     chatModel.hideChatWindowOverlay();
                   },
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.keyboard_arrow_down,
-                    color: Colors.white,
+                    color: foreground,
                   )),
               IconButton(
                   onPressed: () {
                     chatModel.hideChatWindowOverlay();
                     chatModel.hideChatIconOverlay();
                   },
-                  icon: const Icon(
+                  icon: Icon(
                     Icons.close,
-                    color: Colors.white,
+                    color: foreground,
                   ))
             ],
           )
@@ -596,11 +599,14 @@ class QualityMonitor extends StatelessWidget {
                     children: [
                       _row("Speed", qualityMonitorModel.data.speed ?? '-'),
                       _row("FPS", qualityMonitorModel.data.fps ?? '-'),
-                      // let delay be 0 if fps is 0
-                      _row(
-                          "Delay",
-                          "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
-                          rightColor: Colors.green),
+                      if (isMobile && !isWeb)
+                        _row(translate('Delay'),
+                            sessionDelay(qualityMonitorModel.data.delay))
+                      else
+                        _row(
+                            "Delay",
+                            "${qualityMonitorModel.data.delay == null ? '-' : (qualityMonitorModel.data.fps ?? "").replaceAll(' ', '').replaceAll('0', '').isEmpty ? 0 : qualityMonitorModel.data.delay}ms",
+                            rightColor: Colors.green),
                       _row("Target Bitrate",
                           "${qualityMonitorModel.data.targetBitrate ?? '-'}kb"),
                       _row(

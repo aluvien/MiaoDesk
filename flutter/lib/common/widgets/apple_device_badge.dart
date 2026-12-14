@@ -39,8 +39,12 @@ class AppleDeviceBadge extends StatelessWidget {
                 ? SizedBox.square(
                     dimension: size * .78,
                     child: Stack(children: [
-                      Icon(Icons.phone_iphone,
-                          color: Colors.white, size: size * .64),
+                      Icon(
+                          platform == 'iPadOS'
+                              ? Icons.tablet_mac
+                              : Icons.phone_iphone,
+                          color: Colors.white,
+                          size: size * .64),
                       Align(
                         alignment: Alignment.bottomRight,
                         child: SvgPicture.asset('assets/mac.svg',
@@ -97,4 +101,25 @@ class _DevicesPainter extends CustomPainter {
 
   @override
   bool shouldRepaint(_DevicesPainter oldDelegate) => color != oldDelegate.color;
+}
+
+IconData mobileDeviceIcon(String platform) {
+  switch (platform) {
+    case 'iPadOS':
+      return Icons.tablet_mac;
+    case 'iOS':
+      return Icons.phone_iphone;
+    case kPeerPlatformAndroid:
+      return Icons.phone_android_rounded;
+    case kPeerPlatformMacOS:
+    case 'macOS':
+    case 'Darwin':
+      return Icons.laptop_mac_rounded;
+    case kPeerPlatformLinux:
+      return Icons.terminal_rounded;
+    case kPeerPlatformWindows:
+      return Icons.desktop_windows_rounded;
+    default:
+      return Icons.devices_other_rounded;
+  }
 }

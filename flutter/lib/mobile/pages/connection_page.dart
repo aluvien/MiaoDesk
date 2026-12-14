@@ -1,6 +1,8 @@
 import 'dart:async';
 
 import 'package:auto_size_text_field/auto_size_text_field.dart';
+import 'package:flutter/cupertino.dart'
+    show CupertinoActivityIndicator, CupertinoButton, CupertinoTextField, OverlayVisibilityMode;
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/connection_page_title.dart';
@@ -50,6 +52,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Controller for the id input bar.
   final _idController = IDTextEditingController();
   final RxBool _idEmpty = true.obs;
+  bool _assistanceIdEdited = false;
+
+  bool get _nativeAssistance =>
+      (isIOS || isAndroid) && !isWeb && widget.assistanceOnly;
 
   final FocusNode _idFocusNode = FocusNode();
   final TextEditingController _idEditingController = TextEditingController();
@@ -64,7 +70,12 @@ class _ConnectionPageState extends State<ConnectionPage> {
   _ConnectionPageState() {
     if (!isWeb) _uniLinksSubscription = listenUniLinks();
     _idController.addListener(() {
-      _idEmpty.value = _idController.text.isEmpty;
+      if (_nativeAssistance) {
+        _assistanceIdEdited = true;
+        _idEmpty.value = _idController.id.isEmpty;
+      } else {
+        _idEmpty.value = _idController.text.isEmpty;
+      }
     });
     Get.put<IDTextEditingController>(_idController);
   }
@@ -75,8 +86,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
     _allPeersLoader.init(setState);
     _idFocusNode.addListener(onFocusChanged);
     if (_idController.text.isEmpty) {
+      final nativeAssistance = _nativeAssistance;
       WidgetsBinding.instance.addPostFrameCallback((_) async {
         final lastRemoteId = await bind.mainGetLastRemoteId();
+        if (nativeAssistance && (!mounted || _assistanceIdEdited)) return;
         if (lastRemoteId != _idController.id) {
           setState(() {
             _idController.id = lastRemoteId;
@@ -110,7 +123,10 @@ class _ConnectionPageState extends State<ConnectionPage> {
   }
 
   Widget _buildAssistancePage() {
-    if ((isIOS || isAndroid) && !isWeb) return _buildIosAssistancePage();
+    if (_nativeAssistance) {
+      return LayoutBuilder(
+          builder: (_, viewport) => _buildIosAssistancePage(viewport.maxHeight));
+    }
 
     final theme = Theme.of(context);
     final visibleTabs = Provider.of<PeerTabModel>(context).isVisibleEnabled;
@@ -197,7 +213,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
     );
   }
 
-  Widget _buildIosAssistancePage() {
+  Widget _buildIosAssistancePage(double viewportHeight) {
     final theme = Theme.of(context);
     final visibleTabs = Provider.of<PeerTabModel>(context).isVisibleEnabled;
     final showRecent = visibleTabs[PeerTabIndex.recent.index];
@@ -240,7 +256,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                     style: theme.textTheme.bodyLarge,
                   ),
                   const SizedBox(height: 8),
-                  _buildRemoteIDTextField(showConnectButton: false),
+                  _buildAssistanceField(viewportHeight),
                   const SizedBox(height: 36),
                   Obx(
                     () => ConstrainedBox(
@@ -251,11 +267,11 @@ class _ConnectionPageState extends State<ConnectionPage> {
                           foregroundColor: Colors.white,
                           disabledBackgroundColor:
                               theme.brightness == Brightness.dark
-                                  ? theme.colorScheme.surfaceContainerHighest
+                                  ? const Color(0xff253e64)
                                   : const Color(0xff9fbdff),
                           disabledForegroundColor:
                               theme.brightness == Brightness.dark
-                                  ? theme.colorScheme.onSurfaceVariant
+                                  ? const Color(0xffa9bad5)
                                   : const Color(0xffffffff),
                           elevation: 0,
                           shape: RoundedRectangleBorder(
@@ -332,6 +348,18 @@ class _ConnectionPageState extends State<ConnectionPage> {
     required String label,
     required PeerTabIndex tab,
   }) {
+    if (_nativeAssistance &&
+        isOptionFixed(kOptionPeerTabIndex) &&
+        gFFI.peerTabModel.currentTab != tab.index) {
+      return Tooltip(
+        message: "${translate('Settings')} · ${translate('Read-only')}",
+        child: TextButton.icon(
+          onPressed: null,
+          icon: const Icon(Icons.lock_outline, size: 14),
+          label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+      );
+    }
     return TextButton(
       onPressed: () {
         if ((isIOS || isAndroid) && !isWeb && widget.assistanceOnly) {
@@ -353,19 +381,27 @@ class _ConnectionPageState extends State<ConnectionPage> {
   /// Connects to the selected peer.
   void onConnect() {
     var id = _idController.id;
+    if (_nativeAssistance && id.isEmpty) return;
+    if (_nativeAssistance && _idFocusNode.hasFocus) {
+      _idFocusNode.unfocus();
+      FocusManager.instance.applyFocusChangesIfNeeded();
+    }
     connect(context, id);
   }
 
   void onFocusChanged() {
-    _idEmpty.value = _idEditingController.text.isEmpty;
+    _idEmpty.value = _nativeAssistance
+        ? _idController.id.isEmpty
+        : _idEditingController.text.isEmpty;
     if (_idFocusNode.hasFocus) {
       if (_allPeersLoader.needLoad) {
         _allPeersLoader.getAllPeers();
       }
 
-      final textLength = _idEditingController.value.text.length;
+      final field = _nativeAssistance ? _idController : _idEditingController;
+      final textLength = field.text.length;
       // Select all to facilitate removing text, just following the behavior of address input of chrome.
-      _idEditingController.selection =
+      field.selection =
           TextSelection(baseOffset: 0, extentOffset: textLength);
     }
   }
@@ -398,31 +434,109 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         color: Colors.white, fontWeight: FontWeight.bold))));
   }
 
+  Widget _buildAssistanceField(double viewportHeight) {
+    final theme = Theme.of(context);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      CupertinoTextField(
+        controller: _idController,
+        focusNode: _idFocusNode,
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 15),
+        decoration: BoxDecoration(
+          color: IosWorkspaceStyle.controlFill(context),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        placeholder: translate('Enter device ID'),
+        placeholderStyle: TextStyle(
+            color: IosWorkspaceStyle.secondaryText(context), fontSize: 16),
+        style: TextStyle(fontSize: 18, color: theme.colorScheme.onSurface),
+        keyboardType: TextInputType.visiblePassword,
+        autocorrect: false,
+        enableSuggestions: false,
+        inputFormatters: [IDTextInputFormatter()],
+        onSubmitted: (_) => onConnect(),
+        suffixMode: OverlayVisibilityMode.editing,
+        suffix: CupertinoButton(
+          padding: EdgeInsets.zero,
+          onPressed: _idController.clear,
+          child: Icon(Icons.cancel,
+              size: 19,
+              color: IosWorkspaceStyle.secondaryText(context),
+              semanticLabel: translate('Clear')),
+        ),
+      ),
+      // Keep the label and the explicit start button clear of search results.
+      ListenableBuilder(
+        listenable: Listenable.merge([_idFocusNode, _idController]),
+        builder: (context, _) {
+          if (!_idFocusNode.hasFocus || _idController.id.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          if (_allPeersLoader.peers.isEmpty && !_allPeersLoader.isPeersLoaded) {
+            return const Padding(
+                padding: EdgeInsets.all(12),
+                child: CupertinoActivityIndicator());
+          }
+          final query = int.tryParse(_idController.id) == null
+              ? _idController.text.toLowerCase()
+              : _idController.id;
+          final matches = _allPeersLoader.peers
+              .where((peer) =>
+                  peer.id.toLowerCase().contains(query) ||
+                  peer.username.toLowerCase().contains(query) ||
+                  peer.hostname.toLowerCase().contains(query) ||
+                  peer.alias.toLowerCase().contains(query))
+              .toList();
+          _allPeersLoader.queryOnlines(matches);
+          if (matches.isEmpty) return const SizedBox.shrink();
+          return TextFieldTapRegion(
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                  maxHeight: (viewportHeight * .30).clamp(78.0, 192.0)),
+              child: ListView.separated(
+                primary: false,
+                shrinkWrap: true,
+                padding: const EdgeInsets.only(top: 4),
+                itemCount: matches.length,
+                separatorBuilder: (_, __) => Divider(
+                    height: 1,
+                    indent: 12,
+                    color: IosWorkspaceStyle.divider(context)),
+                itemBuilder: (context, i) {
+                  final peer = matches[i];
+                  return AutocompletePeerTile(
+                    peer: peer,
+                    onSelect: () {
+                      _idFocusNode.unfocus();
+                      _idController.id = peer.id;
+                    },
+                  );
+                },
+              ),
+            ),
+          );
+        },
+      ),
+    ]);
+  }
+
   /// UI for the remote ID TextField.
   /// Search for a peer and connect to it if the id exists.
   Widget _buildRemoteIDTextField({bool showConnectButton = true}) {
-    final iosAssistance = (isIOS || isAndroid) && !isWeb && widget.assistanceOnly;
     final w = Container(
-      height: iosAssistance ? null : (widget.assistanceOnly ? null : 84),
-      constraints: iosAssistance
-          ? const BoxConstraints(minHeight: 52)
-          : (widget.assistanceOnly
-              ? const BoxConstraints(minHeight: 84)
-              : null),
+      height: widget.assistanceOnly ? null : 84,
+      constraints: widget.assistanceOnly
+          ? const BoxConstraints(minHeight: 84)
+          : null,
       child: Padding(
-        padding: EdgeInsets.symmetric(
-            vertical: iosAssistance ? 0 : 8, horizontal: iosAssistance ? 0 : 2),
+        padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 2),
         child: Ink(
           decoration: BoxDecoration(
-            color: iosAssistance
-                ? IosWorkspaceStyle.controlFill(context)
-                : widget.assistanceOnly
-                    ? (Theme.of(context).brightness == Brightness.dark
-                        ? Theme.of(context).colorScheme.surface
-                        : const Color(0xfff0f5ff))
-                    : Theme.of(context).cardColor,
-            borderRadius:
-                BorderRadius.all(Radius.circular(iosAssistance ? 12 : 13)),
+            color: widget.assistanceOnly
+                ? (Theme.of(context).brightness == Brightness.dark
+                    ? Theme.of(context).colorScheme.surface
+                    : const Color(0xfff0f5ff))
+                : Theme.of(context).cardColor,
+            borderRadius: const BorderRadius.all(Radius.circular(13)),
           ),
           child: Row(
             children: <Widget>[
@@ -430,11 +544,8 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 child: Container(
                   padding: const EdgeInsets.only(left: 16, right: 16),
                   child: RawAutocomplete<Peer>(
-                    optionsViewOpenDirection: iosAssistance
-                        ? OptionsViewOpenDirection.up
-                        : OptionsViewOpenDirection.down,
                     optionsBuilder: (TextEditingValue textEditingValue) {
-                      if (textEditingValue.text == '') {
+                      if (textEditingValue.text.isEmpty) {
                         _autocompleteOpts = const Iterable<Peer>.empty();
                       } else if (_allPeersLoader.peers.isEmpty &&
                           !_allPeersLoader.isPeersLoaded) {
@@ -500,33 +611,14 @@ class _ConnectionPageState extends State<ConnectionPage> {
                         onChanged: (String text) {
                           _idController.id = text;
                         },
-                        style: iosAssistance
-                            ? TextStyle(
-                                fontSize: 18,
-                                fontWeight: FontWeight.normal,
-                                color: Theme.of(context).colorScheme.onSurface,
-                              )
-                            : const TextStyle(
-                                fontFamily: 'WorkSans',
-                                fontWeight: FontWeight.bold,
-                                fontSize: 30,
-                                color: MyTheme.idColor,
-                              ),
+                        style: const TextStyle(
+                          fontFamily: 'WorkSans',
+                          fontWeight: FontWeight.bold,
+                          fontSize: 30,
+                          color: MyTheme.idColor,
+                        ),
                         decoration: InputDecoration(
-                          labelText:
-                              iosAssistance ? null : translate('Remote ID'),
-                          hintText: iosAssistance
-                              ? translate('Enter device ID')
-                              : null,
-                          hintStyle: iosAssistance
-                              ? TextStyle(
-                                  color:
-                                      IosWorkspaceStyle.secondaryText(context),
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.normal,
-                                )
-                              : null,
-                          // hintText: 'Enter your remote ID',
+                          labelText: translate('Remote ID'),
                           border: InputBorder.none,
                           helperStyle: const TextStyle(
                             fontWeight: FontWeight.bold,
@@ -566,9 +658,7 @@ class _ConnectionPageState extends State<ConnectionPage> {
                       }
                       maxHeight = maxHeight.clamp(0, 200);
                       return Align(
-                          alignment: iosAssistance
-                              ? Alignment.bottomLeft
-                              : Alignment.topLeft,
+                          alignment: Alignment.topLeft,
                           child: Container(
                               decoration: BoxDecoration(
                                 boxShadow: [
@@ -615,15 +705,15 @@ class _ConnectionPageState extends State<ConnectionPage> {
                 ),
               ),
               Obx(() => Offstage(
-                    offstage: _idEmpty.value,
-                    child: IconButton(
-                        onPressed: () {
-                          setState(() {
-                            _idController.clear();
-                          });
-                        },
-                        icon: Icon(Icons.clear, color: MyTheme.darkGray)),
-                  )),
+                      offstage: _idEmpty.value,
+                      child: IconButton(
+                          onPressed: () {
+                            setState(() {
+                              _idController.clear();
+                            });
+                          },
+                          icon: Icon(Icons.clear, color: MyTheme.darkGray)),
+                    )),
               if (showConnectButton)
                 SizedBox(
                   width: 60,

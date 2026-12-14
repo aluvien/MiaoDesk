@@ -727,7 +727,8 @@ impl<T: InvokeUiSession> Session<T> {
                 .collect();
 
             let code = msg.chr();
-            if code != 0 {
+            // Legacy chr is text. Only physical key codes can encode Ctrl or Meta.
+            if code != 0 && msg.mode.enum_value() != Ok(KeyboardMode::Legacy) {
                 let mut peer = self.peer_platform().to_lowercase();
                 peer.retain(|c| !c.is_whitespace());
 
@@ -2114,4 +2115,34 @@ async fn start_one_port_forward<T: InvokeUiSession>(
 async fn send_note(url: String, id: String, sid: u64, note: String) {
     let body = serde_json::json!({ "id": id, "session_id": sid, "note": note });
     allow_err!(crate::post_request(url, body.to_string(), "").await);
+}
+
+#[cfg(all(test, feature = "flutter"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swapping_ctrl_and_command_preserves_legacy_text() {
+        let session = crate::flutter::FlutterSession::default();
+        {
+            let mut lc = session.lc.write().unwrap();
+            let config = lc.get_config();
+            config.info.platform = "Mac OS".into();
+            config.allow_swap_key.v = true;
+        }
+        for ch in ['7', ';'] {
+            let mut event = KeyEvent::new();
+            event.mode = KeyboardMode::Legacy.into();
+            event.set_chr(ch as u32);
+            event.modifiers.push(ControlKey::Control.into());
+            session.swap_modifier_key(&mut event);
+            assert_eq!(event.chr(), ch as u32);
+            assert_eq!(event.modifiers, vec![ControlKey::Meta.into()]);
+        }
+        let mut physical = KeyEvent::new();
+        physical.mode = KeyboardMode::Map.into();
+        physical.set_chr(55); // Left Command on macOS.
+        session.swap_modifier_key(&mut physical);
+        assert_eq!(physical.chr(), 59); // Left Control.
+    }
 }

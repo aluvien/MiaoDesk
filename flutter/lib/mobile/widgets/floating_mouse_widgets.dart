@@ -7,6 +7,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
+import 'package:flutter/gestures.dart' show EagerGestureRecognizer, kTouchSlop;
 import 'package:flutter/material.dart';
 
 import 'package:flutter_hbb/common.dart';
@@ -31,6 +32,35 @@ final Color _kTapDownColor = Colors.blue.withOpacity(0.7);
 final Color _kWidgetHighlightColor = Colors.white.withOpacity(0.9);
 const int _kInputTimerIntervalMillis = 100;
 
+double mobileSessionBarHeight(Size size, EdgeInsets insets) =>
+    size.height > size.width ? 54 + max(24.0, insets.bottom) : 52.0;
+
+// Bounds are in canvas coordinates so the gesture exclusion rectangles
+// and the floating controls keep the same origin while the keyboard is up.
+class MobileMouseViewport extends InheritedWidget {
+  const MobileMouseViewport(
+      {super.key, required this.bounds, required super.child});
+
+  final Rect? bounds;
+
+  static Rect? of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<MobileMouseViewport>()?.bounds;
+
+  @override
+  bool updateShouldNotify(MobileMouseViewport oldWidget) =>
+      bounds != oldWidget.bounds;
+}
+
+Rect _wheelBounds(BuildContext context) {
+  final viewport = MobileMouseViewport.of(context);
+  final area = viewport ?? Offset.zero & MediaQuery.sizeOf(context);
+  final height = viewport == null
+      ? _wheelHeight
+      : min(_wheelHeight, max(1.0, area.height - 8));
+  return Rect.fromLTWH(area.right - _wheelWidth - _kSpaceToHorizontalEdge,
+      area.center.dy - height / 2, _wheelWidth, height);
+}
+
 class FloatingMouseWidgets extends StatefulWidget {
   final FFI ffi;
   const FloatingMouseWidgets({
@@ -46,6 +76,9 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
   InputModel get _inputModel => widget.ffi.inputModel;
   CursorModel get _cursorModel => widget.ffi.cursorModel;
   late final VirtualMouseMode _virtualMouseMode;
+  final _heldPointers = <int>{};
+  bool _collapsed = false;
+  PointerDownEvent? _toggleDown;
 
   @override
   void initState() {
@@ -58,6 +91,11 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
 
   void _onVirtualMouseModeChanged() {
     if (mounted) {
+      if (!_virtualMouseMode.showVirtualMouse) {
+        _collapsed = false;
+        _heldPointers.clear();
+        _toggleDown = null;
+      }
       setState(() {});
     }
   }
@@ -76,6 +114,83 @@ class _FloatingMouseWidgetsState extends State<FloatingMouseWidgets> {
     if (!virtualMouseMode.showVirtualMouse) {
       return const Offstage();
     }
+    final wheel = _wheelBounds(context);
+    final area = MobileMouseViewport.of(context);
+    final beside = area != null && wheel.top - area.top < 44;
+    return Stack(children: [
+      if (!_collapsed)
+        Positioned.fill(
+          child: Listener(
+            onPointerDown: (event) {
+              _heldPointers.add(event.pointer);
+              _toggleDown = null;
+            },
+            onPointerUp: (event) => _heldPointers.remove(event.pointer),
+            onPointerCancel: (event) => _heldPointers.remove(event.pointer),
+            child: _controls(virtualMouseMode),
+          ),
+        ),
+      Positioned(
+        left: beside ? wheel.left - 44 : wheel.center.dx - 20,
+        top: beside ? wheel.top : max(0.0, wheel.top - 44),
+        child: _toggle(),
+      ),
+    ]);
+  }
+
+  void _toggleMouse() {
+    if (_heldPointers.isEmpty) setState(() => _collapsed = !_collapsed);
+  }
+
+  Widget _toggle() {
+    // The canvas also recognizes two-finger clicks outside its blocked rects.
+    return Semantics(
+      button: true,
+      label: translate(_collapsed ? 'Virtual mouse' : 'Close'),
+      onTap: _toggleMouse,
+      child: RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: {
+          EagerGestureRecognizer:
+              GestureRecognizerFactoryWithHandlers<EagerGestureRecognizer>(
+                  () => EagerGestureRecognizer(), (_) {}),
+        },
+        child: Listener(
+          behavior: HitTestBehavior.opaque,
+          onPointerDown: (event) {
+            // Android's AccessibilityListener can replay the same contact.
+            if (_heldPointers.isEmpty) _toggleDown ??= event;
+          },
+          onPointerCancel: (event) {
+            if (_toggleDown?.pointer == event.pointer) _toggleDown = null;
+          },
+          onPointerUp: (event) {
+            final down = _toggleDown;
+            if (down == null || down.pointer != event.pointer) return;
+            _toggleDown = null;
+            if ((event.position - down.position).distance <= kTouchSlop) {
+              _toggleMouse();
+            }
+          },
+          child: SizedBox.square(
+            dimension: 40,
+            child: Center(
+              child: Container(
+                width: _collapsed ? 25 : 20,
+                height: _collapsed ? 25 : 20,
+                decoration: const BoxDecoration(
+                    color: Colors.black87, shape: BoxShape.circle),
+                child: Icon(_collapsed ? Icons.mouse : Icons.close,
+                    color: Colors.white, size: _collapsed ? 17 : 12),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _controls(VirtualMouseMode virtualMouseMode) {
     return Stack(
       children: [
         FloatingWheel(
@@ -113,15 +228,11 @@ class FloatingWheel extends StatefulWidget {
 }
 
 class _FloatingWheelState extends State<FloatingWheel> {
-  Offset _position = Offset.zero;
-  bool _isInitialized = false;
   Rect? _lastBlockedRect;
 
-  bool _isUpDown = false;
-  bool _isMidDown = false;
-  bool _isDownDown = false;
-
-  Orientation? _previousOrientation;
+  // The last pressed direction wins until its own finger lifts.
+  final _arrowPointers = <int, int>{};
+  int? _middlePointer;
 
   Timer? _scrollTimer;
 
@@ -129,40 +240,14 @@ class _FloatingWheelState extends State<FloatingWheel> {
   CursorModel get _cursorModel => widget.cursorModel;
 
   @override
-  void initState() {
-    super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      _resetPosition();
-    });
-  }
-
-  void _resetPosition() {
-    final size = MediaQuery.of(context).size;
-    setState(() {
-      _position = Offset(
-        size.width - _wheelWidth - _kSpaceToHorizontalEdge,
-        (size.height - _wheelHeight) / 2,
-      );
-      _isInitialized = true;
-    });
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _updateBlockedRect();
-    });
-  }
-
-  void _updateBlockedRect() {
-    if (_lastBlockedRect != null) {
-      _cursorModel.removeBlockedRect(_lastBlockedRect!);
-    }
-    final newRect =
-        Rect.fromLTWH(_position.dx, _position.dy, _wheelWidth, _wheelHeight);
-    _cursorModel.addBlockedRect(newRect);
-    _lastBlockedRect = newRect;
-  }
-
-  @override
   void dispose() {
     _scrollTimer?.cancel();
+    if (_middlePointer != null) {
+      _middlePointer = null;
+      _inputModel.tapUp(MouseButtons.wheel).catchError((Object error) {
+        debugPrint('Failed to release virtual middle button: $error');
+      });
+    }
     if (_lastBlockedRect != null) {
       _cursorModel.removeBlockedRect(_lastBlockedRect!);
     }
@@ -172,25 +257,37 @@ class _FloatingWheelState extends State<FloatingWheel> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    final currentOrientation = MediaQuery.of(context).orientation;
-    if (_previousOrientation != null &&
-        _previousOrientation != currentOrientation) {
-      _resetPosition();
+    final rect = _wheelBounds(context);
+    if (rect == _lastBlockedRect) return;
+    if (_lastBlockedRect != null) {
+      _cursorModel.removeBlockedRect(_lastBlockedRect!);
     }
-    _previousOrientation = currentOrientation;
+    _cursorModel.addBlockedRect(rect);
+    _lastBlockedRect = rect;
+  }
+
+  void _releaseMiddle(PointerEvent event) {
+    if (_middlePointer != event.pointer) return;
+    setState(() => _middlePointer = null);
+    _inputModel.tapUp(MouseButtons.wheel);
   }
 
   Widget _buildUpDownButton(
-      void Function(PointerDownEvent) onPointerDown,
-      void Function(PointerUpEvent) onPointerUp,
-      void Function(PointerCancelEvent) onPointerCancel,
-      bool Function() flagGetter,
-      BorderRadiusGeometry borderRadius,
-      IconData iconData) {
+      int direction, BorderRadiusGeometry borderRadius, IconData iconData) {
+    void release(PointerEvent event) {
+      if (_arrowPointers[direction] != event.pointer) return;
+      setState(() => _arrowPointers.remove(direction));
+      if (_arrowPointers.isEmpty) _stopScrollTimer();
+    }
+
     return Listener(
-      onPointerDown: onPointerDown,
-      onPointerUp: onPointerUp,
-      onPointerCancel: onPointerCancel,
+      onPointerDown: (event) {
+        if (_arrowPointers.containsKey(direction)) return;
+        setState(() => _arrowPointers[direction] = event.pointer);
+        _startScrollTimer(direction);
+      },
+      onPointerUp: release,
+      onPointerCancel: release,
       child: Container(
         width: _wheelWidth,
         height: 55,
@@ -198,7 +295,9 @@ class _FloatingWheelState extends State<FloatingWheel> {
         decoration: BoxDecoration(
           color: _kDefaultColor,
           border: Border.all(
-              color: flagGetter() ? _kTapDownColor : _kDefaultBorderColor,
+              color: _arrowPointers.containsKey(direction)
+                  ? _kTapDownColor
+                  : _kDefaultBorderColor,
               width: 1),
           borderRadius: borderRadius,
         ),
@@ -209,13 +308,12 @@ class _FloatingWheelState extends State<FloatingWheel> {
 
   @override
   Widget build(BuildContext context) {
-    if (!_isInitialized) {
-      return Positioned(child: Offstage());
-    }
-    return Positioned(
-      left: _position.dx,
-      top: _position.dy,
-      child: _buildWidget(context),
+    final rect = _lastBlockedRect!;
+    return Positioned.fromRect(
+      rect: rect,
+      child: rect.height == _wheelHeight
+          ? _buildWidget(context)
+          : FittedBox(fit: BoxFit.fill, child: _buildWidget(context)),
     );
   }
 
@@ -226,47 +324,18 @@ class _FloatingWheelState extends State<FloatingWheel> {
       child: Column(
         children: [
           _buildUpDownButton(
-            (event) {
-              setState(() {
-                _isUpDown = true;
-              });
-              _startScrollTimer(1);
-            },
-            (event) {
-              setState(() {
-                _isUpDown = false;
-              });
-              _stopScrollTimer();
-            },
-            (event) {
-              setState(() {
-                _isUpDown = false;
-              });
-              _stopScrollTimer();
-            },
-            () => _isUpDown,
+            1,
             BorderRadius.vertical(top: Radius.circular(_wheelWidth * 0.5)),
             Icons.keyboard_arrow_up,
           ),
           Listener(
             onPointerDown: (event) {
-              setState(() {
-                _isMidDown = true;
-              });
+              if (_middlePointer != null) return;
+              setState(() => _middlePointer = event.pointer);
               _inputModel.tapDown(MouseButtons.wheel);
             },
-            onPointerUp: (event) {
-              setState(() {
-                _isMidDown = false;
-              });
-              _inputModel.tapUp(MouseButtons.wheel);
-            },
-            onPointerCancel: (event) {
-              setState(() {
-                _isMidDown = false;
-              });
-              _inputModel.tapUp(MouseButtons.wheel);
-            },
+            onPointerUp: _releaseMiddle,
+            onPointerCancel: _releaseMiddle,
             child: Container(
               width: _wheelWidth,
               height: 52,
@@ -274,8 +343,9 @@ class _FloatingWheelState extends State<FloatingWheel> {
                 color: _kDefaultColor,
                 border: Border.symmetric(
                     vertical: BorderSide(
-                        color:
-                            _isMidDown ? _kTapDownColor : _kDefaultBorderColor,
+                        color: _middlePointer != null
+                            ? _kTapDownColor
+                            : _kDefaultBorderColor,
                         width: _kBorderWidth)),
               ),
               child: Center(
@@ -311,25 +381,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
             ),
           ),
           _buildUpDownButton(
-            (event) {
-              setState(() {
-                _isDownDown = true;
-              });
-              _startScrollTimer(-1);
-            },
-            (event) {
-              setState(() {
-                _isDownDown = false;
-              });
-              _stopScrollTimer();
-            },
-            (event) {
-              setState(() {
-                _isDownDown = false;
-              });
-              _stopScrollTimer();
-            },
-            () => _isDownDown,
+            -1,
             BorderRadius.vertical(bottom: Radius.circular(_wheelWidth * 0.5)),
             Icons.keyboard_arrow_down,
           ),
@@ -343,7 +395,7 @@ class _FloatingWheelState extends State<FloatingWheel> {
     _inputModel.scroll(direction);
     _scrollTimer = Timer.periodic(
         Duration(milliseconds: _kInputTimerIntervalMillis), (timer) {
-      _inputModel.scroll(direction);
+      _inputModel.scroll(_arrowPointers.keys.last);
     });
   }
 
@@ -372,12 +424,14 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   Offset _position = Offset.zero;
   bool _isInitialized = false;
   bool _isDown = false;
-  Object? _activePress;
+  PointerDownEvent? _activePress;
   bool _remoteButtonDown = false;
   Rect? _lastBlockedRect;
 
   Orientation? _previousOrientation;
   Offset _preSavedPos = Offset.zero;
+  Rect? _keyboardArea;
+  Size? _buttonArea;
 
   // Gesture ambiguity resolution
   Timer? _tapDownTimer;
@@ -417,8 +471,17 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   void didChangeDependencies() {
     super.didChangeDependencies();
     final currentOrientation = MediaQuery.of(context).orientation;
-    if (_previousOrientation == null ||
-        _previousOrientation != currentOrientation) {
+    final area = MobileMouseViewport.of(context);
+    final size = MediaQuery.sizeOf(context);
+    final available = isMobile && !isWeb && area == null
+        ? Size(size.width - MediaQuery.paddingOf(context).horizontal,
+            _maxButtonY(size))
+        : null;
+    if (_previousOrientation != currentOrientation ||
+        _keyboardArea != area ||
+        _buttonArea != available) {
+      _buttonArea = available;
+      _keyboardArea = area;
       _resetPosition(currentOrientation);
     }
     _previousOrientation = currentOrientation;
@@ -453,7 +516,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   }
 
   void _trySavePosition() {
-    if (_previousOrientation == null) return;
+    if (_previousOrientation == null || _keyboardArea != null) return;
     if (((_position - _preSavedPos)).distanceSquared < 0.1) return;
     final pos = jsonEncode({
       'x': _position.dx,
@@ -464,16 +527,39 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
     _preSavedPos = _position;
   }
 
+  double _maxButtonY(Size size) {
+    final bottom = size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight;
+    if (!isMobile || isWeb) return bottom;
+    // The session canvas starts halfway down the top safe area in portrait.
+    final top = size.height > size.width ? MediaQuery.paddingOf(context).top / 2 : 0.0;
+    final bar = mobileSessionBarHeight(size, MediaQuery.viewPaddingOf(context));
+    return max(_kSpaceToVerticalEdge, bottom - top - bar);
+  }
+
+  double _maxButtonX(double width) => max(_kSpaceToHorizontalEdge,
+      width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge);
+
   void _restorePosition(Orientation ori) {
+    final area = _keyboardArea;
+    if (area != null) {
+      final y = area.bottom - _kLeftRightButtonHeight - _kSpaceToVerticalEdge;
+      _position = Offset(_getOffsetX(area.width), max(area.top, y));
+      return;
+    }
     final ps = bind.getLocalFlutterOption(k: _getPositionKey(ori));
     final pos = _loadPositionFromString(ps);
+    final size = MediaQuery.sizeOf(context);
+    final bounds = _buttonArea;
+    final maxY = bounds?.height ?? _maxButtonY(size);
     if (pos == null) {
-      final size = MediaQuery.of(context).size;
-      _position = Offset(_getOffsetX(size.width),
-          size.height - _kSpaceToVerticalEdge - _kLeftRightButtonHeight);
+      _position = Offset(_getOffsetX(bounds?.width ?? size.width), maxY);
     } else {
-      _position = pos;
-      _preSavedPos = pos;
+      _position = bounds == null
+          ? pos
+          : Offset(
+              pos.dx.clamp(_kSpaceToHorizontalEdge, _maxButtonX(bounds.width)),
+              pos.dy.clamp(_kSpaceToVerticalEdge, maxY));
+      _preSavedPos = _position;
     }
   }
 
@@ -502,9 +588,12 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
     final size = MediaQuery.of(context).size;
     Offset newPosition = _position + delta;
     double minX = _kSpaceToHorizontalEdge;
-    double minY = _kSpaceToVerticalEdge;
-    double maxX = size.width - _kLeftRightButtonWidth - _kSpaceToHorizontalEdge;
-    double maxY = size.height - _kLeftRightButtonHeight - _kSpaceToVerticalEdge;
+    final area = _keyboardArea;
+    final minY = area?.top ?? _kSpaceToVerticalEdge;
+    final maxX = _maxButtonX(area?.width ?? _buttonArea?.width ?? size.width);
+    final maxY = area == null
+        ? _buttonArea?.height ?? _maxButtonY(size)
+        : max(minY, area.bottom - _kLeftRightButtonHeight);
     newPosition = Offset(
       newPosition.dx.clamp(minX, maxX),
       newPosition.dy.clamp(minY, maxY),
@@ -522,13 +611,17 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
   }
 
   void _onBodyPointerMoveUpdate(PointerMoveEvent event) {
+    final down = _activePress;
+    if (down == null || down.pointer != event.pointer) return;
+    final delta = _isDragging ? event.delta : event.position - down.position;
+    if (!_isDragging && delta.distance <= kTouchSlop) return;
     _cursorModel.blockEvents = true;
     // If move, it's a drag, not a tap.
     _isDragging = true;
     // Cancel the timer to prevent it from being recognized as a tap/hold.
     _tapDownTimer?.cancel();
     _tapDownTimer = null;
-    _onMoveUpdateDelta(event.delta);
+    _onMoveUpdateDelta(delta);
   }
 
   Widget _buildButtonIcon() {
@@ -576,8 +669,8 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
       child: Listener(
         onPointerMove: _onBodyPointerMoveUpdate,
         onPointerDown: (event) async {
-          final press = Object();
-          _activePress = press;
+          if (_activePress != null) return;
+          _activePress = event;
           _isDragging = false;
           setState(() {
             _isDown = true;
@@ -588,7 +681,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
             isSpecialHoldDragActive = true;
             () async {
               await _cursorModel.syncCursorPosition();
-              if (!mounted || !identical(_activePress, press)) return;
+              if (!mounted || !identical(_activePress, event)) return;
               _remoteButtonDown = true;
               await _inputModel
                   .tapDown(_isLeft ? MouseButtons.left : MouseButtons.right);
@@ -597,7 +690,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
           });
         },
         onPointerUp: (event) {
-          if (!mounted) return;
+          if (!mounted || _activePress?.pointer != event.pointer) return;
           _activePress = null;
           _cursorModel.blockEvents = false;
           setState(() {
@@ -630,7 +723,7 @@ class _FloatingLeftRightButtonState extends State<FloatingLeftRightButton> {
           isSpecialHoldDragActive = false;
         },
         onPointerCancel: (event) {
-          if (!mounted) return;
+          if (!mounted || _activePress?.pointer != event.pointer) return;
           _activePress = null;
           _cursorModel.blockEvents = false;
           setState(() {
@@ -804,7 +897,8 @@ class _VirtualJoystickState extends State<VirtualJoystick> {
     }
     return Positioned(
       left: _position.dx - _joystickRadius,
-      top: _position.dy - _joystickRadius,
+      top: (MobileMouseViewport.of(context)?.center.dy ?? _position.dy) -
+          _joystickRadius,
       child: GestureDetector(
         onPanStart: (details) {
           setState(() {

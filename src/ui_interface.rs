@@ -996,9 +996,27 @@ fn validate_windows_service_video_save_directory(value: &str) -> Option<&str> {
     }
 }
 
+#[cfg(any(windows, target_os = "macos", target_os = "android", test))]
+fn default_recording_directory(
+    app_name: &str,
+    display_name: &str,
+    path_for: impl Fn(&str) -> std::path::PathBuf,
+) -> std::path::PathBuf {
+    let preferred = path_for(display_name);
+    if app_name != display_name && !preferred.is_dir() {
+        let legacy = path_for(app_name);
+        if legacy.is_dir() {
+            return legacy;
+        }
+    }
+    preferred
+}
+
 #[inline]
 pub fn video_save_directory(root: bool) -> String {
     let appname = crate::get_app_name();
+    #[cfg(any(windows, target_os = "macos"))]
+    let display_name = crate::get_app_display_name();
     // ui process can show it correctly Once vidoe process created it.
     let try_create = |path: &std::path::Path| {
         if !path.exists() {
@@ -1025,8 +1043,9 @@ pub fn video_save_directory(root: bool) -> String {
                 );
             }
             let drive = std::env::var("SystemDrive").unwrap_or("C:".to_owned());
-            let dir =
-                std::path::PathBuf::from(format!("{drive}\\ProgramData\\{appname}\\recording",));
+            let dir = default_recording_directory(&appname, &display_name, |name| {
+                std::path::PathBuf::from(format!("{drive}\\ProgramData\\{name}\\recording"))
+            });
             return dir.to_string_lossy().to_string();
         }
     }
@@ -1040,17 +1059,29 @@ pub fn video_save_directory(root: bool) -> String {
     }
     #[cfg(any(target_os = "android", target_os = "ios"))]
     if let Ok(home) = config::APP_HOME_DIR.read() {
-        let mut path = home.to_owned();
-        path.push_str(format!("/{appname}/ScreenRecord").as_str());
-        let dir = try_create(&std::path::Path::new(&path));
+        let screen_record = |name: &str| {
+            std::path::PathBuf::from(format!("{}/{name}/ScreenRecord", home.as_str()))
+        };
+        #[cfg(target_os = "android")]
+        let path =
+            default_recording_directory(&appname, &crate::get_app_display_name(), screen_record);
+        #[cfg(target_os = "ios")]
+        let path = screen_record(&appname);
+        let dir = try_create(&path);
         if !dir.is_empty() {
             return dir;
         }
     }
 
+    let user_recording_dir = |base: &std::path::Path| {
+        #[cfg(any(windows, target_os = "macos"))]
+        return default_recording_directory(&appname, &display_name, |name| base.join(name));
+        #[cfg(not(any(windows, target_os = "macos")))]
+        base.join(&appname)
+    };
     if let Some(user) = directories_next::UserDirs::new() {
         if let Some(video_dir) = user.video_dir() {
-            let dir = try_create(&video_dir.join(&appname));
+            let dir = try_create(&user_recording_dir(video_dir));
             if !dir.is_empty() {
                 return dir;
             }
@@ -1078,7 +1109,7 @@ pub fn video_save_directory(root: bool) -> String {
             "Videos"
         };
         let video_dir = home.join(name);
-        let dir = try_create(&video_dir.join(&appname));
+        let dir = try_create(&user_recording_dir(&video_dir));
         if !dir.is_empty() {
             return dir;
         }
@@ -1777,7 +1808,34 @@ pub fn is_remote_modify_enabled_by_control_permissions() -> Option<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::validate_windows_service_video_save_directory;
+    use super::{default_recording_directory, validate_windows_service_video_save_directory};
+
+    #[test]
+    fn recording_directory_prefers_brand_but_keeps_existing_legacy_folder() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = || default_recording_directory("RustDesk", "MiaoDesk", |name| base.join(name));
+        assert_eq!(path(), base.join("MiaoDesk"));
+        std::fs::create_dir_all(base.join("RustDesk")).unwrap();
+        assert_eq!(path(), base.join("RustDesk"));
+        std::fs::create_dir(base.join("MiaoDesk")).unwrap();
+        assert_eq!(path(), base.join("MiaoDesk"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn service_recording_directory_checks_the_recording_subfolder() {
+        let base = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = || {
+            default_recording_directory("RustDesk", "MiaoDesk", |name| {
+                base.join(name).join("recording")
+            })
+        };
+        std::fs::create_dir_all(base.join("RustDesk")).unwrap();
+        assert_eq!(path(), base.join("MiaoDesk/recording"));
+        std::fs::create_dir(base.join("RustDesk/recording")).unwrap();
+        assert_eq!(path(), base.join("RustDesk/recording"));
+        std::fs::remove_dir_all(base).unwrap();
+    }
 
     #[test]
     fn validate_service_video_save_directory() {

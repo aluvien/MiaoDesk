@@ -1,10 +1,12 @@
 import 'dart:async';
 
+import 'package:flutter/cupertino.dart' show showCupertinoDialog;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/formatter/id_formatter.dart';
 import 'package:flutter_hbb/common/widgets/peer_card.dart';
 import 'package:flutter_hbb/common/widgets/peer_tab_page.dart';
+import 'package:flutter_hbb/common/widgets/peers_view.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
@@ -14,7 +16,30 @@ import 'package:get/get.dart' show Obx;
 import '../../common.dart';
 import '../../common/widgets/apple_device_badge.dart';
 import '../device_cover.dart';
+import '../favorite_devices.dart';
+import '../widgets/add_favorite_device_dialog.dart';
 import '../widgets/ios_workspace_style.dart';
+
+Future<void> _addFavorite(BuildContext context) async {
+  final localId = await bind.mainGetMyId();
+  final favorites = await bind.mainGetFav();
+  if (!context.mounted) return;
+  await showCupertinoDialog<void>(
+    context: context,
+    builder: (_) => AddFavoriteDeviceDialog(
+      localId: localId,
+      favorites: favorites,
+      save: (id, name) async {
+        final error = await addMobileFavorite(id, name);
+        if (error == null && context.mounted) {
+          peerSearchTextController.clear();
+          peerSearchText.value = '';
+        }
+        return error;
+      },
+    ),
+  );
+}
 
 /// Opens the existing peer management page without bypassing its tab settings.
 void openMobilePeerList(BuildContext context, [PeerTabIndex? tab]) {
@@ -27,13 +52,103 @@ void openMobilePeerList(BuildContext context, [PeerTabIndex? tab]) {
         k: kOptionPeerTabIndex, v: tab.index.toString()));
   }
 
+  if (isMobile) {
+    peerSearchTextController.clear();
+    peerSearchText.value = '';
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (context) {
+      final theme = Theme.of(context);
+      return Theme(
+        data: isAndroid ? IosWorkspaceStyle.theme(theme) : theme,
+        child: ListenableBuilder(
+          listenable: peerTabs,
+          child: const SafeArea(
+            top: false,
+            child: Padding(
+              padding:
+                  EdgeInsets.symmetric(horizontal: IosWorkspaceStyle.gutter),
+              child: PeerTabPage(),
+            ),
+          ),
+          builder: (context, child) {
+            final title = tab == null
+                ? translate('All devices')
+                : switch (PeerTabIndex.values[peerTabs.currentTab]) {
+                    PeerTabIndex.recent => translate('Recent connections'),
+                    PeerTabIndex.fav => translate('Favorite devices'),
+                    _ => peerTabs.tabTooltip(peerTabs.currentTab),
+                  };
+            return PopScope(
+              canPop: !peerTabs.multiSelectionMode,
+              onPopInvokedWithResult: (didPop, _) {
+                if (!didPop && peerTabs.multiSelectionMode) {
+                  peerTabs.setMultiSelectionMode(false);
+                }
+              },
+              child: Scaffold(
+                appBar: AppBar(
+                  leadingWidth: IosWorkspaceStyle.gutter + 44,
+                  leading: Padding(
+                    padding: const EdgeInsetsDirectional.only(
+                        start: IosWorkspaceStyle.gutter),
+                    child: Center(
+                      child: SizedBox.square(
+                        dimension: 44,
+                        child: Material(
+                          color: Colors.transparent,
+                          shape: CircleBorder(
+                              side: BorderSide(
+                                  color: IosWorkspaceStyle.divider(context))),
+                          child: const BackButton(),
+                        ),
+                      ),
+                    ),
+                  ),
+                  titleSpacing: 10,
+                  title: Text(title, overflow: TextOverflow.ellipsis),
+                  actions: [
+                    if (peerTabs.currentTab == PeerTabIndex.fav.index &&
+                        !peerTabs.multiSelectionMode &&
+                        peerTabs.isVisibleEnabled[PeerTabIndex.fav.index])
+                      Padding(
+                        padding: const EdgeInsetsDirectional.only(
+                            end: IosWorkspaceStyle.gutter),
+                        child: IconButton(
+                          tooltip: translate('Add favorite device'),
+                          icon: const Icon(Icons.add_rounded),
+                          color: IosWorkspaceStyle.accent,
+                          onPressed: () => _addFavorite(context),
+                        ),
+                      ),
+                  ],
+                ),
+                body: ElevatedButtonTheme(
+                  data: ElevatedButtonThemeData(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: IosWorkspaceStyle.accent,
+                      foregroundColor: Colors.white,
+                      minimumSize: const Size(140, 46),
+                      elevation: 0,
+                      shape: RoundedRectangleBorder(
+                        borderRadius:
+                            BorderRadius.circular(IosWorkspaceStyle.radius),
+                      ),
+                    ),
+                  ),
+                  child: child!,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    }));
+    return;
+  }
+
   Navigator.of(context).push(MaterialPageRoute(
       builder: (_) => Scaffold(
-            appBar: AppBar(
-              backgroundColor: isIOS ? IosWorkspaceStyle.background(context) : null,
-              foregroundColor: isIOS ? Theme.of(context).colorScheme.onSurface : null,
-              title: Text(translate('All devices'))),
-            body: Padding(
+            appBar: AppBar(title: Text(translate('All devices'))),
+            body: const Padding(
               padding: EdgeInsets.fromLTRB(12, 10, 12, 0),
               child: PeerTabPage(),
             ),
@@ -52,7 +167,6 @@ class MobileDevicesPage extends StatefulWidget {
 class _MobileDevicesPageState extends State<MobileDevicesPage>
     with WidgetsBindingObserver {
   final _queried = <String>{};
-  final _offline = ValueNotifier<Set<String>>({});
   final _collapsedGroups = <String>{};
 
   @override
@@ -66,22 +180,12 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
     ]) {
       source.addListener(_queryShownPeers);
     }
-    platformFFI.registerEventHandler('callback_query_onlines', 'mobile_devices',
-        (event) async {
-      final offline =
-          (event['offlines'] as String).split(',').where(_queried.contains);
-      final online = (event['onlines'] as String).split(',');
-      if (!mounted) return;
-      _offline.value = {..._offline.value, ...offline}..removeAll(online);
-    });
     WidgetsBinding.instance
         .addPostFrameCallback((_) => unawaited(_refreshPeers()));
   }
 
   @override
   void dispose() {
-    platformFFI.unregisterEventHandler(
-        'callback_query_onlines', 'mobile_devices');
     for (final source in [
       gFFI.recentPeersModel,
       gFFI.favoritePeersModel,
@@ -89,7 +193,6 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
     ]) {
       source.removeListener(_queryShownPeers);
     }
-    _offline.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -120,23 +223,38 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
 
   void _queryShownPeers() {
     if (!mounted) return;
-    final ids =
-        _entries().map((entry) => entry.peer.id).where(_queried.add).toList();
+    final current = _entries().keys;
+    _queried.retainAll(current);
+    final ids = current.where(_queried.add).toList();
     if (ids.isNotEmpty) {
       unawaited(bind.queryOnlines(ids: ids));
     }
   }
 
-  List<_DeviceEntry> _entries() {
+  Map<String, _DeviceEntry> _entries() {
     final visible = gFFI.peerTabModel.isVisibleEnabled;
-    final entries = <_DeviceEntry>[];
-    final seen = <String>{};
+    final entries = <String, _DeviceEntry>{};
 
     void add(Peers peers, PeerTabIndex tab) {
       for (final peer in peers.peers) {
-        if (peer.id.isNotEmpty && seen.add(peer.id)) {
-          entries.add(_DeviceEntry(peer, tab));
+        if (peer.id.isEmpty) continue;
+        final first = entries[peer.id];
+        if (first == null) {
+          entries[peer.id] = _DeviceEntry(peer, tab);
+          continue;
         }
+        // A favorite can arrive with only an ID and an alias.
+        final useStatus = !first.peer.hasOnlineStatus && peer.hasOnlineStatus;
+        final usePlatform =
+            first.peer.platform.isEmpty && peer.platform.isNotEmpty;
+        final useHostname =
+            first.peer.hostname.isEmpty && peer.hostname.isNotEmpty;
+        if (!useStatus && !usePlatform && !useHostname) continue;
+        final merged = Peer.copy(first.peer);
+        if (useStatus) merged.online = peer.online;
+        if (usePlatform) merged.platform = peer.platform;
+        if (useHostname) merged.hostname = peer.hostname;
+        entries[peer.id] = _DeviceEntry(merged, first.tab);
       }
     }
 
@@ -161,10 +279,9 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
         gFFI.favoritePeersModel,
         gFFI.lanPeersModel,
         mobileDeviceCovers,
-        _offline,
       ]),
       builder: (context, _) {
-        final entries = _entries();
+        final entries = _entries().values.toList();
         final groups = <String, List<_DeviceEntry>>{
           'Online': [],
           'Offline': [],
@@ -173,7 +290,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
         for (final entry in entries) {
           final section = entry.peer.online
               ? 'Online'
-              : _offline.value.contains(entry.peer.id)
+              : entry.peer.offline
                   ? 'Offline'
                   : 'Other devices';
           groups[section]!.add(entry);
@@ -214,7 +331,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
                     for (final entry in group.value)
                       _DeviceCard(
                           entry: entry,
-                          offline: _offline.value.contains(entry.peer.id),
+                          offline: entry.peer.offline,
                           onTap: () => _openDetails(entry)),
                     const SizedBox(height: 16),
                   ],
@@ -296,33 +413,28 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   void _openDetails(_DeviceEntry entry) {
     unawaited(bind.queryOnlines(ids: [entry.peer.id]));
     Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) =>
-            _MobileDeviceDetailsPage(entry: entry, offline: _offline)));
+        builder: (_) => AnimatedBuilder(
+            animation: Listenable.merge([
+              gFFI.recentPeersModel,
+              gFFI.favoritePeersModel,
+              gFFI.lanPeersModel,
+              mobileDeviceCovers,
+            ]),
+            builder: (context, _) => _MobileDeviceDetailsPage(
+                entry: isMobile && !isWeb
+                    ? _entries()[entry.peer.id] ?? entry
+                    : entry))));
   }
 }
 
 class _MobileDeviceDetailsPage extends StatelessWidget {
-  const _MobileDeviceDetailsPage({required this.entry, required this.offline});
+  const _MobileDeviceDetailsPage({required this.entry});
 
   final _DeviceEntry entry;
-  final ValueNotifier<Set<String>> offline;
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: Listenable.merge([
-        gFFI.recentPeersModel,
-        gFFI.favoritePeersModel,
-        gFFI.lanPeersModel,
-        mobileDeviceCovers,
-        offline,
-      ]),
-      builder: (context, _) => _buildPage(context),
-    );
-  }
-
-  Widget _buildPage(BuildContext context) {
-    if (isIOS || isAndroid) return _buildIosPage(context);
+    if (isMobile && !isWeb) return _buildIosPage(context);
     final peer = entry.peer;
     final theme = Theme.of(context);
     return Scaffold(
@@ -333,8 +445,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
         elevation: 0,
         title: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text(_deviceName(peer), maxLines: 1, overflow: TextOverflow.ellipsis),
-          _ConnectionStatus(
-              peer: peer, offline: offline.value.contains(peer.id)),
+          _ConnectionStatus(peer: peer, offline: peer.offline),
         ]),
       ),
       body: ListView(
@@ -416,7 +527,8 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
         backgroundColor: IosWorkspaceStyle.background(context),
         foregroundColor: theme.colorScheme.onSurface,
         elevation: 0,
-        toolbarHeight: 66,
+        toolbarHeight: (MediaQuery.textScalerOf(context).scale(22) * 1.5 + 30)
+            .clamp(66.0, double.infinity),
         automaticallyImplyLeading: false,
         titleSpacing: IosWorkspaceStyle.gutter,
         title: Row(children: [
@@ -430,16 +542,24 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
             ),
           ),
           const SizedBox(width: 10),
-          if (peer.online || offline.value.contains(peer.id)) ...[
+          if (peer.hasOnlineStatus) ...[
             _IosStatusBadge(online: peer.online),
             const SizedBox(width: 10),
           ],
           Expanded(
-            child: Text(_deviceName(peer),
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleLarge
-                    ?.copyWith(fontSize: 22, fontWeight: FontWeight.w600)),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(_deviceName(peer),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleLarge
+                        ?.copyWith(fontSize: 22, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                AppleDeviceBadge(platform: peer.platform, online: peer.online),
+              ],
+            ),
           ),
           IconButton(
             tooltip: translate('More'),
@@ -519,7 +639,9 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                         child: _IosActionTile(
                           icon: Icons.terminal_rounded,
                           label: translate('Terminal'),
-                          onTap: () => _connect(context, isTerminal: true),
+                          onTap: isHandheldPeer(peer)
+                              ? null
+                              : () => _connect(context, isTerminal: true),
                         ),
                       ),
                     ],
@@ -531,9 +653,11 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                           color: IosWorkspaceStyle.divider(context)),
                       Expanded(
                         child: _IosActionTile(
-                          icon: Icons.grid_view_rounded,
-                          label: translate('More'),
-                          onTap: () => _showIosConnections(context),
+                          icon: Icons.videocam_outlined,
+                          label: translate('View camera'),
+                          onTap: isHandheldPeer(peer)
+                              ? null
+                              : () => _connect(context, isViewCamera: true),
                         ),
                       ),
                     ],
@@ -543,22 +667,6 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
             ]),
           ),
         ],
-      ),
-    );
-  }
-
-  void _showIosConnections(BuildContext context) {
-    showModalBottomSheet<void>(
-      context: context,
-      builder: (sheetContext) => SafeArea(
-        child: ListTile(
-          leading: const Icon(Icons.videocam_outlined),
-          title: Text(translate('View camera')),
-          onTap: () {
-            Navigator.pop(sheetContext);
-            _connect(context, isViewCamera: true);
-          },
-        ),
       ),
     );
   }
@@ -798,24 +906,37 @@ class _IosActionTile extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
-  Widget build(BuildContext context) => InkWell(
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final muted = onTap == null ? theme.disabledColor : null;
+    final tile = InkWell(
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 5),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(icon, size: 23),
+            Icon(icon, size: 23, color: muted),
             const SizedBox(height: 5),
             Text(label,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 textAlign: TextAlign.center,
-                style: Theme.of(context).textTheme.labelMedium),
+                style: theme.textTheme.labelMedium?.copyWith(color: muted)),
           ]),
         ),
       );
+    if (onTap != null) return tile;
+    return Semantics(
+      enabled: false,
+      button: true,
+      child: Tooltip(
+          triggerMode: TooltipTriggerMode.tap,
+          message: translate('Unsupported on this device'),
+          child: tile),
+    );
+  }
 }
 
 class _DeviceCard extends StatelessWidget {
@@ -918,7 +1039,7 @@ class _DevicePreview extends StatelessWidget {
         ),
       ),
       child: Center(
-        child: Icon(_platformIcon(peer.platform),
+        child: Icon(mobileDeviceIcon(peer.platform),
             size: 36, color: dark ? const Color(0xffdae9fc) : color),
       ),
     );
@@ -927,7 +1048,7 @@ class _DevicePreview extends StatelessWidget {
           ? IosWorkspaceStyle.controlFill(context)
           : theme.colorScheme.primaryContainer,
       child: cover == null
-          ? (isIOS && peer.platform == kPeerPlatformAndroid
+          ? (isMobile && peer.platform == kPeerPlatformAndroid
               ? const DecoratedBox(
                 decoration: BoxDecoration(gradient: LinearGradient(
                   colors: [Color(0xffaad6ef),Color(0xffbdd0fd)],
@@ -1056,19 +1177,4 @@ String _deviceDetail(Peer peer) {
     return peer.platform;
   }
   return formatID(peer.id);
-}
-
-IconData _platformIcon(String platform) {
-  switch (platform) {
-    case kPeerPlatformAndroid:
-      return Icons.phone_android_rounded;
-    case kPeerPlatformMacOS:
-      return Icons.laptop_mac_rounded;
-    case kPeerPlatformLinux:
-      return Icons.terminal_rounded;
-    case kPeerPlatformWindows:
-      return Icons.desktop_windows_rounded;
-    default:
-      return Icons.devices_other_rounded;
-  }
 }

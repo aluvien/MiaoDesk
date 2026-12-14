@@ -91,6 +91,8 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     initial_clipboard_pending: bool,
     first_frame: bool,
+    #[cfg(target_os = "ios")]
+    wallpaper_request_pending: bool,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
@@ -145,6 +147,8 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
+            #[cfg(target_os = "ios")]
+            wallpaper_request_pending: false,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
@@ -820,8 +824,15 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::Message(msg) => {
+                // A permission can be withdrawn after a paste was queued.
+                #[cfg(all(target_os = "ios", feature = "flutter"))]
+                if matches!(msg.union.as_ref(), Some(message::Union::Clipboard(_)))
+                    && !crate::flutter::ios_clipboard::allowed(&self.handler)
+                {
+                    return true;
+                }
                 // Cursor initialization can emit a move even with no interactive canvas.
-                #[cfg(target_os = "ios")]
+                #[cfg(any(target_os = "android", target_os = "ios"))]
                 if matches!(
                     msg.union.as_ref(),
                     Some(message::Union::MouseEvent(_))
@@ -1388,6 +1399,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 self.handler.on_voice_call_waiting();
             }
             Data::CloseVoiceCall => {
+                // A late acceptance must not start audio after local cancellation.
+                self.voice_call_request_timestamp = None;
                 self.stop_voice_call();
                 let msg = new_voice_call_request(false);
                 self.handler
@@ -1728,6 +1741,25 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
+    #[cfg(target_os = "ios")]
+    fn request_wallpaper_thumbnail(&mut self, peer: &Stream) {
+        if self.first_frame
+            && self.is_connected
+            && self.handler.is_default()
+            && peer.is_secured()
+            && std::mem::take(&mut self.peer_info.wallpaper_thumbnail)
+        {
+            let mut misc = Misc::new();
+            misc.set_request_wallpaper_thumbnail(true);
+            let mut request = Message::new();
+            request.set_misc(misc);
+            match self.sender.send(Data::Message(request)) {
+                Ok(()) => self.wallpaper_request_pending = true,
+                Err(err) => log::trace!("Failed to queue wallpaper request: {err}"),
+            }
+        }
+    }
+
     async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {
         if let Ok(msg_in) = Message::parse_from_bytes(&data) {
             match msg_in.union {
@@ -1740,13 +1772,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.send_toggle_virtual_display_msg(peer).await;
                         self.send_toggle_privacy_mode_msg(peer).await;
                         #[cfg(target_os = "ios")]
-                        if self.is_connected && peer.is_secured() && self.peer_info.wallpaper_thumbnail {
-                            let mut misc = Misc::new();
-                            misc.set_request_wallpaper_thumbnail(true);
-                            let mut request = Message::new();
-                            request.set_misc(misc);
-                            allow_err!(self.sender.send(Data::Message(request)));
-                        }
+                        self.request_wallpaper_thumbnail(peer);
                     }
                     self.video_format = CodecFormat::from(&vf);
 
@@ -1865,6 +1891,8 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         self.is_connected = true;
+                        #[cfg(target_os = "ios")]
+                        self.request_wallpaper_thumbnail(peer);
                     }
                     _ => {}
                 },
@@ -1934,7 +1962,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_clipboard(cb);
+                        if self.handler.is_text_clipboard_required() {
+                            crate::clipboard::handle_msg_clipboard(cb);
+                        }
                     }
                 }
                 Some(message::Union::MultiClipboards(_mcb)) => {
@@ -1978,7 +2008,9 @@ impl<T: InvokeUiSession> Remote<T> {
                             }
                         }
                         #[cfg(target_os = "android")]
-                        crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                        if self.handler.is_text_clipboard_required() {
+                            crate::clipboard::handle_msg_multi_clipboards(_mcb);
+                        }
                     }
                 }
                 #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
@@ -2312,8 +2344,9 @@ impl<T: InvokeUiSession> Remote<T> {
                 Some(message::Union::Misc(misc)) => match misc.union {
                     #[cfg(target_os = "ios")]
                     Some(misc::Union::WallpaperThumbnail(jpeg)) => {
-                        if self.first_frame && self.is_connected && peer.is_secured()
-                            && std::mem::take(&mut self.peer_info.wallpaper_thumbnail)
+                        if self.is_connected
+                            && peer.is_secured()
+                            && std::mem::take(&mut self.wallpaper_request_pending)
                             && jpeg.len() <= 256 * 1024
                         {
                             self.handler.set_wallpaper_thumbnail(&jpeg);
@@ -2596,18 +2629,21 @@ impl<T: InvokeUiSession> Remote<T> {
                         // TODO: maybe we will do a voice call from the peer in the future.
                     } else {
                         log::debug!("The remote has requested to close the voice call");
+                        let waiting = self.voice_call_request_timestamp.take().is_some();
                         if let Some(sender) = self.stop_voice_call_sender.take() {
                             allow_err!(sender.send(()));
+                            self.handler.on_voice_call_closed("");
+                        } else if waiting {
                             self.handler.on_voice_call_closed("");
                         }
                     }
                 }
                 Some(message::Union::VoiceCallResponse(response)) => {
-                    let ts = std::mem::replace(&mut self.voice_call_request_timestamp, None);
-                    if let Some(ts) = ts {
+                    if let Some(ts) = self.voice_call_request_timestamp {
                         if response.req_timestamp != ts.get() {
                             log::debug!("Possible encountering a voice call attack.");
                         } else {
+                            self.voice_call_request_timestamp = None;
                             if response.accepted {
                                 // The peer accepted the voice call.
                                 self.handler.on_voice_call_started();

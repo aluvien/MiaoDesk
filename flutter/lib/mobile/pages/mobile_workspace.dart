@@ -1,5 +1,8 @@
+import 'dart:ui' show ClipOp;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:get/get.dart' show Obx;
 import '../../common.dart';
 import '../widgets/ios_workspace_style.dart';
 import '../widgets/ios_workspace_tab_bar.dart';
@@ -45,11 +48,10 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
       translate('Remote assistance'),
       translate(sharedLayout ? 'My profile' : 'Account'),
     ];
-    return WillPopScope(
-      onWillPop: () async {
-        if (_selected == _Destination.devices) return true;
-        _select(_Destination.devices);
-        return false;
+    return PopScope(
+      canPop: _selected == _Destination.devices,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _select(_Destination.devices);
       },
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark,
@@ -161,7 +163,12 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
                                       child: Column(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          Icon(icons[index], color: color),
+                                          if (isAndroid && !isWeb)
+                                            _workspaceIcon(
+                                                _Destination.values[index],
+                                                selected, color)
+                                          else
+                                            Icon(icons[index], color: color),
                                           const SizedBox(height: 3),
                                           ExcludeSemantics(
                                               child: Text(labels[index],
@@ -190,4 +197,78 @@ class _MobileWorkspaceState extends State<MobileWorkspace> {
       ),
     );
   }
+
+  Widget _workspaceIcon(_Destination tab, bool selected, Color color) {
+    final icon = CustomPaint(
+      size: const Size.square(22),
+      painter: _WorkspaceIconPainter(tab, selected, color),
+    );
+    if (tab != _Destination.account || widget.onChat == null) return icon;
+    return Obx(() {
+      final unread = gFFI.chatModel.mobileUnreadSum.value;
+      return Badge(
+        isLabelVisible: unread > 0,
+        smallSize: 8,
+        backgroundColor: const Color(0xffff375f),
+        child: Semantics(
+            label: unread > 0 ? '${translate("Message center")} $unread' : null,
+            child: icon),
+      );
+    });
+  }
+}
+
+// Match the three glyphs drawn by the native iOS tab bar.
+class _WorkspaceIconPainter extends CustomPainter {
+  const _WorkspaceIconPainter(this.tab, this.selected, this.color);
+  final _Destination tab;
+  final bool selected;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.scale(size.width / 24);
+    final line = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.85
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    void shape(Path path) {
+      if (selected) canvas.drawPath(path, Paint()..color = color);
+      canvas.drawPath(path, line);
+    }
+
+    void box(double x, double y, double w, double h) => shape(Path()
+      ..addRRect(RRect.fromRectAndRadius(
+          Rect.fromLTWH(x, y, w, h), const Radius.circular(1.6))));
+    switch (tab) {
+      case _Destination.devices:
+        canvas.save();
+        canvas.clipRect(const Rect.fromLTRB(12, 7, 21, 17),
+            clipOp: ClipOp.difference);
+        box(2, 3, 15, 12);
+        canvas.restore();
+        canvas.drawLine(const Offset(1, 18), const Offset(11, 18), line);
+        box(14, 9, 8, 12);
+      case _Destination.assistance:
+        box(12, 2, 10, 8);
+        box(2, 14, 10, 8);
+        canvas.drawPath(Path()
+          ..moveTo(3, 10)
+          ..quadraticBezierTo(3, 3, 8.5, 3)
+          ..moveTo(21, 14)
+          ..quadraticBezierTo(21, 21, 15.5, 21), line);
+      case _Destination.account:
+        shape(Path()..addOval(const Rect.fromLTWH(7.5, 2.5, 9, 11)));
+        shape(Path()
+          ..moveTo(2, 21)
+          ..quadraticBezierTo(12, 13, 22, 21));
+    }
+  }
+
+  @override
+  bool shouldRepaint(_WorkspaceIconPainter oldDelegate) =>
+      tab != oldDelegate.tab || color != oldDelegate.color ||
+      selected != oldDelegate.selected;
 }

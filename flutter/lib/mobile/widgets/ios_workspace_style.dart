@@ -4,7 +4,48 @@ import 'package:flutter/material.dart';
 import '../../common/widgets/apple_device_badge.dart';
 
 class IosWorkspaceStyle {
+  static const accent = Color(0xff317afe);
   static const gutter = 18.0;
+
+  static ThemeData theme(ThemeData base) {
+    final dark = base.brightness == Brightness.dark;
+    final canvas = dark ? base.scaffoldBackgroundColor : const Color(0xfff0f4f7);
+    final card = dark ? base.cardColor : Colors.white;
+    final ink = base.colorScheme.onSurface;
+    final blue = dark ? const Color(0xff89b4ff) : accent;
+    final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(radius));
+    return base.copyWith(
+      scaffoldBackgroundColor: canvas,
+      colorScheme: base.colorScheme.copyWith(primary: blue, surface: card),
+      appBarTheme: base.appBarTheme.copyWith(
+        backgroundColor: canvas,
+        foregroundColor: ink,
+        elevation: 0,
+        centerTitle: false,
+        titleSpacing: 4,
+        toolbarHeight: 62,
+        titleTextStyle: base.textTheme.titleLarge?.copyWith(
+            color: ink, fontSize: 22, fontWeight: FontWeight.w600),
+      ),
+      cardTheme: base.cardTheme.copyWith(
+          color: card, elevation: 0, shape: shape, clipBehavior: Clip.antiAlias),
+      bottomSheetTheme: base.bottomSheetTheme.copyWith(
+        backgroundColor: card,
+        modalBackgroundColor: card,
+        shape: const RoundedRectangleBorder(
+            borderRadius: BorderRadius.vertical(top: Radius.circular(22))),
+        clipBehavior: Clip.antiAlias,
+      ),
+      dialogTheme: base.dialogTheme.copyWith(
+        backgroundColor: card,
+        shape: shape,
+        titleTextStyle: base.textTheme.titleLarge?.copyWith(
+            color: ink, fontSize: 19, fontWeight: FontWeight.w600),
+      ),
+    );
+  }
+
   static const radius = 16.0;
 
   static bool _isDark(BuildContext context) =>
@@ -56,6 +97,7 @@ class IosWorkspaceHeader extends StatelessWidget {
         child: Row(children: [
           Expanded(
             child: Semantics(
+              container: true,
               header: true,
               child: Padding(
                 padding: const EdgeInsets.only(top: 2.5),
@@ -68,7 +110,7 @@ class IosWorkspaceHeader extends StatelessWidget {
             ConstrainedBox(
               constraints: BoxConstraints(
                   maxWidth: MediaQuery.sizeOf(context).width * 0.42),
-              child: trailing,
+              child: Semantics(container: true, child: trailing),
             ),
           ],
         ]),

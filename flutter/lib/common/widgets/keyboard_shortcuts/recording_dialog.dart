@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../../common.dart';
+import '../../../desktop/widgets/miaodesk_dialog.dart';
 import 'shortcut_utils.dart';
 
 /// Result of the recording dialog.
@@ -40,6 +41,7 @@ class RecordingResult {
 /// the conflict warning.
 Future<RecordingResult?> showRecordingDialog({
   required BuildContext context,
+  bool workspace = false,
   required String actionId,
   required String actionLabel,
   required List<Map<String, dynamic>> existingBindings,
@@ -48,7 +50,9 @@ Future<RecordingResult?> showRecordingDialog({
   return showDialog<RecordingResult>(
     context: context,
     barrierDismissible: false,
+    barrierColor: workspace ? const Color(0x33000000) : null,
     builder: (ctx) => _RecordingDialog(
+      workspace: workspace,
       actionId: actionId,
       actionLabel: actionLabel,
       existingBindings: existingBindings,
@@ -58,12 +62,14 @@ Future<RecordingResult?> showRecordingDialog({
 }
 
 class _RecordingDialog extends StatefulWidget {
+  final bool workspace;
   final String actionId;
   final String actionLabel;
   final List<Map<String, dynamic>> existingBindings;
   final String Function(String) actionLabelLookup;
 
   const _RecordingDialog({
+    required this.workspace,
     required this.actionId,
     required this.actionLabel,
     required this.existingBindings,
@@ -220,6 +226,24 @@ class _RecordingDialogState extends State<_RecordingDialog> {
 
   KeyEventResult _onRawKeyEvent(FocusNode node, RawKeyEvent event) {
     final data = event.data;
+    // macOS can report modifiers on the key itself without a flagsChanged event.
+    if (widget.workspace &&
+        event is RawKeyDownEvent &&
+        data is RawKeyEventDataMacOs &&
+        _mods.isEmpty &&
+        _key != null &&
+        physicalKeyName(event.physicalKey) == _key) {
+      final flags = <String>{
+        if (event.isMetaPressed) 'primary',
+        if (event.isControlPressed) 'ctrl',
+        if (event.isAltPressed) 'alt',
+        if (event.isShiftPressed) 'shift',
+      };
+      if (flags.isNotEmpty) {
+        setState(() => _mods = flags);
+        return KeyEventResult.handled;
+      }
+    }
     const gtkMod5Mask = 1 << 7;
     // GTK can expose AltGr only through Mod5, without a logical AltGraph key.
     if (event is RawKeyDownEvent &&
@@ -302,6 +326,52 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     return key.toUpperCase();
   }
 
+  Widget _workspaceCombo() {
+    const symbols = {
+      'Cmd': '⌘',
+      'Option': '⌥',
+      'Shift': '⇧',
+      'Control': '⌃',
+      'Right': '→',
+      'Left': '←',
+      'Enter': '↩',
+    };
+    final empty = _mods.isEmpty && _key == null;
+    return Container(
+      constraints: const BoxConstraints(minHeight: 54),
+      padding: const EdgeInsets.all(10),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: const Color(0xfffafafa),
+        border: Border.all(color: const Color(0xffe9e9e9)),
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: empty
+          ? const Icon(Icons.keyboard_outlined, size: 22, color: Colors.black45)
+          : Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                for (final key in _formatCombo().split('+'))
+                  Container(
+                    constraints: const BoxConstraints(minWidth: 27, minHeight: 20),
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xffe1f0ff),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      _isMac ? symbols[key] ?? key : key,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(fontSize: 12, color: Color(0xff0065df)),
+                    ),
+                  ),
+              ],
+            ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hasKey = _key != null;
@@ -373,6 +443,37 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     }
 
     final saveLabel = hasConflict ? 'Replace' : 'Save';
+
+    if (widget.workspace) {
+      return MiaoDesktopDialog(
+        title: '${translate('Set shortcut')} · ${widget.actionLabel}',
+        content: Focus(
+          focusNode: _focusNode,
+          autofocus: true,
+          onKeyEvent: _onKeyEvent,
+          onKey: _onRawKeyEvent,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _workspaceCombo(),
+              const SizedBox(height: 8),
+              statusLine,
+            ],
+          ),
+        ),
+        actions: [
+          MiaoDesktopDialogButton(
+            label: translate('Cancel'),
+            onPressed: () => Navigator.of(context).pop(),
+          ),
+          MiaoDesktopDialogButton(
+            label: translate(saveLabel),
+            primary: true,
+            onPressed: canSave ? _onSave : null,
+          ),
+        ],
+      );
+    }
 
     return AlertDialog(
       title: Text(

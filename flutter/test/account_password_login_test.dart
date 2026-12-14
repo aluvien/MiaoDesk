@@ -2,16 +2,37 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
 import 'package:flutter_hbb/consts.dart';
+import 'package:flutter_hbb/desktop/widgets/desktop_account_dialog.dart';
+import 'package:flutter_hbb/desktop/widgets/miaodesk_dialog.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isMacOS, isWindows;
 
 class _Binding extends Fake implements RustdeskImpl {
   String hidePasswordLogin = '';
   String? authenticatedProvider;
+  final replies = <Future<Map<String, dynamic>>>[];
+  final writes = <String>[];
+
+  @override
+  String mainGetLoginDeviceInfo({dynamic hint}) => '{}';
+
+  @override
+  Future<String> mainGetMyId({dynamic hint}) async => 'local';
+
+  @override
+  Future<String> mainGetUuid({dynamic hint}) async => 'device';
+
+  @override
+  Future<void> mainSetLocalOption(
+      {required String key, required String value, dynamic hint}) async {
+    writes.add(key);
+  }
+
   Future<String?>? loginOptionsResponse;
 
   @override
@@ -50,14 +71,23 @@ class _Binding extends Fake implements RustdeskImpl {
       String? body,
       required String header,
       dynamic hint}) async {
+    if (Uri.parse(url).path == '/api/login' && replies.isNotEmpty) return;
     expectSync(Uri.parse(url).path, '/api/login-options');
   }
 
   @override
-  Future<String?> mainGetHttpStatus(
-          {required String url, dynamic hint}) async =>
-      await loginOptionsResponse ??
-      jsonEncode({'body': '["oidc/azure"]', 'headers': {}, 'status_code': 200});
+  Future<String?> mainGetHttpStatus({required String url, dynamic hint}) async {
+    if (Uri.parse(url).path == '/api/login') {
+      return jsonEncode({
+        'body': jsonEncode(await replies.removeAt(0)),
+        'headers': {},
+        'status_code': 200
+      });
+    }
+    return await loginOptionsResponse ??
+        jsonEncode(
+            {'body': '["oidc/azure"]', 'headers': {}, 'status_code': 200});
+  }
 
   @override
   Future<void> mainAccountAuth(
@@ -74,6 +104,7 @@ class _Binding extends Fake implements RustdeskImpl {
 
 void main() {
   final binding = _Binding();
+  final compact = !isWeb && (isMacOS || isWindows);
 
   setUpAll(() async {
     isTest = true;
@@ -99,19 +130,126 @@ void main() {
       await openLogin(tester);
       final hidden = option == 'Y';
       expect(find.byType(TextField), hidden ? findsNothing : findsNWidgets(2));
-      expect(find.widgetWithText(ElevatedButton, 'Login'),
+      expect(
+          find.widgetWithText(
+              compact ? MiaoDesktopDialogButton : ElevatedButton, 'Login'),
           hidden ? findsNothing : findsOneWidget);
       expect(find.text('or'), hidden ? findsNothing : findsOneWidget);
       expect(find.text('Continue with Microsoft'), findsOneWidget);
-      final dialog =
-          tester.widget<CustomAlertDialog>(find.byType(CustomAlertDialog));
-      expect(dialog.onSubmit, hidden ? isNull : isNotNull);
+      final submit = compact
+          ? tester
+              .widget<DesktopAccountDialog>(find.byType(DesktopAccountDialog))
+              .onSubmit
+          : tester
+              .widget<CustomAlertDialog>(find.byType(CustomAlertDialog))
+              .onSubmit;
+      expect(submit, hidden ? isNull : isNotNull);
       await tester.tap(find.text('Continue with Microsoft'));
       await tester.pump();
       expect(binding.authenticatedProvider, 'azure');
       gFFI.dialogManager.dismissAll();
       await tester.pumpAndSettle();
     });
+  }
+
+  testWidgets('Desktop login keeps keyboard validation in the compact overlay',
+      (tester) async {
+    binding.hidePasswordLogin = '';
+    await openLogin(tester);
+    await tester.tap(find.byType(TextField).first);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(find.text('Username missed'), findsOneWidget);
+    await tester.enterText(find.byType(TextField).first, 'test');
+    await tester.tap(find.widgetWithText(MiaoDesktopDialogButton, 'Login'));
+    await tester.pumpAndSettle();
+    expect(find.text('Username missed'), findsNothing);
+    expect(find.text('Password missed'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField).last).obscureText,
+        isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(MiaoDesktopDialog), findsNothing);
+  }, skip: !compact);
+
+  testWidgets(
+      'Desktop verification and logout can be dismissed without submitting',
+      (tester) async {
+    await tester.pumpWidget(
+        MaterialApp(navigatorKey: globalKey, home: const Scaffold()));
+    addTearDown(gFFI.dialogManager.dismissAll);
+    for (final email in [false, true]) {
+      final result = verificationCodeDialog(null, null, email);
+      await tester.pumpAndSettle();
+      final field = tester.widget<TextField>(find.byType(TextField));
+      expect(
+          field.decoration?.hintText, email ? 'Verification code' : '2FA code');
+      await tester.enterText(find.byType(TextField), '123');
+      await tester.pump();
+      final verify = find.widgetWithText(MiaoDesktopDialogButton, 'Verify');
+      expect(tester.widget<MiaoDesktopDialogButton>(verify).onPressed, isNull);
+      await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+      await tester.pumpAndSettle();
+      expect(await result, isNull);
+    }
+    logOutConfirmDialog();
+    await tester.pumpAndSettle();
+    expect(find.text('logout_tip'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byType(MiaoDesktopDialog), findsNothing);
+  }, skip: !compact);
+
+  for (final cancelAt in ['password', 'verification', 'none']) {
+    testWidgets('Desktop two-step login, cancel at $cancelAt', (tester) async {
+      binding.hidePasswordLogin = '';
+      binding.writes.clear();
+      final reply = Completer<Map<String, dynamic>>();
+      if (cancelAt != 'password') {
+        binding.replies.add(Future.value({'type': 'email_check'}));
+      }
+      binding.replies.add(reply.future);
+      addTearDown(binding.replies.clear);
+      await openLogin(tester);
+      final login = loginDialog();
+      await tester.enterText(find.byType(TextField).first, 'demo');
+      await tester.enterText(find.byType(TextField).last, 'example');
+      await tester.tap(find.widgetWithText(MiaoDesktopDialogButton, 'Login'));
+      await tester.pump();
+      if (cancelAt != 'password') {
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.enterText(find.byType(TextField).last, '123456');
+        await tester.pump();
+        await tester
+            .tap(find.widgetWithText(MiaoDesktopDialogButton, 'Verify'));
+        await tester.pump();
+      }
+      expect(binding.replies, isEmpty);
+      if (cancelAt != 'none') {
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+      }
+      reply.complete({
+        'type': 'access_token',
+        'access_token': 'test-only',
+        if (cancelAt != 'none') 'user': {'name': 'discarded'}
+      });
+      await tester.pumpAndSettle();
+      if (cancelAt == 'none') {
+        expect(await login, isTrue);
+        expect(binding.writes, contains('access_token'));
+      } else {
+        expect(binding.writes, isNot(contains('access_token')));
+        expect(binding.writes, isNot(contains('user_info')));
+        if (cancelAt == 'verification') {
+          expect(find.byType(DesktopAccountDialog), findsOneWidget);
+          await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+          await tester.pumpAndSettle();
+        }
+        expect(await login, isFalse);
+      }
+      expect(find.byType(DesktopAccountDialog), findsNothing);
+    }, skip: !compact);
   }
 
   testWidgets('OIDC-only login shows loading before an empty provider response',

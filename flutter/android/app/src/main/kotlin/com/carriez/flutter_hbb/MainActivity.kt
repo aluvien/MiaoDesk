@@ -15,6 +15,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.Build
 import android.os.IBinder
@@ -53,6 +54,8 @@ class MainActivity : FlutterActivity() {
             get() = _rdClipboardManager;
     }
 
+    private var sessionPeripherals: SessionPeripherals? = null
+    private var sessionMiniWindow: SessionMiniWindow? = null
     private val channelTag = "mChannel"
     private val logTag = "mMainActivity"
     private var mainService: MainService? = null
@@ -91,6 +94,11 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        sessionMiniWindow = SessionMiniWindow(this, flutterEngine.dartExecutor.binaryMessenger)
+        sessionPeripherals = SessionPeripherals(
+            getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager,
+            flutterEngine.dartExecutor.binaryMessenger
+        )
         thread {
             try {
                 setCodecInfo()
@@ -98,6 +106,12 @@ class MainActivity : FlutterActivity() {
                 Log.e("MainActivity", "Failed to setCodecInfo: ${e.message}", e)
             }
         }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.O)
+    override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
+        sessionMiniWindow?.modeChanged(inPictureInPictureMode)
     }
 
     override fun onResume() {
@@ -254,6 +268,8 @@ class MainActivity : FlutterActivity() {
     }
 
     override fun onDestroy() {
+        sessionMiniWindow?.close()
+        sessionPeripherals?.close()
         documentPicker.close()
         Log.e(logTag, "onDestroy")
         // The process can outlive the UI whenever something keeps it alive:

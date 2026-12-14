@@ -21,6 +21,7 @@ import '../../models/shortcut_model.dart';
 import '../../common/shared_state.dart';
 import '../../utils/image.dart';
 import '../widgets/remote_toolbar.dart';
+import '../widgets/session_quality_panel.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
@@ -45,6 +46,7 @@ class RemotePage extends StatefulWidget {
     this.display,
     this.displays,
     this.tabController,
+    this.sessionHeader,
     this.switchUuid,
     this.forceRelay,
     this.isSharedPassword,
@@ -65,8 +67,22 @@ class RemotePage extends StatefulWidget {
   final bool? isSharedPassword;
   final SimpleWrapper<State<RemotePage>?> _lastState = SimpleWrapper(null);
   final DesktopTabController? tabController;
+  final Widget Function(RemotePage, Widget, ValueChanged<bool>)? sessionHeader;
 
   FFI get ffi => (_lastState.value! as _RemotePageState)._ffi;
+
+  // A tab can receive window commands before PageView creates its first frame.
+  FFI? get mountedSession => _lastState.value?.mounted == true ? ffi : null;
+
+  String get sessionLabel {
+    final alias = bind.mainGetPeerOptionSync(id: id, key: 'alias');
+    if (alias.isNotEmpty) return alias;
+    final host = mountedSession?.ffiModel.pi.hostname ?? '';
+    return host.isEmpty ? id : host;
+  }
+
+  Duration get elapsed =>
+      (_lastState.value! as _RemotePageState)._elapsed.elapsed;
 
   void releaseMacOSInputForTabTransfer() {
     if (!isMacOS) return;
@@ -90,6 +106,27 @@ class _RemotePageState extends State<RemotePage>
         WidgetsBindingObserver,
         TickerProviderStateMixin {
   Timer? _timer;
+  final _menuOpen = false.obs;
+  final _elapsed = Stopwatch();
+  final _showFullScreenHeader = false.obs;
+
+  void _controlCenterChanged(bool open) {
+    if (!mounted || _menuOpen.value == open) return;
+    _menuOpen.value = open;
+    if (open) {
+      if (isMacOS) {
+        _syncMacOSKeyboardGrab();
+      } else {
+        _rawKeyFocusNode.unfocus();
+      }
+    } else if (_isSelectedTab &&
+        !_isWindowBlur &&
+        _ffi.dialogManager.hasOpenDialogs) {
+      final overlay = _blockableOverlayState.key?.currentContext;
+      if (overlay != null) FocusScope.of(overlay).requestFocus();
+    }
+  }
+
   String keyboardMode = "legacy";
   bool _isWindowBlur = false;
   // Known macOS remote-input trade-offs (kept simple intentionally):
@@ -155,11 +192,17 @@ class _RemotePageState extends State<RemotePage>
       // SchedulerBinding.instance.lifecycleState is null in the first connection in a new window.
       _macOSLifecycleState = SchedulerBinding.instance.lifecycleState;
       WidgetsBinding.instance.addObserver(this);
-      _tabStateSubscription =
-          widget.tabController?.state.listen(_onMacOSTabStateChanged);
+    }
+    if (isMacOS || widget.sessionHeader != null) {
+      _tabStateSubscription = widget.tabController?.state.listen((state) {
+        // Activation from another window does not blur this window.
+        if (!_isSelectedTab) _ffi.dialogManager.dismissSessionMenu?.call();
+        if (isMacOS) _onMacOSTabStateChanged(state);
+      });
     }
     Get.put<FFI>(_ffi, tag: widget.id);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (widget.sessionHeader != null) _elapsed.start();
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
           _ffi.ffiModel.pi.platform, _ffi.dialogManager);
@@ -174,7 +217,8 @@ class _RemotePageState extends State<RemotePage>
         toolbarControls(context, widget.id, _ffi);
         registerSessionShortcutActions(_ffi,
             tabController: widget.tabController,
-            toolbarState: widget.toolbarState);
+            toolbarState:
+                widget.sessionHeader == null ? widget.toolbarState : null);
         registerToolbarShortcuts(context, widget.id, _ffi);
       }
     });
@@ -223,7 +267,9 @@ class _RemotePageState extends State<RemotePage>
     _blockableOverlayState.applyFfi(_ffi);
     // Call onSelected in post frame callback, since we cannot guarantee that the callback will not call setState.
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      widget.tabController?.onSelected?.call(widget.id);
+      if (mounted && _isSelectedTab) {
+        widget.tabController?.onSelected?.call(widget.id);
+      }
     });
 
     // Register callback to cancel debounce timer when relative mouse mode is disabled
@@ -292,10 +338,15 @@ class _RemotePageState extends State<RemotePage>
   // Every Windows requestFocus() must pass this, or a blocking dialog or an
   // inactive tab could hand remote input to this page.
   bool get _windowsCanFocusRemoteInput =>
-      _isSelectedTab && _blockableOverlayState.middleBlocked.isFalse;
+      !_menuOpen.value &&
+      _isSelectedTab &&
+      _blockableOverlayState.middleBlocked.isFalse;
 
   bool get _isMacOSKeyboardContextActive {
-    return stateGlobal.isFocused.value && !_isWindowBlur && _isSelectedTab;
+    return !_menuOpen.value &&
+        stateGlobal.isFocused.value &&
+        !_isWindowBlur &&
+        _isSelectedTab;
   }
 
   void _onMacOSTabStateChanged(DesktopTabState _) {
@@ -457,11 +508,22 @@ class _RemotePageState extends State<RemotePage>
     );
   }
 
+  // A secondary macOS engine can stay hidden after its window becomes key.
+  // Ask AppKit to verify visibility before enabling frames for this engine.
+  void _restoreVisibleMacOSWindow() {
+    if (isMacOS &&
+        _macOSLifecycleState == AppLifecycleState.hidden &&
+        _isSelectedTab) {
+      unawaited(kMacOSPermChannel.invokeMethod<void>('resumeVisibleSession'));
+    }
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (!isMacOS || _macOSLifecycleState == state) return;
     _macOSLifecycleState = state;
+    _restoreVisibleMacOSWindow();
     if (state == AppLifecycleState.resumed) {
       _syncMacOSKeyboardGrab(reassert: true);
     } else if (_macOSInputActive) {
@@ -520,6 +582,7 @@ class _RemotePageState extends State<RemotePage>
     }
     if (isMacOS) stateGlobal.getInputSource(force: true);
     stateGlobal.isFocused.value = true;
+    _restoreVisibleMacOSWindow();
 
     // Normal macOS windows wait for PointerEnter or PointerDown. A focused
     // fullscreen Space queues delayed recovery; if this window blurs again, the
@@ -653,6 +716,7 @@ class _RemotePageState extends State<RemotePage>
   @override
   Future<void> dispose() async {
     final closeSession = closeSessionOnDispose.remove(widget.id) ?? true;
+    _tabStateSubscription?.cancel();
 
     // https://github.com/flutter/flutter/issues/64935
     if (isMacOS) {
@@ -660,7 +724,6 @@ class _RemotePageState extends State<RemotePage>
       if (closeSession) {
         _releaseMacOSRemoteInput();
       }
-      _tabStateSubscription?.cancel();
       WidgetsBinding.instance.removeObserver(this);
     }
     super.dispose();
@@ -712,7 +775,10 @@ class _RemotePageState extends State<RemotePage>
       );
 
   Widget buildBody(BuildContext context) {
+    final useHeader = widget.sessionHeader != null;
     remoteToolbar(BuildContext context) => RemoteToolbar(
+          controlCenter: useHeader,
+          onControlCenterOpenChanged: useHeader ? _controlCenterChanged : null,
           id: widget.id,
           ffi: _ffi,
           state: widget.toolbarState,
@@ -769,29 +835,36 @@ class _RemotePageState extends State<RemotePage>
                       if (!_ffi.ffiModel.isPeerAndroid) {
                         return Offstage();
                       } else {
-                        return Obx(() => Offstage(
-                              offstage: _ffi.dialogManager
-                                  .mobileActionsOverlayVisible.isFalse,
-                              child: Overlay(initialEntries: [
-                                makeMobileActionsOverlayEntry(
-                                  () => _ffi.dialogManager
-                                      .setMobileActionsOverlayVisible(false),
-                                  ffi: _ffi,
-                                )
-                              ]),
-                            ));
+                        return Selector<FfiModel, bool>(
+                          selector: (_, model) =>
+                              useHeader && (!model.keyboard || model.viewOnly),
+                          builder: (_, blocked, overlay) => Obx(() => Offstage(
+                                offstage: _ffi.dialogManager
+                                        .mobileActionsOverlayVisible.isFalse ||
+                                    blocked,
+                                child: overlay,
+                              )),
+                          child: Overlay(initialEntries: [
+                            makeMobileActionsOverlayEntry(
+                              () => _ffi.dialogManager
+                                  .setMobileActionsOverlayVisible(false),
+                              ffi: _ffi,
+                            )
+                          ]),
+                        );
                       }
                     }(),
               // Use Overlay to enable rebuild every time on menu button click.
               // Hide toolbar when relative mouse mode is active to prevent
               // cursor from escaping to toolbar area.
-              Obx(() => _ffi.inputModel.relativeMouseMode.value
-                  ? const Offstage()
-                  : _ffi.ffiModel.pi.isSet.isTrue
-                      ? Overlay(initialEntries: [
-                          OverlayEntry(builder: remoteToolbar)
-                        ])
-                      : remoteToolbar(context)),
+              if (!useHeader)
+                Obx(() => _ffi.inputModel.relativeMouseMode.value
+                    ? const Offstage()
+                    : _ffi.ffiModel.pi.isSet.isTrue
+                        ? Overlay(initialEntries: [
+                            OverlayEntry(builder: remoteToolbar)
+                          ])
+                        : remoteToolbar(context)),
               _ffi.ffiModel.pi.isSet.isFalse ? emptyOverlay() : Offstage(),
             ],
           ),
@@ -799,34 +872,89 @@ class _RemotePageState extends State<RemotePage>
       );
     }
 
-    return Scaffold(
-      backgroundColor: Theme.of(context).colorScheme.background,
-      body: Obx(() {
-        final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
-            _ffi.ffiModel.waitForFirstImage.isFalse;
-        if (imageReady) {
-          // If the privacy mode(disable physical displays) is switched,
-          // we should not dismiss the dialog immediately.
-          if (DateTime.now().difference(togglePrivacyModeTime) >
-              const Duration(milliseconds: 3000)) {
-            // `dismissAll()` is to ensure that the state is clean.
-            // It's ok to call dismissAll() here.
-            _ffi.dialogManager.dismissAll();
-            // Recreate the block state to refresh the state.
-            _blockableOverlayState = BlockableOverlayState();
-            _blockableOverlayState.applyFfi(_ffi);
-          }
-          // Block the whole `bodyWidget()` when dialog shows.
-          return BlockableOverlay(
-            underlying: bodyWidget(),
-            state: _blockableOverlayState,
-          );
-        } else {
-          // `_blockableOverlayState` is not recreated here.
-          // The toolbar's block state won't work properly when reconnecting, but that's okay.
-          return bodyWidget();
+    final viewport = Obx(() {
+      final imageReady = _ffi.ffiModel.pi.isSet.isTrue &&
+          _ffi.ffiModel.waitForFirstImage.isFalse;
+      if (imageReady) {
+        // If the privacy mode(disable physical displays) is switched,
+        // we should not dismiss the dialog immediately.
+        if (DateTime.now().difference(togglePrivacyModeTime) >
+            const Duration(milliseconds: 3000)) {
+          // `dismissAll()` is to ensure that the state is clean.
+          // It's ok to call dismissAll() here.
+          _ffi.dialogManager.dismissAll();
+          // Recreate the block state to refresh the state.
+          _blockableOverlayState = BlockableOverlayState();
+          _blockableOverlayState.applyFfi(_ffi);
         }
-      }),
+        // Block the whole `bodyWidget()` when dialog shows.
+        return BlockableOverlay(
+          underlying: bodyWidget(),
+          state: _blockableOverlayState,
+        );
+      } else {
+        // `_blockableOverlayState` is not recreated here.
+        // The toolbar's block state won't work properly when reconnecting, but that's okay.
+        return bodyWidget();
+      }
+    });
+    if (!useHeader) {
+      return Scaffold(
+          backgroundColor: Theme.of(context).colorScheme.background,
+          body: viewport);
+    }
+    final canvas = Obx(() {
+      // The selected session changes before PageView jumps to its page.
+      final inactive = !_isSelectedTab;
+      return ExcludeFocus(
+        excluding: inactive,
+        // Keep the dialog focus history separate from the header's menu.
+        child: FocusScope(
+          child: AbsorbPointer(
+              absorbing: inactive || _menuOpen.value, child: viewport),
+        ),
+      );
+    });
+    final bar = Obx(() {
+      final inactive = !_isSelectedTab;
+      return ExcludeFocus(
+        excluding: inactive,
+        child: AbsorbPointer(
+          absorbing: inactive,
+          child: widget.sessionHeader!(
+              widget,
+              _ffi.inputModel.relativeMouseMode.value || !_ffi.ffiModel.pi.isSet.value
+                  ? const SizedBox.shrink()
+                  : remoteToolbar(context),
+              _controlCenterChanged),
+        ),
+      );
+    });
+    // In fullscreen the reveal strip must not change the remote canvas size.
+    return Scaffold(
+      backgroundColor: kColorCanvas,
+      body: SizedBox.expand(
+          child: Stack(children: [
+        Obx(() =>
+            Positioned.fill(top: stateGlobal.tabBarHeight, child: canvas)),
+        Obx(() {
+          final full = stateGlobal.fullscreen.value;
+          if (full && _ffi.inputModel.relativeMouseMode.value) {
+            return const SizedBox.shrink();
+          }
+          final visible =
+              !full || _showFullScreenHeader.value || _menuOpen.value;
+          return MouseRegion(
+            onEnter: (_) {
+              if (full) _showFullScreenHeader.value = true;
+            },
+            onExit: (_) => _showFullScreenHeader.value = false,
+            child: visible
+                ? bar
+                : const SizedBox(width: double.infinity, height: 3),
+          );
+        }),
+      ])),
     );
   }
 
@@ -949,7 +1077,8 @@ class _RemotePageState extends State<RemotePage>
           stateGlobal.getInputSource(force: true);
           _syncMacOSKeyboardGrab(
               reassert: !isInputSourceFlutter, allowInactiveLifecycle: true);
-        } else if (!_rawKeyFocusNode.hasFocus) {
+        } else if ((!isWindows || _windowsCanFocusRemoteInput) &&
+            !_rawKeyFocusNode.hasFocus) {
           _rawKeyFocusNode.requestFocus();
         }
       },
@@ -1009,7 +1138,11 @@ class _RemotePageState extends State<RemotePage>
         top: 10,
         right: 10,
         child: _buildRawTouchAndPointerRegion(
-            QualityMonitor(_ffi.qualityMonitorModel), null, null),
+            widget.sessionHeader == null
+                ? QualityMonitor(_ffi.qualityMonitorModel)
+                : SessionQualityPanel(_ffi.qualityMonitorModel),
+            null,
+            null),
       ),
     );
     return Stack(

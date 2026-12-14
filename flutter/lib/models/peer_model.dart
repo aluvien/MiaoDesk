@@ -1,6 +1,9 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
+import '../common.dart' show isMobile, isWeb;
+import '../common/widgets/peers_view.dart' show LoadEvent;
+import '../mobile/favorite_devices.dart';
 import 'platform_model.dart';
 // ignore: depend_on_referenced_packages
 import 'package:collection/collection.dart';
@@ -17,7 +20,12 @@ class Peer {
   bool forceAlwaysRelay = false;
   String rdpPort;
   String rdpUsername;
-  bool online = false;
+  // No status reply yet is distinct from an explicit offline reply on mobile.
+  bool? _online;
+  bool get online => _online == true;
+  set online(bool value) => _online = value;
+  bool get offline => _online == false;
+  bool get hasOnlineStatus => _online != null;
   String loginName; //login username
   String device_group_name;
   String note;
@@ -162,7 +170,7 @@ class Peer {
         device_group_name: other.device_group_name,
         note: other.note,
         sameServer: other.sameServer);
-    peer.online = other.online;
+    peer._online = other._online;
     return peer;
   }
 }
@@ -193,7 +201,12 @@ class Peers extends ChangeNotifier {
       _updateOnlineState(evt);
     });
     platformFFI.registerEventHandler(loadEvent, name, (evt) async {
-      _updatePeers(evt);
+      final favorites = isMobile &&
+              !isWeb &&
+              (loadEvent == LoadEvent.favorite || loadEvent == LoadEvent.recent)
+          ? await bind.mainGetFav()
+          : null;
+      _updatePeers(evt, favorites: favorites);
     });
   }
 
@@ -232,7 +245,8 @@ class Peers extends ChangeNotifier {
     evt['offlines'].split(',').forEach((offline) {
       for (var i = 0; i < peers.length; i++) {
         if (peers[i].id == offline) {
-          if (peers[i].online) {
+          if (peers[i].online ||
+              (isMobile && !isWeb && !peers[i].hasOnlineStatus)) {
             changedCount += 1;
             peers[i].online = false;
           }
@@ -246,12 +260,22 @@ class Peers extends ChangeNotifier {
     }
   }
 
-  void _updatePeers(Map<String, dynamic> evt) {
+  void _updatePeers(Map<String, dynamic> evt, {List<String>? favorites}) {
     final onlineStates = _getOnlineStates();
     if (getInitPeers != null) {
       peers = getInitPeers?.call() ?? [];
     } else {
       peers = _decodePeers(evt['peers']);
+      if (favorites != null && loadEvent == LoadEvent.favorite) {
+        peers = mobileFavoritePeers(peers, favorites);
+      } else if (favorites != null && favorites.isNotEmpty) {
+        final saved = favorites.toSet();
+        for (final peer in peers) {
+          if (peer.alias.isEmpty && saved.contains(peer.id)) {
+            peer.alias = mobileFavoriteAlias(peer.id);
+          }
+        }
+      }
     }
 
     restPeerIds = [];
@@ -260,8 +284,7 @@ class Peers extends ChangeNotifier {
     }
 
     for (var peer in peers) {
-      final state = onlineStates[peer.id];
-      peer.online = state != null && state != false;
+      peer._online = onlineStates[peer.id];
     }
     event = UpdateEvent.load;
     notifyListeners();
@@ -270,7 +293,7 @@ class Peers extends ChangeNotifier {
   Map<String, bool> _getOnlineStates() {
     var onlineStates = <String, bool>{};
     for (var peer in peers) {
-      onlineStates[peer.id] = peer.online;
+      if (peer.hasOnlineStatus) onlineStates[peer.id] = peer.online;
     }
     return onlineStates;
   }

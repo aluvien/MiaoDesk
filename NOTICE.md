@@ -8,6 +8,8 @@ RustDesk 及其原始代码的版权归 Purslane Tech Pte. Ltd. 和各自贡献�
 
 2026-12-13，MiaoDesk 修复了 Windows 当前用户安装版在远程协助时误入旧安装器的问题。MiaoDesk corrected legacy setup detection for per-user Windows installations on 2026-12-13.
 
+2026-12-14，MiaoDesk 更新了桌面设置、连接窗口和控制中心，调整了手机端设备、文件、录屏及会话菜单，并将观看模式的输入限制扩展至 Android。On 2026-12-14, MiaoDesk updated desktop settings, connection windows, the control center, mobile device and file management, recording and session controls, and extended viewing-session input restrictions to Android.
+
 MiaoDesk is an independent modified distribution of RustDesk, copyright Purslane Tech Pte. Ltd. and respective contributors. The MiaoDesk project changed branding, user interfaces, session controls, desktop wallpaper transfer, capture, optional server configuration and release delivery on 2026-12-12. Original notices and third-party licenses remain in effect. This software is licensed under the GNU AGPL version 3 and comes without warranty.
 
 ## 获取源码 · Corresponding source

@@ -5,7 +5,8 @@ import 'package:dash_chat_2/dash_chat_2.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:flutter_hbb/common.dart' show SessionID;
+import 'package:flutter_hbb/common.dart' show DesktopType, SessionID, desktopType;
+import 'package:flutter_hbb/common/shared_state.dart' show BlockInputState;
 import 'package:flutter_hbb/common/widgets/keyboard_shortcuts/shortcut_constants.dart';
 import 'package:flutter_hbb/common/widgets/toolbar.dart';
 import 'package:flutter_hbb/generated_bridge.dart';
@@ -45,6 +46,24 @@ class _ChatBinding extends Fake implements RustdeskImpl {
 class _ToolbarBinding extends _ChatBinding {
   String option = '';
   int voiceCallRequests = 0;
+  int lockRequests = 0;
+
+  @override
+  Future<void> sessionLockScreen(
+      {required SessionID sessionId, dynamic hint}) async {
+    lockRequests++;
+  }
+
+  final typed = <String>[];
+  @override
+  String mainGetPeerOptionSync(
+          {required String id, required String key, dynamic hint}) => '';
+  @override
+  Future<void> sessionInputString(
+      {required SessionID sessionId, required String value, dynamic hint}) async {
+    typed.add(value);
+  }
+
   @override
   Future<void> sessionRequestVoiceCall(
       {required SessionID sessionId, dynamic hint}) async {
@@ -57,7 +76,22 @@ class _ToolbarBinding extends _ChatBinding {
   @override
   bool isDisableAccount({dynamic hint}) => false;
   @override
-  int versionToNumber({required String v, dynamic hint}) => 1;
+  int versionToNumber({required String v, dynamic hint}) =>
+      v == '1.1.9' ? 0 : 1;
+
+  final toggles = <String>[];
+
+  @override
+  Future<void> sessionToggleOption(
+      {required SessionID sessionId, required String value, dynamic hint}) async {
+    toggles.add(value);
+  }
+
+  @override
+  Future<bool?> sessionGetToggleOption(
+          {required SessionID sessionId, required String arg, dynamic hint}) async =>
+      true;
+
   @override
   int peerGetSessionsCount(
           {required String id, required int connType, dynamic hint}) =>
@@ -85,9 +119,26 @@ class _Chat extends ChatModel {
 
 class _LegacyBinding extends _ChatBinding {
   @override
+  int versionToNumber({required String v, dynamic hint}) => 1;
+
+  @override
   String mainGetBuildinOption({required String key, dynamic hint}) => '';
 
   final keys = <(String, bool, bool)>[];
+  final hid = <(int, bool)>[];
+  Completer<void>? keyDown;
+
+  @override
+  Future<void> sessionHandleFlutterKeyEvent(
+      {required SessionID sessionId,
+      required String character,
+      required int usbHid,
+      required int lockModes,
+      required bool downOrUp,
+      dynamic hint}) async {
+    hid.add((usbHid, downOrUp));
+    if (downOrUp && keyDown != null) await keyDown!.future;
+  }
 
   @override
   bool sessionGetToggleOptionSync(
@@ -173,6 +224,85 @@ void main() {
   });
 
   tearDown(() => model.clear());
+
+  for (final cancel in ['disable', 'revoke', 'dispose']) {
+    test('pending pointer lock stays off after $cancel', () async {
+      platformFFI.setBindingForTesting(_LegacyBinding());
+      session.ffiModel.pi.version = '1.4.6';
+      const host = MethodChannel('org.rustdesk.rustdesk/host');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final calls = <String>[];
+      final ready = Completer<bool>();
+      messenger.setMockMethodCallHandler(host, (call) async {
+        calls.add(call.method);
+        if (call.method == 'enableNativeRelativeMouseMode') return ready.future;
+        return true;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(host, null));
+      final input = InputModel(WeakReference(session));
+      addTearDown(input.disposeRelativeMouseMode);
+      input.updateImageWidgetSize(const Size(800, 600));
+      expect(input.setRelativeMouseMode(true), isTrue);
+      switch (cancel) {
+        case 'disable':
+          input.setRelativeMouseMode(false);
+        case 'revoke':
+          session.ffiModel.permissions['keyboard'] = false;
+        case 'dispose':
+          input.disposeRelativeMouseMode();
+      }
+      ready.complete(true);
+      await pumpEventQueue();
+      expect(input.relativeMouseMode.value, isFalse);
+      if (isMacOS) {
+        expect(calls,
+            ['enableNativeRelativeMouseMode', 'disableNativeRelativeMouseMode']);
+      }
+    }, skip: !(isMacOS || isWindows));
+  }
+
+  test('a desktop key release cannot overtake a pending press', () async {
+    final binding = _LegacyBinding()..keyDown = Completer<void>();
+    platformFFI.setBindingForTesting(binding);
+    final input = InputModel(WeakReference(session));
+    addTearDown(input.disposeRelativeMouseMode);
+    input.newKeyboardMode('a', 4, true, false);
+    input.newKeyboardMode('', 4, false, false);
+    await pumpEventQueue();
+    expect(binding.hid, [(4, true)]);
+    binding.keyDown!.complete();
+    await pumpEventQueue();
+    expect(binding.hid, [(4, true), (4, false)]);
+  }, skip: !(isMacOS || isWindows));
+
+  test('leaving the remote canvas releases each held Option exactly once', () async {
+    final binding = _LegacyBinding();
+    platformFFI.setBindingForTesting(binding);
+    session.ffiModel.pi.platform = kPeerPlatformMacOS;
+    final input = InputModel(WeakReference(session));
+    addTearDown(() {
+      session.closed = true;
+      input.resetModifiers();
+      input.disposeRelativeMouseMode();
+      session.ffiModel.dispose();
+    });
+    const left = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.altLeft,
+        logicalKey: LogicalKeyboardKey.altLeft,
+        timeStamp: Duration.zero);
+    const right = KeyDownEvent(
+        physicalKey: PhysicalKeyboardKey.altRight,
+        logicalKey: LogicalKeyboardKey.altRight,
+        timeStamp: Duration.zero);
+    input.handleKeyEvent(left);
+    input.handleKeyEvent(right);
+    input.enterOrLeave(false);
+    input.enterOrLeave(false);
+    await pumpEventQueue();
+    expect(
+        binding.hid, [(0xe2, true), (0xe6, true), (0xe2, false), (0xe6, false)]);
+  });
 
   for (final peer in [
     kPeerPlatformWindows,
@@ -300,6 +430,145 @@ void main() {
       expect(calls, [action, 'chat']);
     });
   }
+
+  testWidgets('Lock desktop is unavailable on Android even with a stale action',
+      (tester) async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    VoidCallback? lock() => toolbarControls(context, session.id, session)
+        .singleWhere((item) => item.actionId == kShortcutActionInsertLock)
+        .onPressed;
+    final pi = session.ffiModel.pi..platform = kPeerPlatformMacOS;
+    final desktopLock = lock()!;
+    desktopLock();
+    expect(binding.lockRequests, 1);
+    pi.platform = kPeerPlatformAndroid;
+    expect(lock(), isNull);
+    desktopLock();
+    expect(binding.lockRequests, 1);
+  });
+
+  testWidgets('view-only keeps Windows controls visible and only permits unblocking',
+      (tester) async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    final previous = desktopType;
+    desktopType = DesktopType.remote;
+    final id = session.id;
+    BlockInputState.init(id);
+    addTearDown(() {
+      BlockInputState.delete(id);
+      desktopType = previous;
+    });
+    final peer = session.ffiModel;
+    peer.pi
+      ..platform = kPeerPlatformWindows
+      ..version = '1.4.6'
+      ..sasEnabled = true;
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    VoidCallback? action(String key) => toolbarControls(context, id, session)
+        .singleWhere((item) => item.actionId == key)
+        .onPressed;
+    final block = action(kShortcutActionToggleBlockInput)!;
+    peer.setViewOnly(id, true);
+    block();
+    expect(binding.toggles, isEmpty);
+    for (final key in [
+      kShortcutActionToggleBlockInput,
+      kShortcutActionSendCtrlAltDel,
+      kShortcutActionInsertLock,
+      kShortcutActionRestartRemote,
+    ]) {
+      expect(action(key), isNull, reason: key);
+    }
+    BlockInputState.find(id).value = true;
+    final unblock = action(kShortcutActionToggleBlockInput)!;
+    unblock();
+    unblock();
+    expect(binding.toggles, ['unblock-input']);
+    peer.setViewOnly(id, false);
+    action(kShortcutActionToggleBlockInput)!();
+    expect(binding.toggles, ['unblock-input', 'block-input']);
+  }, skip: !isMacOS && !isWindows);
+
+  testWidgets('clipboard typing stops when view-only starts during a read',
+      (tester) async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    final peer = session.ffiModel;
+    peer.pi.version = '1.4.6';
+    final read = Completer<Map<String, String>>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform,
+        (call) => call.method == 'Clipboard.getData' ? read.future : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(
+        SystemChannels.platform, null));
+    TTextMenu paste() => toolbarControls(context, session.id, session)
+        .singleWhere((item) => item.actionId == kShortcutActionSendClipboardKeystrokes);
+    paste().onPressed!();
+    await tester.pump();
+    peer.setViewOnly(session.id, true);
+    read.complete({'text': 'sample'});
+    await tester.pump();
+    expect(binding.typed, isEmpty);
+    expect(paste().onPressed, isNull);
+    await tester.pumpWidget(MaterialApp(
+      home: ListView(children: [
+        for (final entry in toolbarControls(context, session.id, session))
+          MenuItemButton(onPressed: entry.onPressed, child: entry.child),
+      ]),
+    ));
+    final password = find.widgetWithText(MenuItemButton, 'OS Password');
+    expect(tester.widget<MenuItemButton>(password).onPressed, isNull);
+    peer.setViewOnly(session.id, false);
+    toolbarControls(tester.element(find.byType(ListView)), session.id, session)
+        .singleWhere((item) => item.actionId == kShortcutActionSendClipboardKeystrokes)
+        .onPressed!();
+    await tester.pump();
+    expect(binding.typed, ['sample']);
+  });
+
+  testWidgets('file transfer shortcut follows the remote control menu',
+      (tester) async {
+    platformFFI.setBindingForTesting(_ToolbarBinding());
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    Iterable<TTextMenu> entries() =>
+        toolbarControls(context, session.id, session)
+            .where((item) => item.actionId == kShortcutActionOpenFileTransfer);
+
+    expect((entries().single.child as Text).data, 'Transfer file');
+    expect(entries().single.onPressed, isNotNull);
+    session.connType = ConnType.viewCamera;
+    expect(entries(), isEmpty);
+  });
+
+  test('view only shortcut requires keyboard permission and a compatible peer',
+      () async {
+    final binding = _ToolbarBinding();
+    platformFFI.setBindingForTesting(binding);
+    registerSessionShortcutActions(session);
+    final peer = session.ffiModel;
+    peer.pi.version = '1.1.9';
+    model.onTriggered(kShortcutActionToggleViewOnly);
+    await pumpEventQueue();
+    peer.pi.version = '1.2.0';
+    peer.permissions['keyboard'] = false;
+    model.onTriggered(kShortcutActionToggleViewOnly);
+    await pumpEventQueue();
+    expect(binding.toggles, isEmpty);
+
+    peer.permissions['keyboard'] = true;
+    model.onTriggered(kShortcutActionToggleViewOnly);
+    await pumpEventQueue();
+    expect(binding.toggles, [kOptionToggleViewOnly]);
+    expect(peer.viewOnly, isTrue);
+  });
 
   test('the voice call shortcut respects the toolbar option', () async {
     final binding = _ToolbarBinding();

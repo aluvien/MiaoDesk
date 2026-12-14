@@ -34,12 +34,17 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/apple_device_badge.dart';
 import '../../common/widgets/login.dart';
+import '../widgets/favorite_device_dialog.dart';
+import '../widgets/miaodesk_dialog.dart';
 import 'mac_workspace_style.dart';
+import 'desktop_message_center.dart';
 
 part 'mac_workspace.dart';
 
 class DesktopHomePage extends StatefulWidget {
   const DesktopHomePage({Key? key}) : super(key: key);
+
+  static bool hasStatusMenu = false;
 
   static bool get usesWorkspace =>
       !bind.isIncomingOnly() &&
@@ -533,10 +538,15 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                           ),
                           onHover: (value) => refreshHover.value = value,
                         ).marginOnly(right: 8, top: 4),
-                      if (!bind.isDisableSettings())
+                      if (!bind.isDisableSettings() &&
+                          (!(isMacOS || isWindows) ||
+                              (DesktopSettingPage.tabKeys.contains(SettingsTabKey.safety) &&
+                                  !isChangePermanentPasswordDisabled())))
                         InkWell(
                           child: Tooltip(
-                            message: translate('Change Password'),
+                            message: translate(isMacOS || isWindows
+                                ? 'Set custom verification code'
+                                : 'Change Password'),
                             child: Obx(
                               () => Icon(
                                 Icons.edit,
@@ -547,8 +557,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                               ).marginOnly(right: 8, top: 4),
                             ),
                           ),
-                          onTap: () => DesktopSettingPage.switch2page(
-                              SettingsTabKey.safety),
+                          onTap: isMacOS || isWindows
+                              ? () => editDesktopVerificationCode(context)
+                              : () => DesktopSettingPage.switch2page(
+                                  SettingsTabKey.safety),
                           onHover: (value) => editHover.value = value,
                         ),
                     ],
@@ -826,7 +838,12 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
     });
     Get.put<RxBool>(svcStopped, tag: 'stop-service');
-    rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
+    if (isMacOS && DesktopHomePage.usesWorkspace &&
+        !bind.mainIsInstalledDaemon(prompt: false)) {
+      _installMacStatusMenu();
+    } else {
+      rustDeskWinManager.registerActiveWindowListener(onActiveWindowChanged);
+    }
 
     screenToMap(window_size.Screen screen) => {
           'frame': {
@@ -860,6 +877,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       }
       if (call.method == kWindowMainWindowOnTop) {
         windowOnTop(null);
+      } else if (call.method == 'hasStatusMenu') {
+        return DesktopHomePage.hasStatusMenu;
       } else if (call.method == kWindowRefreshCurrentUser) {
         gFFI.userModel.refreshCurrentUser();
       } else if (call.method == kWindowGetScreenList) {

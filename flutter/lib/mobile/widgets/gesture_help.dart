@@ -5,6 +5,8 @@ import 'package:flutter_hbb/models/model.dart';
 import 'package:get/get.dart';
 import 'package:toggle_switch/toggle_switch.dart';
 
+import 'ios_workspace_style.dart';
+
 class GestureIcons {
   static const String _family = 'gestureicons';
 
@@ -97,9 +99,13 @@ class _GestureHelpState extends State<GestureHelp> {
                       ToggleSwitch(
                         initialLabelIndex: _selectedIndex,
                         activeFgColor: Colors.white,
-                        inactiveFgColor: Colors.white60,
-                        activeBgColor: [MyTheme.accent],
-                        inactiveBgColor: Theme.of(context).hintColor,
+                        inactiveFgColor: isIOS
+                            ? Theme.of(context).colorScheme.onSurface
+                            : Colors.white60,
+                        activeBgColor: [isIOS ? IosWorkspaceStyle.accent : MyTheme.accent],
+                        inactiveBgColor: isIOS
+                            ? IosWorkspaceStyle.filterFill(context)
+                            : Theme.of(context).hintColor,
                         totalSwitches: 2,
                         minWidth: 150,
                         fontSize: 15,
@@ -372,13 +378,15 @@ class GestureInfo extends StatelessWidget {
             Icon(
               icon,
               size: iconSize,
-              color: iconColor,
+              color: isIOS ? IosWorkspaceStyle.accent : iconColor,
             ),
             SizedBox(height: 6),
             Text(fromText,
                 textAlign: TextAlign.center,
                 style:
-                    TextStyle(fontSize: 9, color: Theme.of(context).hintColor)),
+                    TextStyle(fontSize: isIOS ? 11 : 9, color: isIOS
+                        ? IosWorkspaceStyle.secondaryText(context)
+                        : Theme.of(context).hintColor)),
             SizedBox(height: 3),
             Text(toText,
                 textAlign: TextAlign.center,

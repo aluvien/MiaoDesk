@@ -56,7 +56,7 @@ private final class MobileWorkspaceTabBar: NSObject, FlutterPlatformView,
 
   func view() -> UIView { host }
 
-  private func icon(_ index: Int) -> UIImage {
+  private func icon(_ index: Int, selected: Bool = false) -> UIImage {
     let renderer = UIGraphicsImageRenderer(size: CGSize(width: 24, height: 24))
     return renderer.image { context in
       let g = context.cgContext
@@ -66,7 +66,7 @@ private final class MobileWorkspaceTabBar: NSObject, FlutterPlatformView,
       func box(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ r: CGFloat) {
         g.addPath(UIBezierPath(roundedRect: CGRect(x: x, y: y, width: w, height: h),
                                cornerRadius: r).cgPath)
-        g.strokePath()
+        g.drawPath(using: selected ? .fillStroke : .stroke)
       }
       if index == 0 {
         box(2, 3, 15, 12, 1.6)
@@ -84,10 +84,11 @@ private final class MobileWorkspaceTabBar: NSObject, FlutterPlatformView,
         g.addQuadCurve(to: CGPoint(x: 15.5, y: 21), control: CGPoint(x: 21, y: 21))
         g.strokePath()
       } else {
-        g.strokeEllipse(in: CGRect(x: 7.5, y: 2.5, width: 9, height: 11))
+        g.addEllipse(in: CGRect(x: 7.5, y: 2.5, width: 9, height: 11))
+        g.drawPath(using: selected ? .fillStroke : .stroke)
         g.move(to: CGPoint(x: 2, y: 21))
         g.addQuadCurve(to: CGPoint(x: 22, y: 21), control: CGPoint(x: 12, y: 13))
-        g.strokePath()
+        g.drawPath(using: selected ? .fillStroke : .stroke)
       }
     }.withRenderingMode(.alwaysTemplate)
   }
@@ -117,6 +118,15 @@ private final class MobileWorkspaceTabBar: NSObject, FlutterPlatformView,
           }
         }
       }
+      for (index, item) in controller.tabs.enumerated() {
+        #if compiler(>=6.3)
+        if #available(iOS 26.1, *) {
+          if item.selectedImage == nil { item.selectedImage = icon(index, selected: true) }
+          continue
+        }
+        #endif
+        item.image = icon(index, selected: index == selected)
+      }
       controller.selectedTab = controller.tabs[selected]
     } else {
       if labels != updatedLabels {
@@ -125,6 +135,7 @@ private final class MobileWorkspaceTabBar: NSObject, FlutterPlatformView,
           let tab = UIViewController()
           tab.view.backgroundColor = .clear
           tab.tabBarItem = UITabBarItem(title: label, image: icon(symbol), tag: 0)
+          tab.tabBarItem.selectedImage = icon(symbol, selected: true)
           return tab
         }
       }

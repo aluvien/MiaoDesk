@@ -28,6 +28,7 @@ pub mod action_id {
     pub const TOGGLE_BLOCK_INPUT: &str   = "toggle_block_input";
     pub const TOGGLE_RECORDING: &str     = "toggle_recording";
     pub const SWITCH_SIDES: &str         = "switch_sides";
+    pub const OPEN_FILE_TRANSFER: &str   = "open_file_transfer";
     pub const CLOSE_TAB: &str            = "close_tab";
     pub const TOGGLE_TOOLBAR: &str       = "toggle_toolbar";
     pub const RESTART_REMOTE: &str       = "restart_remote";
@@ -287,6 +288,7 @@ fn action_available_on_platform(action: &str, platform: &str, is_wayland: bool) 
         action_id::TOGGLE_RELATIVE_MOUSE_MODE => !mobile && !is_wayland,
         action_id::TOGGLE_FULLSCREEN | action_id::SCREENSHOT | action_id::SWITCH_TAB_NEXT
         | action_id::SWITCH_TAB_PREV | action_id::CLOSE_TAB | action_id::SWITCH_SIDES
+        | action_id::OPEN_FILE_TRANSFER
         | action_id::TOGGLE_TOOLBAR | action_id::PIN_TOOLBAR | action_id::SWITCH_DISPLAY_ALL
         | action_id::TOGGLE_ENABLE_FILE_COPY_PASTE | action_id::KEYBOARD_MODE_MAP
         | action_id::KEYBOARD_MODE_TRANSLATE | action_id::KEYBOARD_MODE_LEGACY
@@ -391,6 +393,7 @@ const RELEASE_ACTION_IDS: &[&str] = &[
     action_id::SWITCH_TAB_PREV,
     action_id::RESTART_REMOTE,
     action_id::SWITCH_SIDES,
+    action_id::OPEN_FILE_TRANSFER,
     action_id::TOGGLE_CHAT,
 ];
 
@@ -971,6 +974,7 @@ mod tests {
     fn active_cache_omits_platform_hidden_saved_actions() {
         let _guard = CACHE_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let actions = [action_id::SWITCH_DISPLAY_ALL, action_id::KEYBOARD_MODE_MAP,
+            action_id::OPEN_FILE_TRANSFER,
             action_id::TOGGLE_SHOW_MY_CURSOR, action_id::TOGGLE_ZOOM_CURSOR,
             action_id::TOGGLE_RECORDING, action_id::TOGGLE_VOICE_CALL,
             action_id::RESET_CANVAS, action_id::TOGGLE_MUTE, action_id::SEND_CTRL_ALT_DEL];
@@ -1504,6 +1508,7 @@ mod tests {
             pass_through: false,
             bindings: vec![
                 Binding { action: action_id::CLOSE_TAB.into(), mods: prefix(), key: "w".into() },
+                Binding { action: action_id::OPEN_FILE_TRANSFER.into(), mods: prefix(), key: "f".into() },
                 Binding { action: action_id::SCREENSHOT.into(), mods: prefix(), key: "p".into() },
             ],
         });
@@ -1511,6 +1516,11 @@ mod tests {
             try_dispatch(Some(sid), e, "map", || "windows".into(), |_| {})
         };
         let pending_for = |k: Key| RELEASE_ACTIONS.lock().unwrap().get(&k).cloned();
+
+        assert!(dispatch(&SID_A, &make_press(Key::KeyF)));
+        assert_eq!(pending_for(Key::KeyF), Some((SID_A, action_id::OPEN_FILE_TRANSFER.into())));
+        assert!(dispatch(&SID_A, &make_release(Key::KeyF)));
+        assert_eq!(pending_for(Key::KeyF), None);
 
         assert!(dispatch(&SID_A, &make_press(Key::KeyW)));
         assert_eq!(pending_for(Key::KeyW), Some((SID_A, action_id::CLOSE_TAB.to_owned())));

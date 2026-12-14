@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:debounce_throttle/debounce_throttle.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -19,7 +18,7 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   ValueChanged<int>? get onScaleChanged;
 
   late int _scaleValue;
-  late final Debouncer<int> _debouncerScale;
+  Timer? _pendingScale;
   // Normalized slider position in [0, 1]. We map it nonlinearly to percent.
   double _scalePos = 0.0;
 
@@ -76,13 +75,6 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   void initState() {
     super.initState();
     _scaleValue = 100;
-    _debouncerScale = Debouncer<int>(
-      kDebounceCustomScaleDuration,
-      onChanged: (v) async {
-        await _applyScale(v);
-      },
-      initialValue: _scaleValue,
-    );
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         final v = await getSessionCustomScalePercent(ffi.sessionId);
@@ -100,25 +92,19 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
   }
 
   Future<void> _applyScale(int v) async {
-    v = clampCustomScalePercent(v);
-    setState(() {
-      _scaleValue = v;
-    });
+    _pendingScale?.cancel();
+    final session = ffi;
+    final id = session.sessionId;
+    if (session.closed) return;
     try {
       await bind.sessionSetFlutterOption(
-          sessionId: ffi.sessionId,
-          k: kCustomScalePercentKey,
-          v: v.toString());
-      final curStyle = await bind.sessionGetViewStyle(sessionId: ffi.sessionId);
-      if (curStyle != kRemoteViewStyleCustom) {
-        await bind.sessionSetViewStyle(
-            sessionId: ffi.sessionId, value: kRemoteViewStyleCustom);
-      }
-      await ffi.canvasModel.updateViewStyle();
-      if (isMobile) {
+          sessionId: id, k: kCustomScalePercentKey, v: v.toString());
+      if (session.closed || session.sessionId != id) return;
+      // The user may already have switched from custom zoom to fit-to-window.
+      await session.canvasModel.updateViewStyle();
+      if (mounted && isMobile) {
         HapticFeedback.selectionClick();
       }
-      onScaleChanged?.call(v);
     } catch (e, st) {
       debugPrint('[CustomScale] Apply failed: $e');
       debugPrintStack(stackTrace: st);
@@ -127,17 +113,18 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
 
   void nudgeScale(int delta) {
     final next = _clampScale(_scaleValue + delta);
+    if (next == _scaleValue) return;
     setState(() {
       _scaleValue = next;
       _scalePos = _mapPercentToPos(next);
     });
     onScaleChanged?.call(next);
-    _debouncerScale.value = next;
+    _applyScale(next);
   }
 
   @override
   void dispose() {
-    _debouncerScale.cancel();
+    _pendingScale?.cancel();
     super.dispose();
   }
 
@@ -150,7 +137,14 @@ abstract class CustomScaleControls<T extends StatefulWidget> extends State<T> {
         _scaleValue = next;
       });
       onScaleChanged?.call(next);
-      _debouncerScale.value = next;
+      _pendingScale?.cancel();
+      _pendingScale =
+          Timer(kDebounceCustomScaleDuration, () => _applyScale(next));
     }
+  }
+
+  // A submenu can disappear before the delayed preview runs.
+  void onSliderChangeEnd(double _) {
+    if (_pendingScale?.isActive == true) _applyScale(_scaleValue);
   }
 }

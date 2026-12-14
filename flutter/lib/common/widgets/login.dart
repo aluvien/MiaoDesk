@@ -12,6 +12,7 @@ import 'package:url_launcher/url_launcher.dart';
 
 import '../../common.dart';
 import '../../consts.dart';
+import '../../desktop/widgets/desktop_account_dialog.dart';
 import './dialog.dart';
 import './oidc_auth_status.dart';
 
@@ -699,6 +700,8 @@ class LoginWidgetUserPass extends StatelessWidget {
 
 const kAuthReqTypeOidc = 'oidc/';
 
+bool get _desktopAccount => !isWeb && (isMacOS || isWindows);
+
 Future<bool?>? _activeLoginDialog;
 
 // call this directly
@@ -817,7 +820,7 @@ Future<bool?> _openLoginDialog() async {
               final res = await verificationCodeDialog(
                   resp.user, resp.secret, isEmailVerification);
               if (res == true) {
-                if (!isWeb && close != null) close(false);
+                if (!isWeb && close != null) close(_desktopAccount);
                 return;
               }
             }
@@ -845,19 +848,22 @@ Future<bool?> _openLoginDialog() async {
       curOP.value = 'rustdesk';
       setState(() => isInProgress = true);
       try {
-        final resp = await gFFI.userModel.login(LoginRequest(
+        final body = await gFFI.userModel.requestLogin(LoginRequest(
             username: username.text,
             password: password.text,
             id: await bind.mainGetMyId(),
             uuid: await bind.mainGetUuid(),
             autoLogin: true,
             type: HttpType.kAuthReqTypeAccount));
+        if (_desktopAccount && oidcAuth._closed) return;
+        final resp = gFFI.userModel.getLoginResponseFromAuthBody(body);
         await handleLoginResponse(resp, true, close);
       } on RequestException catch (err) {
         passwordMsg = translate(err.cause);
       } catch (err) {
         passwordMsg = "Unknown Error: $err";
       }
+      if (_desktopAccount && oidcAuth._closed) return;
       curOP.value = '';
       setState(() => isInProgress = false);
     }
@@ -871,7 +877,8 @@ Future<bool?> _openLoginDialog() async {
                 const SizedBox(height: 8.0),
                 // NOT use Offstage to wrap LinearProgressIndicator
                 if (inProgress) const LinearProgressIndicator(),
-                if (!inProgress && error is! RequestException)
+                if (!inProgress &&
+                    (_desktopAccount || error is! RequestException))
                   Text(
                     translate('network_error_tip'),
                     style: const TextStyle(fontSize: 12),
@@ -884,9 +891,13 @@ Future<bool?> _openLoginDialog() async {
                   onPressed: inProgress ? null : fetchLoginOptions,
                   child: Text(translate('Retry')),
                 ),
-                if (!inProgress)
+                if (!_desktopAccount &&
+                    !inProgress &&
+                    (!isIOS || error is RequestException))
                   SelectableText(
-                    error.toString(),
+                    isIOS && error is RequestException
+                        ? translate(error.cause)
+                        : error.toString(),
                     style: const TextStyle(fontSize: 11, color: Colors.red),
                     textAlign: TextAlign.center,
                   ),
@@ -912,7 +923,7 @@ Future<bool?> _openLoginDialog() async {
                   Center(
                       child: Text(
                     translate('or'),
-                    style: TextStyle(fontSize: 16),
+                    style: TextStyle(fontSize: _desktopAccount ? 12 : 16),
                   )),
                 const SizedBox(
                   height: 8.0,
@@ -946,6 +957,35 @@ Future<bool?> _openLoginDialog() async {
             ),
           );
         });
+
+    if (_desktopAccount) {
+      final content = Column(mainAxisSize: MainAxisSize.min, children: [
+        if (!hideAccountPasswordLogin) ...[
+          DialogTextField(
+              title: translate(DialogTextField.kUsernameTitle),
+              hintText: translate(DialogTextField.kUsernameTitle),
+              controller: username,
+              focusNode: userFocusNode,
+              prefixIcon: const Icon(Icons.person_outline, size: 17),
+              errorText: usernameMsg),
+          const SizedBox(height: 8),
+          PasswordWidget(
+              controller: password, autoFocus: false, errorText: passwordMsg),
+          if (isInProgress) const LinearProgressIndicator(minHeight: 2),
+        ],
+        thirdAuthWidget(),
+      ]);
+      return Obx(() {
+        final busy = curOP.value.isNotEmpty || isInProgress;
+        return DesktopAccountDialog(
+          title: translate('Login'),
+          content: content,
+          onCancel: onDialogCancel,
+          submitLabel: hideAccountPasswordLogin ? null : translate('Login'),
+          onSubmit: busy || hideAccountPasswordLogin ? null : onLogin,
+        );
+      });
+    }
 
     final title = Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -1026,10 +1066,11 @@ Future<bool?> verificationCodeDialog(
 
   final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
     void onVerify() async {
+      if (_desktopAccount && isInProgress) return;
       setState(() => isInProgress = true);
 
       try {
-        final resp = await gFFI.userModel.login(LoginRequest(
+        final body = await gFFI.userModel.requestLogin(LoginRequest(
             verificationCode: code.text,
             tfaCode: isEmailVerification ? null : code.text,
             secret: secret,
@@ -1038,6 +1079,8 @@ Future<bool?> verificationCodeDialog(
             uuid: await bind.mainGetUuid(),
             autoLogin: autoLogin,
             type: HttpType.kAuthReqTypeEmailCode));
+        if (_desktopAccount && !isInProgress) return;
+        final resp = gFFI.userModel.getLoginResponseFromAuthBody(body);
 
         switch (resp.type) {
           case HttpType.kAuthResTypeToken:
@@ -1058,24 +1101,53 @@ Future<bool?> verificationCodeDialog(
         errorText = "Unknown Error: $err";
       }
 
+      if (_desktopAccount && !isInProgress) return;
       setState(() => isInProgress = false);
     }
 
     final codeField = isEmailVerification
         ? DialogEmailCodeField(
             controller: code,
+            hintText: _desktopAccount ? translate('Verification code') : null,
             errorText: errorText,
             readyCallback: onVerify,
             onChanged: () => errorText = null,
           )
         : Dialog2FaField(
             controller: code,
+            hintText: _desktopAccount ? translate('2FA code') : null,
             errorText: errorText,
             readyCallback: onVerify,
             onChanged: () => errorText = null,
           );
 
     getOnSubmit() => codeField.isReady ? onVerify : null;
+
+    if (_desktopAccount) {
+      final content = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (isEmailVerification && user != null && user.email.isNotEmpty) ...[
+            Text(user.email),
+            const SizedBox(height: 8),
+          ],
+          codeField,
+          if (isInProgress) const LinearProgressIndicator(minHeight: 2),
+        ],
+      );
+      return ValueListenableBuilder<TextEditingValue>(
+        valueListenable: code,
+        child: content,
+        builder: (_, __, child) => DesktopAccountDialog(
+          title: translate('Verification code'),
+          content: child!,
+          onCancel: close,
+          submitLabel: translate('Verify'),
+          onSubmit: isInProgress ? null : getOnSubmit(),
+        ),
+      );
+    }
 
     return CustomAlertDialog(
         title: Text(translate("Verification code")),
@@ -1118,6 +1190,7 @@ Future<bool?> verificationCodeDialog(
           dialogButton("Verify", onPressed: getOnSubmit()),
         ]);
   });
+  isInProgress = false;
   // For verification code, desktop update other models in login dialog, mobile need to close login dialog first,
   // otherwise the soft keyboard will jump out on each key press, so mobile update in verification code dialog.
   if (isMobile && res == true) {
@@ -1134,6 +1207,15 @@ void logOutConfirmDialog() {
       gFFI.userModel.logOut();
     }
 
+    if (_desktopAccount) {
+      return DesktopAccountDialog(
+        title: translate('Logout'),
+        content: Text(translate('logout_tip')),
+        onCancel: close,
+        submitLabel: translate('Logout'),
+        onSubmit: submit,
+      );
+    }
     return CustomAlertDialog(
       content: Text(translate("logout_tip")),
       actions: [

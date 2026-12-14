@@ -72,8 +72,8 @@ class _DesktopServerPageState extends State<DesktopServerPage>
   @override
   void onWindowClose() {
     final clients = gFFI.serverModel.clients;
-    if (_separateWindows && clients.length > 1 && clients.every(_compactSession)) {
-      _sessionAction(clients.first, 'end');
+    if (_separateWindows && clients.length > 1) {
+      _closeCurrentConnection();
       return;
     }
     // Other platforms keep the old behaviour exactly: the ambiguity this guards against is a
@@ -146,8 +146,10 @@ class ConnectionManagerState extends State<ConnectionManager>
         final client =
             gFFI.serverModel.clients.firstWhereOrNull((e) => e.id == client_id);
         if (client != null) {
-          if (gFFI.chatModel.onConnectionPanelMessage != null &&
-              client != gFFI.serverModel.clients.first) return;
+          if (gFFI.chatModel.onConnectionPanelMessage != null) {
+            final primary = _windowHost(gFFI.serverModel);
+            if (primary != null && client != primary) return;
+          }
           gFFI.chatModel.changeCurrentKey(MessageKey(client.peerId, client.id));
           if (client.unreadChatMessageCount.value > 0) {
             WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -198,11 +200,10 @@ class ConnectionManagerState extends State<ConnectionManager>
       }
     }
 
-    if (_separateWindows && serverModel.clients.isNotEmpty &&
-        serverModel.clients.every(_compactSession) &&
-        !(isWindows && serverModel.showElevation && bind.cmCanElevate())) {
+    final primary = _separateWindows ? _windowHost(serverModel) : null;
+    if (primary != null) {
       return _ConnectionWindows(
-          model: serverModel, controlBlock: _controlPageBlock,
+          model: serverModel, primary: primary, controlBlock: _controlPageBlock,
           chatBlock: _sidePageBlock, chat: buildSidePage);
     }
     if (_separateWindows && serverModel.clients.isNotEmpty) {
@@ -362,6 +363,10 @@ class ConnectionManagerState extends State<ConnectionManager>
   Future<bool> handleWindowCloseButton() async {
     var tabController = gFFI.serverModel.tabController;
     final connLength = tabController.length;
+    if (_separateWindows && connLength > 1) {
+      _closeCurrentConnection();
+      return false;
+    }
     if (connLength <= 1) {
       _cmClosedByOperator = true;
       windowManager.close();
@@ -1254,7 +1259,7 @@ class _CmControlPanel extends StatelessWidget {
   }
 }
 
-void checkClickTime(int id, Function() callback) async {
+void checkClickTime(int id, Function() callback, {VoidCallback? onBlocked}) async {
   if (allowRemoteCMModification()) {
     callback();
     return;
@@ -1263,7 +1268,11 @@ void checkClickTime(int id, Function() callback) async {
   await bind.cmCheckClickTime(connId: id);
   Timer(const Duration(milliseconds: 120), () async {
     var d = clickCallbackTime - await bind.cmGetClickTime();
-    if (d > 120) callback();
+    if (d > 120) {
+      callback();
+    } else {
+      onBlocked?.call();
+    }
   });
 }
 

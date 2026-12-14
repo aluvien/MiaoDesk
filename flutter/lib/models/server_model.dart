@@ -597,7 +597,7 @@ class ServerModel with ChangeNotifier {
       });
     }
     parent.target?.chatModel
-        .updateConnIdOfKey(MessageKey(client.peerId, client.id));
+        .onClientAdded(MessageKey(client.peerId, client.id));
   }
 
   void showLoginDialog(Client client) {

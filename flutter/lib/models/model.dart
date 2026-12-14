@@ -247,6 +247,11 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
   }
 
+  bool get isNestedTransfer =>
+      isMobile &&
+      sessionId != _constSessionId &&
+      parent.target?.connType == ConnType.fileTransfer;
+
   bool get keyboard => _permissions['keyboard'] != false;
 
   clear() {
@@ -273,6 +278,7 @@ class FfiModel with ChangeNotifier {
     cachedPeerData.streamType = streamType;
     _secure = secure;
     _direct = direct;
+    if (isNestedTransfer) return;
     try {
       var connectionType = ConnectionTypeState.find(peerId);
       connectionType.setSecure(secure);
@@ -338,7 +344,11 @@ class FfiModel with ChangeNotifier {
       if (name == 'msgbox') {
         handleMsgBox(evt, sessionId, peerId);
       } else if (name == 'close_connection') {
-        closeConnection(id: peerId);
+        if (isNestedTransfer) {
+          parent.target?.dialogManager.closeSession();
+        } else {
+          closeConnection(id: peerId);
+        }
       } else if (name == 'toast') {
         handleToast(evt, sessionId, peerId);
       } else if (name == 'set_multiple_windows_session') {
@@ -358,6 +368,8 @@ class FfiModel with ChangeNotifier {
           debugPrint('Unable to cache device wallpaper: ${e.runtimeType}');
         }
       } else if (name == 'connection_ready') {
+        // Native mobile sessions reuse the monitor, including on relay retries.
+        if (isMobile && !isWeb) parent.target?.qualityMonitorModel.resetReadings();
         setConnectionType(peerId, evt['secure'] == 'true',
             evt['direct'] == 'true', evt['stream_type'] ?? '');
         resetRestartReconnectState();
@@ -370,7 +382,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'cursor_position') {
         await parent.target?.cursorModel.updateCursorPosition(evt, peerId);
       } else if (name == 'clipboard') {
-        Clipboard.setData(ClipboardData(text: evt['content']));
+        // iOS can still have a queued event when the user switches sync off.
+        if (keyboard && !viewOnly && _permissions['clipboard'] != false &&
+            !(isMobile && !isWeb && bind.sessionGetToggleOptionSync(
+                sessionId: sessionId, arg: 'disable-clipboard'))) {
+          Clipboard.setData(ClipboardData(text: evt['content']));
+        }
       } else if (name == 'permission') {
         updatePermission(evt, peerId);
       } else if (name == 'chat_client_mode') {
@@ -443,7 +460,9 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'update_voice_call_state') {
         parent.target?.serverModel.updateVoiceCallState(evt);
       } else if (name == 'fingerprint') {
-        FingerprintState.find(peerId).value = evt['fingerprint'] ?? '';
+        if (!isNestedTransfer) {
+          FingerprintState.find(peerId).value = evt['fingerprint'] ?? '';
+        }
       } else if (name == "sync_peer_hash_password_to_personal_ab") {
         if (desktopType == DesktopType.main || isWeb || isMobile) {
           final id = evt['id'];
@@ -839,13 +858,14 @@ class FfiModel with ChangeNotifier {
         }
       }
       if (!_pi.isSupportMultiUiSession) {
-        _pi.currentDisplay = display;
+        _selectDisplay(display);
       }
       // If `isSupportMultiUiSession` is true, the switch display message should not be used to update current display.
       // It is only used to update the display info.
     }
 
-    var newDisplay = Display();
+    // SwitchDisplay carries geometry only. Keep the name from PeerInfo.
+    var newDisplay = Display()..name = _pi.displays[display].name;
     newDisplay.x = double.tryParse(evt['x']) ?? newDisplay.x;
     newDisplay.y = double.tryParse(evt['y']) ?? newDisplay.y;
     newDisplay.width = int.tryParse(evt['width']) ?? newDisplay.width;
@@ -873,7 +893,7 @@ class FfiModel with ChangeNotifier {
     }
 
     if (!_pi.isSupportMultiUiSession || _pi.currentDisplay == display) {
-      handleResolutions(peerId, evt['resolutions']);
+      handleResolutions(display, evt['resolutions']);
     }
     notifyListeners();
   }
@@ -933,7 +953,10 @@ class FfiModel with ChangeNotifier {
     } else if (type == 'input-2fa') {
       enter2FaDialog(sessionId, dialogManager);
     } else if (type == 'input-password') {
-      enterPasswordDialog(sessionId, dialogManager);
+      enterPasswordDialog(sessionId, dialogManager,
+          isCurrent: isNestedTransfer && !_pi.isSet.value
+              ? () => parent.target?.closed == false && !_pi.isSet.value
+              : null);
     } else if (type == 'terminal-admin-login' ||
         type == 'terminal-admin-login-request-approval') {
       enterUserLoginDialog(sessionId, dialogManager, 'terminal-admin-login-tip',
@@ -1089,7 +1112,7 @@ class FfiModel with ChangeNotifier {
     if (showNoteEdit) {
       await showConnEndAuditDialogCloseCanceled(
           ffi: parent.target!, type: type, title: title, text: text);
-      closeConnection();
+      dialogManager.closeSession();
     } else {
       VoidCallback? onSubmit;
       if (noteAllowed && hasRetry) {
@@ -1099,7 +1122,7 @@ class FfiModel with ChangeNotifier {
           _timer = null;
           await showConnEndAuditDialogCloseCanceled(
               ffi: ffi, type: type, title: title, text: text);
-          closeConnection();
+          dialogManager.closeSession();
         };
       }
       msgBox(sessionId, type, title, text, link, dialogManager,
@@ -1140,7 +1163,7 @@ class FfiModel with ChangeNotifier {
     clearPermissions();
     dialogManager.dismissAll();
     dialogManager.showLoading(translate('Connecting...'),
-        onCancel: closeConnection);
+        onCancel: dialogManager.closeSession);
   }
 
   Future<void> showRelayHintDialog(
@@ -1163,13 +1186,13 @@ class FfiModel with ChangeNotifier {
           ffi: parent.target!, type: type, title: title, text: text2)) {
         return;
       }
-      closeConnection();
+      dialogManager.closeSession();
       return;
     }
 
     dialogManager.show(tag: '$sessionId-$type', (setState, close, context) {
       onClose() {
-        closeConnection();
+        dialogManager.closeSession();
         close();
       }
 
@@ -1407,7 +1430,15 @@ class FfiModel with ChangeNotifier {
     if (bind.peerGetSessionsCount(
             id: peerId, connType: parent.target!.connType.index) <=
         1) {
-      _pi.currentDisplay = currentDisplay;
+      _selectDisplay(currentDisplay);
+    }
+
+    // The remote session still owns the active monitor, input and canvas.
+    if (isNestedTransfer) {
+      parent.target?.fileModel.onReady();
+      _pi.isSet.value = true;
+      notifyListeners();
+      return;
     }
 
     try {
@@ -1429,6 +1460,10 @@ class FfiModel with ChangeNotifier {
       final optLocal = bind.mainGetLocalOption(key: kOptionTouchMode);
       if (optLocal != '') {
         _touchMode = optLocal == 'Y';
+      } else if (parent.target?._iosSessionEvents != null) {
+        // The first RGBA event needs the display dimensions from this event.
+        _touchMode = bind.sessionGetToggleOptionSync(
+            sessionId: sessionId, arg: kOptionTouchMode);
       } else {
         final optSession = await bind.sessionGetOption(
             sessionId: sessionId, arg: kOptionTouchMode);
@@ -1488,7 +1523,7 @@ class FfiModel with ChangeNotifier {
       Map<String, dynamic> features = json.decode(evt['features']);
       _pi.features.privacyMode = features['privacy_mode'] == true;
       if (!isCache) {
-        handleResolutions(peerId, evt["resolutions"]);
+        handleResolutions(currentDisplay, evt["resolutions"]);
       }
       parent.target?.elevationModel.onPeerInfo(_pi);
     }
@@ -1627,7 +1662,7 @@ class FfiModel with ChangeNotifier {
     }
   }
 
-  handleResolutions(String id, dynamic resolutions) {
+  handleResolutions(int display, dynamic resolutions) {
     try {
       final resolutionsObj = json.decode(resolutions as String);
       late List<dynamic> dynamicArray;
@@ -1655,13 +1690,16 @@ class FfiModel with ChangeNotifier {
         }
       });
       _pi.resolutions = arr;
+      _pi._resolutionsDisplay = display;
     } catch (e) {
+      _pi._resolutionsDisplay = null;
       debugPrint("Failed to parse resolutions:$e");
     }
   }
 
   Display evtToDisplay(Map<String, dynamic> evt) {
     var d = Display();
+    d.name = (evt['name'] as String?)?.trim() ?? '';
     d.x = evt['x']?.toDouble() ?? d.x;
     d.y = evt['y']?.toDouble() ?? d.y;
     d.width = evt['width'] ?? d.width;
@@ -1796,7 +1834,7 @@ class FfiModel with ChangeNotifier {
       if (pi.currentDisplay == kAllDisplayValue) {
         return;
       }
-      _pi.currentDisplay = int.parse(evt['display_idx']);
+      _selectDisplay(int.parse(evt['display_idx']));
       try {
         CurrentDisplayState.find(peerId).value = _pi.currentDisplay;
       } catch (e) {
@@ -1811,11 +1849,19 @@ class FfiModel with ChangeNotifier {
     notifyListeners();
   }
 
+  void _selectDisplay(int display) {
+    final previous = _pi.currentDisplay;
+    _pi.currentDisplay = display;
+    if (isMobile && !isWeb && previous != display) {
+      parent.target?.qualityMonitorModel._clearDisplayFps();
+    }
+  }
+
   // Directly switch to the new display without waiting for the response.
   switchToNewDisplay(int display, SessionID sessionId, String peerId,
       {bool updateCursorPos = false}) {
     // no need to wait for the response
-    pi.currentDisplay = display;
+    _selectDisplay(display);
     updateCurDisplay(sessionId, updateCursorPos: updateCursorPos);
     try {
       CurrentDisplayState.find(peerId).value = display;
@@ -2011,9 +2057,11 @@ class ImageModel with ChangeNotifier {
     await update(image, isCurrentSession: isCurrentSession);
   }
 
-  decodeAndUpdate(int display, Uint8List rgba) async {
+  Future<bool> decodeAndUpdate(int display, Uint8List rgba,
+      {bool Function()? isCurrentSession}) async {
     final pid = parent.target?.id;
     final rect = parent.target?.ffiModel.pi.getDisplayRect(display);
+    if (isCurrentSession != null && (rect == null || rect.isEmpty)) return false;
     final image = await img.decodeImageFromPixels(
       rgba,
       rect?.width.toInt() ?? 0,
@@ -2022,11 +2070,13 @@ class ImageModel with ChangeNotifier {
           ? ui.PixelFormat.rgba8888
           : ui.PixelFormat.bgra8888,
     );
-    if (parent.target?.id != pid) {
+    if (parent.target?.id != pid || isCurrentSession?.call() == false) {
       image?.dispose();
-      return;
+      return false;
     }
-    await update(image);
+    if (image == null && isCurrentSession != null) return false;
+    await update(image, isCurrentSession: isCurrentSession);
+    return image != null && isCurrentSession?.call() != false;
   }
 
   Future<void> update(ui.Image? image,
@@ -2039,7 +2089,8 @@ class ImageModel with ChangeNotifier {
         await parent.target?.canvasModel.initializeEdgeScrollEdgeThickness();
       }
       if (parent.target != null) {
-        await initializeCursorAndCanvas(parent.target!);
+        await initializeCursorAndCanvas(parent.target!,
+            isCurrentSession: isCurrentSession);
       }
     }
     if (_disposeIfStale(image, isCurrentSession)) return;
@@ -3939,10 +3990,21 @@ class QualityMonitorModel with ChangeNotifier {
 
   QualityMonitorModel(this.parent);
   var _show = false;
-  final _data = QualityMonitorData();
+  var _data = QualityMonitorData();
 
   bool get show => _show;
   QualityMonitorData get data => _data;
+
+  void resetReadings() {
+    _data = QualityMonitorData();
+    notifyListeners();
+  }
+
+  void _clearDisplayFps() {
+    if (_data.fps == null) return;
+    _data.fps = null;
+    notifyListeners();
+  }
 
   // Only a WebRTC session on the web names its transport here: web has no
   // session tab to show it on (the desktop tab's tooltip already does), and
@@ -3978,8 +4040,11 @@ class QualityMonitorModel with ChangeNotifier {
           final currentDisplay = pi.currentDisplay;
           if (currentDisplay != kAllDisplayValue) {
             final fps2 = fps[currentDisplay.toString()];
-            if (fps2 != null) {
-              _data.fps = fps2.toString();
+            // Delay-only bridge events carry an empty FPS map and no speed.
+            final hasVideoSample =
+                fps.isNotEmpty || (evt['speed'] as String?)?.isNotEmpty == true;
+            if (fps2 != null || (isMobile && !isWeb && hasVideoSample)) {
+              _data.fps = fps2?.toString();
             }
           } else if (fps.isNotEmpty) {
             final fpsList = [];
@@ -4068,6 +4133,9 @@ class FFI {
   var version = '';
   var connType = ConnType.defaultConn;
   var closed = false;
+  StreamSubscription<EventToUI>? _iosSessionEvents;
+  Future<void>? _iosRemoteSessionClosing;
+  Future<void>? get iosRemoteSessionClosing => _iosRemoteSessionClosing;
 
   /// dialogManager use late to ensure init after main page binding [globalKey]
   late final dialogManager = OverlayDialogManager();
@@ -4160,9 +4228,10 @@ class FFI {
     int? display,
     List<int>? displays,
     String loginMethod = '',
+    bool iosRemoteSession = false,
   }) {
     closed = false;
-    if (isMobile) mobileReset();
+    if (isMobile || iosRemoteSession) mobileReset();
     assert(
         (!(isPortForward && isViewCamera)) &&
             (!(isViewCamera && isPortForward)) &&
@@ -4191,7 +4260,6 @@ class FFI {
     // If tabWindowId != null, this session is a "tab -> window" one.
     // Else this session is a new one.
     if (isNewPeer) {
-      // ignore: unused_local_variable
       final addRes = bind.sessionAddSync(
         sessionId: sessionId,
         id: id,
@@ -4207,6 +4275,11 @@ class FFI {
         connToken: connToken,
         loginMethod: loginMethod,
       );
+      if ((iosRemoteSession || ffiModel.isNestedTransfer) && addRes.isNotEmpty) {
+        debugPrint('Unable to add mobile session: $addRes');
+        msgBox(sessionId, 'error', 'Connection Error', 'Failed', '', dialogManager);
+        return;
+      }
     } else if (display != null) {
       if (displays == null) {
         debugPrint(
@@ -4275,9 +4348,12 @@ class FFI {
     imageModel.updateUserTextureRender();
     final hasGpuTextureRender = bind.mainHasGpuTextureRender();
     final SimpleWrapper<bool> isToNewWindowNotified = SimpleWrapper(false);
+    late final StreamSubscription<EventToUI> subscription;
+    var peerInfoGeneration = 0;
+    bool isCurrentIosSession() => !closed && _iosSessionEvents == subscription;
     // Preserved for the rgba data.
-    stream.listen((message) {
-      if (closed) return;
+    subscription = stream.listen((message) {
+      if (closed || (iosRemoteSession && !isCurrentIosSession())) return;
       if (tabWindowId != null && !isToNewWindowNotified.value) {
         // Session is read to be moved to a new window.
         // Get the cached data and handle the cached data.
@@ -4308,6 +4384,10 @@ class FFI {
           if (message.field0 == "close") {
             closed = true;
             debugPrint('Exit session event loop');
+            if (iosRemoteSession) {
+              msgBox(sessionId, 'error', 'Connection Error', 'Disconnected', '',
+                  dialogManager);
+            }
             return;
           }
 
@@ -4318,6 +4398,9 @@ class FFI {
             debugPrint('json.decode fail1(): $e, ${message.field0}');
           }
           if (event != null) {
+            if (iosRemoteSession && event['name'] == 'peer_info') {
+              peerInfoGeneration++;
+            }
             await cb(event);
           }
         } else if (message is EventToUI_Rgba) {
@@ -4330,8 +4413,28 @@ class FFI {
           }
           final rgba = platformFFI.getRgba(sessionId, display, sz);
           if (rgba != null) {
-            onEvent2UIRgba();
-            await imageModel.onRgba(display, rgba);
+            if (iosRemoteSession) {
+              final generation = peerInfoGeneration;
+              bool isCurrentFrame() =>
+                  isCurrentIosSession() && generation == peerInfoGeneration;
+              var displayed = false;
+              try {
+                displayed = await imageModel.decodeAndUpdate(display,
+                    rgba, isCurrentSession: isCurrentFrame);
+              } catch (error) {
+                debugPrint('Unable to display iOS remote frame: $error');
+              } finally {
+                if (isCurrentIosSession()) {
+                  platformFFI.nextRgba(sessionId, display);
+                }
+              }
+              if (displayed && isCurrentFrame()) {
+                await onEvent2UIRgba(isCurrentSession: isCurrentFrame);
+              }
+            } else {
+              onEvent2UIRgba();
+              await imageModel.onRgba(display, rgba);
+            }
           } else {
             platformFFI.nextRgba(sessionId, display);
           }
@@ -4351,12 +4454,19 @@ class FFI {
           onEvent2UIRgba();
         }
       }();
-    });
+    }, onError: iosRemoteSession ? (Object error) {
+      if (!isCurrentIosSession()) return;
+      debugPrint('iOS remote session stream failed: $error');
+      msgBox(sessionId, 'error', 'Connection Error', 'Disconnected', '',
+          dialogManager);
+    } : null);
+    if (iosRemoteSession) _iosSessionEvents = subscription;
     // every instance will bind a stream
     this.id = id;
   }
 
-  Future<void> onEvent2UIRgba() async {
+  Future<void> onEvent2UIRgba({bool Function()? isCurrentSession}) async {
+    if (isCurrentSession?.call() == false) return;
     if (ffiModel.waitForImageDialogShow.isTrue) {
       ffiModel.waitForImageDialogShow.value = false;
       ffiModel.waitForImageTimer?.cancel();
@@ -4371,11 +4481,12 @@ class FFI {
         await canvasModel.updateViewStyle();
         await canvasModel.updateScrollStyle();
         await canvasModel.initializeEdgeScrollEdgeThickness();
+        if (isCurrentSession?.call() == false) return;
         for (final cb in imageModel.callbacksOnFirstImage) {
           cb(id);
         }
       } finally {
-        _applyPendingMonitorRestore();
+        if (isCurrentSession?.call() != false) _applyPendingMonitorRestore();
       }
     }
   }
@@ -4407,6 +4518,28 @@ class FFI {
   void send2FA(SessionID sessionId, String code, bool trustThisDevice) {
     bind.sessionSend2Fa(
         sessionId: sessionId, code: code, trustThisDevice: trustThisDevice);
+  }
+
+  Future<void> closeIosRemoteSession() {
+    final pending = _iosRemoteSessionClosing;
+    if (pending != null) return pending;
+    closed = true;
+    final events = _iosSessionEvents;
+    _iosSessionEvents = null;
+    // The bridge's async generator can wait for another event on cancel.
+    // The detached subscription no longer owns this session.
+    if (events != null) {
+      unawaited(events.cancel().catchError((Object error) {
+        debugPrint('Unable to cancel iOS session events: $error');
+      }));
+    }
+    final closing = _iosRemoteSessionClosing = Future.wait([
+      if (events != null) bind.sessionClose(sessionId: sessionId),
+      close(closeSession: false),
+    ]).then<void>((_) {}).catchError((Object error) {
+      debugPrint('Unable to close iOS remote session: $error');
+    }).whenComplete(() => _iosRemoteSessionClosing = null);
+    return closing;
   }
 
   /// Close the remote session.
@@ -4487,6 +4620,7 @@ const kInvalidResolutionValue = -1;
 const kVirtualDisplayResolutionValue = 0;
 
 class Display {
+  String name = '';
   double x = 0;
   double y = 0;
   int width = 0;
@@ -4559,6 +4693,10 @@ class PeerInfo with ChangeNotifier {
   RxList<Display> displays = <Display>[].obs;
   Features features = Features();
   List<Resolution> resolutions = [];
+  // Mobile switches the active screen before its supported sizes arrive.
+  int? _resolutionsDisplay;
+  List<Resolution>? get currentResolutions =>
+      _resolutionsDisplay == currentDisplay ? resolutions : null;
   Map<String, dynamic> platformAdditions = {};
 
   RxInt displaysCount = 0.obs;
@@ -4675,8 +4813,10 @@ Future<Map<String, dynamic>?> getCanvasConfig(SessionID sessionId) async {
   }
 }
 
-Future<void> initializeCursorAndCanvas(FFI ffi) async {
+Future<void> initializeCursorAndCanvas(FFI ffi,
+    {bool Function()? isCurrentSession}) async {
   var p = await getCanvasConfig(ffi.sessionId);
+  if (isCurrentSession?.call() == false) return;
   int currentDisplay = 0;
   if (p != null) {
     currentDisplay = p['currentDisplay'];

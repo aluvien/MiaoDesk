@@ -85,7 +85,7 @@ class RelativeMouseModel {
     });
   }
 
-  Future<bool> _enableNativeRelativeMouseMode() async {
+  Future<bool> _enableNativeRelativeMouseMode(int requestId) async {
     if (!isMacOS) return false;
     if (_hostChannel == null) {
       initHostChannel();
@@ -103,15 +103,18 @@ class RelativeMouseModel {
       return false;
     }
 
+    // Reserve ownership before awaiting the reply so cancellation can queue
+    // an unlock on the same channel even while the lock is being established.
+    _activeNativeModel = this;
     try {
       final result =
           await _hostChannel!.invokeMethod('enableNativeRelativeMouseMode');
-      if (result == true) {
-        _activeNativeModel = this;
-        return true;
-      }
+      if (result == true) return true;
     } catch (e) {
       debugPrint('[RelMouse] Failed to enable native relative mouse mode: $e');
+    }
+    if (_enableRequestId == requestId && _activeNativeModel == this) {
+      _activeNativeModel = null;
     }
     return false;
   }
@@ -126,14 +129,11 @@ class RelativeMouseModel {
       return;
     }
 
+    _activeNativeModel = null;
     try {
       await _hostChannel!.invokeMethod('disableNativeRelativeMouseMode');
     } catch (e) {
       debugPrint('[RelMouse] Failed to disable native relative mouse mode: $e');
-    } finally {
-      if (_activeNativeModel == this) {
-        _activeNativeModel = null;
-      }
     }
   }
 
@@ -161,7 +161,7 @@ class RelativeMouseModel {
   bool _recenterInProgress = false;
 
   // Request token for async enable operation to prevent stale callbacks.
-  // Incremented on each enable attempt, callbacks check if token still matches.
+  // Resetting the session also invalidates any pending enable.
   int _enableRequestId = 0;
 
   // Throttle buffer for batching mouse move messages (reduces network flooding).
@@ -410,7 +410,7 @@ class RelativeMouseModel {
           if (isMacOS) {
             // macOS: Use native relative mouse mode with CGAssociateMouseAndMouseCursorPosition
             // This locks the cursor in place and provides raw delta via NSEvent monitor.
-            _enableNativeRelativeMouseMode().then((success) {
+            _enableNativeRelativeMouseMode(requestId).then((success) {
               // Guard against stale callback: user may have toggled off relative mode
               // while the async enable was in progress.
               if (_enableRequestId != requestId) {
@@ -480,6 +480,11 @@ class RelativeMouseModel {
 
   /// Called when platform setup completes successfully to finalize enabling relative mouse mode.
   void _completeEnableRelativeMouseMode() {
+    // Permission may have been revoked before enabled became observable.
+    if (isDesktop && (!keyboardPerm() || isViewCamera())) {
+      _disableWithCleanup();
+      return;
+    }
     enabled.value = true;
 
     // Show toast notification so user knows how to exit relative mouse mode (desktop only).
@@ -983,6 +988,7 @@ class RelativeMouseModel {
   }
 
   void _resetState() {
+    ++_enableRequestId;
     // Flush any pending delta before clearing state.
     // This ensures the last buffered movement is sent before values are zeroed.
     // Fire-and-forget: we don't wait for the async send to complete.

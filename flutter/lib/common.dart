@@ -752,7 +752,7 @@ Future<void> windowOnTop(int? id) async {
   }
 }
 
-typedef DialogBuilder = CustomAlertDialog Function(
+typedef DialogBuilder = Widget Function(
     StateSetter setState, void Function([dynamic]) close, BuildContext context);
 
 class Dialog<T> {
@@ -785,6 +785,10 @@ class OverlayKeyState {
 }
 
 class OverlayDialogManager {
+  // A file browser opened over a mobile desktop owns just its own route.
+  VoidCallback closeSession = closeConnection;
+  VoidCallback? dismissSessionMenu;
+
   final Map<String, Dialog> _dialogs = {};
   var _overlayKeyState = OverlayKeyState();
   int _tagCount = 0;
@@ -850,6 +854,8 @@ class OverlayDialogManager {
     _dialogs[dialogTag] = dialog;
 
     close([res]) {
+      // A dismissed dialog can finish an async action after its tag is reused.
+      if (dialog.completer.isCompleted) return;
       _dialogs.remove(dialogTag);
       try {
         dialog.complete(res);
@@ -879,6 +885,8 @@ class OverlayDialogManager {
                 );
               })));
     });
+    // A session menu absorbs clicks on the entire remote viewport, including dialogs.
+    dismissSessionMenu?.call();
     overlayState.insert(dialog.entry!);
     BackButtonInterceptor.add((stopDefaultButtonEvent, routeInfo) {
       if (backDismiss) {
@@ -974,6 +982,8 @@ class OverlayDialogManager {
       hideMobileActionsOverlay();
     }
   }
+
+  bool get hasOpenDialogs => _dialogs.isNotEmpty;
 
   bool existing(String tag) {
     return _dialogs.keys.contains(tag);
@@ -1116,6 +1126,11 @@ class CustomAlertDialog extends StatelessWidget {
         return KeyEventResult.ignored;
       },
       child: AlertDialog(
+          insetPadding: isIOS
+              ? EdgeInsets.symmetric(
+                  horizontal: 32,
+                  vertical: max(24.0, MediaQuery.viewPaddingOf(context).top + 8))
+              : null,
           scrollable: true,
           title: title,
           content: ConstrainedBox(
@@ -1192,7 +1207,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
         value: 'N',
       );
       dialogManager.dismissAll();
-      closeConnection();
+      dialogManager.closeSession();
     }
 
     void continueSession() {
@@ -1235,7 +1250,7 @@ void msgBox(SessionID sessionId, String type, String title, String text,
     } else {
       // https://github.com/rustdesk/rustdesk/blob/5e9a31340b899822090a3731769ae79c6bf5f3e5/src/ui/common.tis#L263
       if (!type.contains("custom") && desktopType != DesktopType.portForward) {
-        closeConnection();
+        dialogManager.closeSession();
       }
     }
   }
@@ -2745,6 +2760,7 @@ connect(BuildContext context, String id,
           ),
         );
       } else {
+        if (isIOS && (!context.mounted || !stateGlobal.isInMainPage)) return;
         Navigator.push(
           context,
           MaterialPageRoute(

@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart' hide TabBarTheme;
+import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/desktop/pages/remote_page.dart';
@@ -73,9 +74,42 @@ class DesktopTabState {
   }
 }
 
+class SessionMenuWindowListener with MultiWindowListener {
+  SessionMenuWindowListener(this.dismiss);
+  final VoidCallback dismiss;
+
+  @override
+  void onWindowBlur() => dismiss();
+
+  @override
+  void onWindowMinimize() => dismiss();
+
+  @override
+  void onWindowResize() => dismiss();
+
+  @override
+  void onWindowEnterFullScreen() => dismiss();
+
+  @override
+  void onWindowLeaveFullScreen() => dismiss();
+}
+
 CancelFunc showRightMenu(ToastBuilder builder,
-    {BuildContext? context, Offset? target}) {
-  return BotToast.showAttachedWidget(
+    {BuildContext? context,
+    Offset? target,
+    ValueChanged<bool>? onMenuChanged,
+    OverlayDialogManager? sessionDialogs}) {
+  late final CancelFunc cancel;
+  late final listener = SessionMenuWindowListener(cancel);
+  KeyEventResult handleEscape(KeyEvent event) {
+    if (event is KeyDownEvent && event.logicalKey == LogicalKeyboardKey.escape) {
+      cancel();
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
+  }
+
+  cancel = BotToast.showAttachedWidget(
     target: target,
     targetContext: context,
     verticalOffset: 0.0,
@@ -86,11 +120,29 @@ CancelFunc showRightMenu(ToastBuilder builder,
     preferDirection: PreferDirection.rightTop,
     ignoreContentClick: false,
     onlyOne: true,
-    allowClick: true,
+    // A dismissal over a remote canvas must not also click the peer.
+    allowClick: onMenuChanged == null,
+    onClose: onMenuChanged == null
+        ? null
+        : () {
+            DesktopMultiWindow.removeListener(listener);
+            FocusManager.instance.removeEarlyKeyEventHandler(handleEscape);
+            if (sessionDialogs?.dismissSessionMenu == cancel) {
+              sessionDialogs?.dismissSessionMenu = null;
+            }
+            onMenuChanged(false);
+          },
     enableSafeArea: true,
     backgroundColor: Color(0x00000000),
     attachedBuilder: builder,
   );
+  if (onMenuChanged != null) {
+    sessionDialogs?.dismissSessionMenu = cancel;
+    DesktopMultiWindow.addListener(listener);
+    FocusManager.instance.addEarlyKeyEventHandler(handleEscape);
+    onMenuChanged(true);
+  }
+  return cancel;
 }
 
 class DesktopTabController {
@@ -137,7 +189,9 @@ class DesktopTabController {
     final key = state.value.tabs[index].key;
     final currentSelected = state.value.selected;
     int toIndex = 0;
-    if (index == len - 1) {
+    if (tabType == DesktopTabType.remoteScreen && index > currentSelected) {
+      toIndex = currentSelected;
+    } else if (index == len - 1) {
       toIndex = max(0, currentSelected - 1);
     } else if (index < len - 1 && index < currentSelected) {
       toIndex = max(0, currentSelected - 1);
@@ -188,10 +242,12 @@ class DesktopTabController {
     for (int i = 0; i < state.value.tabs.length; i++) {
       final tab = state.value.tabs[i];
       if (tab.key == key) {
-        final ffi = isCamera
-            ? (tab.page as ViewCameraPage).ffi
-            : (tab.page as RemotePage).ffi;
-        if (ffi.ffiModel.pi.currentDisplay == display) {
+        final page = tab.page;
+        final current = isCamera
+            ? (page as ViewCameraPage).ffi.ffiModel.pi.currentDisplay
+            : (page as RemotePage).mountedSession?.ffiModel.pi.currentDisplay ??
+                page.display;
+        if (current == display) {
           return jumpTo(i, callOnSelected: true);
         }
       }
@@ -441,6 +497,8 @@ class _DesktopTabState extends State<DesktopTab>
     super.onWindowResized();
   }
 
+  bool _confirmingQuit = false;
+
   @override
   void onWindowClose() async {
     mainWindowClose() async => await windowManager.hide();
@@ -482,8 +540,36 @@ class _DesktopTabState extends State<DesktopTab>
 
     // hide window on close
     if (isMainWindow) {
+      var quit = false;
+      if (tabType == DesktopTabType.main && (isMacOS || isWindows) &&
+          DesktopHomePage.usesWorkspace) {
+        final action = workspaceCloseAction(
+            bind.mainGetLocalOption(key: workspaceCloseKey),
+            windows: isWindows, hasStatusMenu: DesktopHomePage.hasStatusMenu);
+        if (action == 'minimize') {
+          if (await windowManager.isPreventClose()) await windowManager.minimize();
+          return;
+        }
+        // Never end another live window when the user closes just the workspace.
+        if (isMacOS && DesktopHomePage.hasStatusMenu && action == 'quit' &&
+            !rustDeskWinManager.getActiveWindows().any((id) => id != kMainWindowId)) {
+          if (!await windowManager.isPreventClose() || !mounted ||
+              _confirmingQuit || ModalRoute.of(context)?.isCurrent == false) return;
+          _confirmingQuit = true;
+          try {
+            if (!await confirmWorkspaceQuit(context) || !mounted) return;
+            quit = true;
+          } finally {
+            _confirmingQuit = false;
+          }
+        }
+      }
       if (rustDeskWinManager.getActiveWindows().contains(kMainWindowId)) {
         await rustDeskWinManager.unregisterActiveWindow(kMainWindowId);
+      }
+      if (quit && rustDeskWinManager.getActiveWindows().isEmpty) {
+        await onActiveWindowChanged();
+        return;
       }
       if (await _isLinuxWindowClosed()) return;
       // macOS specific workaround, the window is not hiding when in fullscreen.
@@ -524,6 +610,9 @@ class _DesktopTabState extends State<DesktopTab>
 
   @override
   Widget build(BuildContext context) {
+    if (tabType == DesktopTabType.remoteScreen && stateGlobal.usesSessionHeader) {
+      return _buildPageView();
+    }
     if ((isMacOS || isWindows) && tabType == DesktopTabType.main && DesktopHomePage.usesWorkspace) {
       return _buildPageView();
     }

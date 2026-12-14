@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'desktop/pages/desktop_setting_page.dart';
 import 'desktop/pages/desktop_home_page.dart';
+import 'desktop/pages/desktop_message_center.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
 import 'package:flutter_hbb/desktop/screen/desktop_file_transfer_screen.dart';
@@ -29,6 +30,7 @@ import 'package:window_manager/window_manager.dart';
 import 'common.dart';
 import 'consts.dart';
 import 'mobile/pages/home_page.dart';
+import 'mobile/widgets/ios_workspace_style.dart';
 import 'mobile/pages/server_page.dart';
 import 'mobile/widgets/deploy_dialog.dart';
 import 'models/platform_model.dart';
@@ -65,6 +67,13 @@ Future<void> main(List<String> args) async {
     argument['windowId'] = kWindowId;
     if ((isMacOS || isWindows) && argument['connectionPanel'] == true) {
       runConnectionPanel(kWindowId!);
+      return;
+    }
+    if ((isMacOS || isWindows) && argument['messageCenter'] == true) {
+      kWindowType = WindowType.Unknown;
+      await initEnv('message-center');
+      _runApp(translate('Message center'),
+          DesktopMessageCenter.window(kWindowId!), ThemeMode.light);
       return;
     }
     if ((isMacOS || isWindows) && argument['macSettings'] == true) {
@@ -226,6 +235,9 @@ void runMultiWindow(
   late Widget widget;
   switch (appType) {
     case kAppTypeDesktopRemote:
+      if (isMacOS) {
+        unawaited(kMacOSPermChannel.invokeMethod<void>('enableSessionHover'));
+      }
       draggablePositions.load();
       widget = DesktopRemoteScreen(
         params: argument,
@@ -405,6 +417,11 @@ void _runApp(
       builder: (context, child) {
         child = _keepScaleBuilder(context, child);
         child = botToastBuilder(context, child);
+        if (home is MacSettingsWindow) {
+          return DesktopSettingsGuard(
+              onClose: WindowController.fromWindowId(home.id).close,
+              child: child);
+        }
         return child;
       },
     ),
@@ -525,8 +542,12 @@ class _AppState extends State<App> with WidgetsBindingObserver {
           title: isWeb
               ? '$appDisplayName Web Client V2 (Preview)'
               : appDisplayName,
-          theme: MyTheme.lightTheme,
-          darkTheme: MyTheme.darkTheme,
+          theme: isIOS && !isWeb
+              ? IosWorkspaceStyle.theme(MyTheme.lightTheme)
+              : MyTheme.lightTheme,
+          darkTheme: isIOS && !isWeb
+              ? IosWorkspaceStyle.theme(MyTheme.darkTheme)
+              : MyTheme.darkTheme,
           themeMode: MyTheme.currentThemeMode(),
           home: isDesktop
               ? const DesktopTabPage()

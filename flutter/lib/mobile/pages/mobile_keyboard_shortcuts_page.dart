@@ -22,6 +22,7 @@ import 'package:flutter/material.dart';
 
 import '../../common.dart';
 import '../../common/widgets/keyboard_shortcuts/page_body.dart';
+import '../widgets/ios_workspace_style.dart';
 
 class MobileKeyboardShortcutsPage extends StatefulWidget {
   const MobileKeyboardShortcutsPage({Key? key}) : super(key: key);
@@ -39,7 +40,11 @@ class _MobileKeyboardShortcutsPageState
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Scaffold(
+      backgroundColor: isIOS ? IosWorkspaceStyle.background(context) : null,
       appBar: AppBar(
+        backgroundColor: isIOS ? IosWorkspaceStyle.background(context) : null,
+        foregroundColor: isIOS ? theme.colorScheme.onSurface : null,
+        elevation: isIOS ? 0 : null,
         title: Text(translate('Keyboard shortcuts')),
         actions: [
           IconButton(
@@ -74,7 +79,8 @@ class _PhysicalKeyboardHintBanner extends StatelessWidget {
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: color,
-        borderRadius: BorderRadius.circular(8),
+        borderRadius:
+            BorderRadius.circular(isIOS ? IosWorkspaceStyle.radius : 8),
       ),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,

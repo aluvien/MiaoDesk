@@ -10,15 +10,52 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../desktop/widgets/miaodesk_dialog.dart';
+
 const _repo = 'https://github.com/aluvien/MiaoDesk';
 const _latest = '$_repo/releases/latest';
-const _api = 'https://api.github.com/repos/aluvien/MiaoDesk/releases/latest';
+const _releases = 'https://api.github.com/repos/aluvien/MiaoDesk/releases';
+const _api = '$_releases/latest';
 const _license = 'AGPL-3.0';
 const _files = {
   'macos': 'MiaoDesk-macOS-arm64.dmg',
   'windows': 'MiaoDesk-Windows-x64.exe',
   'android': 'MiaoDesk-Android-arm64.apk',
 };
+
+class MiaoAnnouncement {
+  final int id;
+  final DateTime published;
+  final String title;
+  final String body;
+  const MiaoAnnouncement(this.id, this.published, this.title, this.body);
+
+  static List<MiaoAnnouncement> parse(List<dynamic> entries) {
+    final result = <MiaoAnnouncement>[];
+    for (final entry in entries.whereType<Map<String, dynamic>>()) {
+      if (entry['draft'] != false || entry['prerelease'] != false) continue;
+      final id = entry['id'];
+      final date = DateTime.tryParse(entry['published_at']?.toString() ?? '');
+      final name = entry['name']?.toString().trim() ?? '';
+      final title = name.isEmpty ? entry['tag_name']?.toString().trim() : name;
+      if (id is! int || date == null || title == null || title.isEmpty) continue;
+      result.add(MiaoAnnouncement(
+          id, date.toLocal(), title, entry['body']?.toString().trim() ?? ''));
+    }
+    return result;
+  }
+
+  static Future<List<MiaoAnnouncement>> load() async {
+    final response = await http.get(Uri.parse('$_releases?per_page=30'), headers: {
+      'Accept': 'application/vnd.github+json',
+      'User-Agent': 'MiaoDesk',
+    }).timeout(const Duration(seconds: 12));
+    if (response.statusCode != 200) {
+      throw HttpException('HTTP ${response.statusCode}');
+    }
+    return parse(jsonDecode(utf8.decode(response.bodyBytes)) as List);
+  }
+}
 
 class MiaoRelease {
   final String label;
@@ -58,6 +95,18 @@ class MiaoRelease {
 bool _zh(BuildContext context) =>
     Localizations.localeOf(context).languageCode == 'zh';
 
+bool get _desktop => Platform.isMacOS || Platform.isWindows || Platform.isLinux;
+
+MiaoDesktopDialogButton _close(BuildContext context, {bool autofocus = true}) =>
+    MiaoDesktopDialogButton(
+      label: _zh(context) ? '关闭' : 'Close',
+      autofocus: autofocus,
+      onPressed: () => Navigator.pop(context),
+    );
+
+Future<void> openMiaoDeskFeedback(BuildContext context) =>
+    _open(context, Uri.parse('$_repo/issues'));
+
 Future<void> _open(BuildContext context, Uri uri) async {
   try {
     if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
@@ -65,6 +114,47 @@ Future<void> _open(BuildContext context, Uri uri) async {
     debugPrint('Could not open MiaoDesk link: $e');
   }
   if (!context.mounted) return;
+  if (_desktop) {
+    final zh = _zh(context);
+    String? feedback;
+    await showMiaoDesktopDialog<void>(context,
+        builder: (_) => StatefulBuilder(builder: (c, setState) {
+              return MiaoDesktopDialog(
+                title: zh ? '无法打开链接' : 'Unable to open link',
+                content: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    SelectableText(uri.toString()),
+                    if (feedback != null)
+                      Semantics(liveRegion: true, child: Text(feedback!)),
+                  ],
+                ),
+                actions: [
+                  _close(c, autofocus: false),
+                  MiaoDesktopDialogButton(
+                    label: zh ? '复制链接' : 'Copy link',
+                    primary: true,
+                    autofocus: true,
+                    onPressed: () async {
+                      String status;
+                      try {
+                        await Clipboard.setData(
+                            ClipboardData(text: uri.toString()));
+                        status = zh ? '链接已复制' : 'Link copied';
+                      } catch (e) {
+                        debugPrint('Could not copy MiaoDesk link: $e');
+                        status = zh
+                            ? '复制失败，请手动选择链接。'
+                            : 'Could not copy. Select the link manually.';
+                      }
+                      if (c.mounted) setState(() => feedback = status);
+                    },
+                  ),
+                ],
+              );
+            }));
+    return;
+  }
   await showAdaptiveDialog<void>(
     context: context,
     builder: (c) => AlertDialog.adaptive(
@@ -97,8 +187,8 @@ Future<void> _testFlight(BuildContext context) async {
   }
 }
 
-Future<MiaoRelease?> _query() async {
-  final info = await PackageInfo.fromPlatform();
+Future<MiaoRelease?> _query([PackageInfo? installed]) async {
+  final info = installed ?? await PackageInfo.fromPlatform();
   if ((Platform.isMacOS && !Platform.version.contains('macos_arm64')) ||
       (Platform.isWindows && !Platform.version.contains('windows_x64')) ||
       (Platform.isAndroid &&
@@ -120,12 +210,99 @@ Future<MiaoRelease?> _query() async {
       data, Platform.operatingSystem, info.version, info.buildNumber);
 }
 
+typedef _DesktopCheck = ({String current, MiaoRelease? update});
+
+Future<_DesktopCheck?> _checkDesktopRelease() async {
+  try {
+    final info = await PackageInfo.fromPlatform();
+    final update = await _query(info);
+    return (current: '${info.version} (${info.buildNumber})', update: update);
+  } catch (e) {
+    debugPrint('MiaoDesk release check: $e');
+    return null;
+  }
+}
+
+Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
+  final zh = _zh(context);
+  var query = _checkDesktopRelease();
+  final initial = automatic ? await query : null;
+  if (!context.mounted || (automatic && initial?.update == null)) return;
+  final uri = await showMiaoDesktopDialog<Uri>(
+    context,
+    builder: (_) => StatefulBuilder(
+      builder: (c, setState) => FutureBuilder<_DesktopCheck?>(
+        future: query,
+        initialData: initial,
+        builder: (c, snapshot) {
+          final result = snapshot.data;
+          if (result == null &&
+              snapshot.connectionState != ConnectionState.done) {
+            return MiaoDesktopDialog(
+              title: zh ? '正在检查更新…' : 'Checking for updates…',
+              content: const LinearProgressIndicator(minHeight: 3),
+              actions: [_close(c, autofocus: false)],
+            );
+          }
+          if (result == null) {
+            return MiaoDesktopDialog(
+              title: zh ? '无法检查更新' : 'Unable to check for updates',
+              content: Text(zh
+                  ? '请稍后重试，或在 GitHub 查看可用的安装包。'
+                  : 'Try again later or view installers on GitHub.'),
+              actions: [
+                _close(c, autofocus: false),
+                MiaoDesktopDialogButton(
+                    label: zh ? '在 GitHub 查看' : 'View on GitHub',
+                    onPressed: () => Navigator.pop(c, Uri.parse(_latest))),
+                MiaoDesktopDialogButton(
+                    label: zh ? '重试' : 'Retry',
+                    primary: true,
+                    autofocus: true,
+                    onPressed: () =>
+                        setState(() => query = _checkDesktopRelease())),
+              ],
+            );
+          }
+          final update = result.update;
+          final current = zh
+              ? '当前版本 ${result.current}'
+              : 'Current version ${result.current}';
+          return MiaoDesktopDialog(
+            title: update == null
+                ? (zh ? '已是最新版本' : 'Up to date')
+                : (zh
+                    ? '发现新版本 ${update.label}'
+                    : 'Update available · ${update.label}'),
+            content: Text(update == null
+                ? current
+                : zh
+                    ? '$current\n从 GitHub 下载安装包后，请先结束远程会话，再打开安装包完成升级。'
+                    : '$current\nDownload the installer from GitHub. End remote sessions before running it.'),
+            actions: [
+              _close(c, autofocus: update == null),
+              if (update != null)
+                MiaoDesktopDialogButton(
+                    label: zh ? '下载更新' : 'Download update',
+                    primary: true,
+                    autofocus: true,
+                    onPressed: () => Navigator.pop(c, update.download)),
+            ],
+          );
+        },
+      ),
+    ),
+  );
+  if (uri != null && context.mounted) await _open(context, uri);
+}
+
 Future<void> checkMiaoDeskUpdate(BuildContext context,
     {bool automatic = false}) async {
   if (Platform.isIOS) {
     if (!automatic) await _testFlight(context);
     return;
   }
+  if (_desktop) return _desktopUpdate(context, automatic);
   final zh = _zh(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final checking = automatic
@@ -136,10 +313,12 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
         ));
   MiaoRelease? release;
   bool failed = false;
+  bool checkClock = false;
   try {
     release = await _query();
   } catch (e) {
     failed = true;
+    checkClock = e.toString().contains('certificate is not yet valid');
     debugPrint('MiaoDesk release check: $e');
   } finally {
     if (messenger?.mounted == true) checking?.close();
@@ -151,7 +330,11 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
       : failed
           ? (zh ? '暂时无法确认新版本' : 'Unable to check for updates')
           : (zh ? '已是最新版本' : 'Up to date');
-  final message = failed
+  final message = checkClock
+      ? (zh
+          ? '证书尚未生效。请检查手机的日期和时间，开启自动设置时间后再试。'
+          : 'The certificate is not valid yet. Check your phone’s date and time and try again.')
+      : failed
       ? (zh
           ? '请稍后重试，或在 GitHub 查看可用的安装包。'
           : 'Try again later or view installers on GitHub.')
@@ -183,60 +366,91 @@ Future<void> showMiaoDeskAbout(BuildContext context) async {
   final info = await PackageInfo.fromPlatform();
   if (!context.mounted) return;
   final source = '$_repo/tree/v${info.version}-build.${info.buildNumber}';
+  final title = zh ? '妙连 · MiaoDesk' : 'MiaoDesk';
+  Widget content(BuildContext c) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('${info.version} (${info.buildNumber})'),
+          const SizedBox(height: 12),
+          Text(zh
+              ? '基于 RustDesk 独立修改，按 GNU AGPL v3 发布，不提供担保。所有远程用户均可免费获取对应源码。'
+              : 'An independent modification of RustDesk under GNU AGPL v3, without warranty. Corresponding source is freely available to all remote users.'),
+          const SizedBox(height: 8),
+          const Text('© Purslane Tech Pte. Ltd. & RustDesk contributors'),
+          const Divider(),
+          Wrap(children: [
+            TextButton(
+                onPressed: () => _open(c, Uri.parse(source)),
+                child: Text(zh ? '获取对应源码' : 'Source code')),
+            TextButton(
+                onPressed: () =>
+                    _open(c, Uri.parse('$_repo/blob/main/NOTICE.md')),
+                child: Text(zh ? '开源声明' : 'Notices')),
+            TextButton(
+                onPressed: () async {
+                  final license =
+                      await rootBundle.loadString('assets/AGPL-3.0.txt');
+                  if (!c.mounted) return;
+                  if (_desktop) {
+                    await showMiaoDesktopDialog<void>(
+                      c,
+                      builder: (d) => MiaoDesktopDialog(
+                        title: _license,
+                        width: 600,
+                        content: SelectableText(license),
+                        actions: [_close(d)],
+                      ),
+                    );
+                    return;
+                  }
+                  showDialog<void>(
+                      context: c,
+                      builder: (d) => AlertDialog(
+                            title: const Text(_license),
+                            content: SizedBox(
+                                width: 560,
+                                child: SingleChildScrollView(
+                                    child: SelectableText(license))),
+                            actions: [
+                              _button(d, zh ? '关闭' : 'Close',
+                                  () => Navigator.pop(d))
+                            ],
+                          ));
+                },
+                child: const Text(_license)),
+            TextButton(
+                onPressed: () =>
+                    showLicensePage(context: c, applicationName: 'MiaoDesk'),
+                child: Text(zh ? '第三方许可' : 'Third-party licenses')),
+          ]),
+        ],
+      );
+  if (_desktop) {
+    await showMiaoDesktopDialog<void>(
+      context,
+      builder: (c) => MiaoDesktopDialog(
+        title: title,
+        content: content(c),
+        actions: [
+          _close(c, autofocus: false),
+          MiaoDesktopDialogButton(
+            label: zh ? '检查更新' : 'Check for updates',
+            primary: true,
+            autofocus: true,
+            onPressed: () => checkMiaoDeskUpdate(c),
+          ),
+        ],
+      ),
+    );
+    return;
+  }
   await showDialog<void>(
     context: context,
     builder: (c) => AlertDialog(
-      title: Text(zh ? '妙连 · MiaoDesk' : 'MiaoDesk'),
-      content: SizedBox(
-          width: 340,
-          child: SingleChildScrollView(
-              child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text('${info.version} (${info.buildNumber})'),
-              const SizedBox(height: 12),
-              Text(zh
-                  ? '基于 RustDesk 独立修改，按 GNU AGPL v3 发布，不提供担保。所有远程用户均可免费获取对应源码。'
-                  : 'An independent modification of RustDesk under GNU AGPL v3, without warranty. Corresponding source is freely available to all remote users.'),
-              const SizedBox(height: 8),
-              const Text('© Purslane Tech Pte. Ltd. & RustDesk contributors'),
-              const Divider(),
-              Wrap(children: [
-                TextButton(
-                    onPressed: () => _open(c, Uri.parse(source)),
-                    child: Text(zh ? '获取对应源码' : 'Source code')),
-                TextButton(
-                    onPressed: () =>
-                        _open(c, Uri.parse('$_repo/blob/main/NOTICE.md')),
-                    child: Text(zh ? '开源声明' : 'Notices')),
-                TextButton(
-                    onPressed: () async {
-                      final license =
-                          await rootBundle.loadString('assets/AGPL-3.0.txt');
-                      if (!c.mounted) return;
-                      showDialog<void>(
-                          context: c,
-                          builder: (d) => AlertDialog(
-                                title: const Text(_license),
-                                content: SizedBox(
-                                    width: 560,
-                                    child: SingleChildScrollView(
-                                        child: SelectableText(license))),
-                                actions: [
-                                  _button(d, zh ? '关闭' : 'Close',
-                                      () => Navigator.pop(d))
-                                ],
-                              ));
-                    },
-                    child: const Text(_license)),
-                TextButton(
-                    onPressed: () => showLicensePage(
-                        context: c, applicationName: 'MiaoDesk'),
-                    child: Text(zh ? '第三方许可' : 'Third-party licenses')),
-              ]),
-            ],
-          ))),
+      title: Text(title),
+      content:
+          SizedBox(width: 340, child: SingleChildScrollView(child: content(c))),
       actions: [
         TextButton(
             onPressed: () => Navigator.pop(c),

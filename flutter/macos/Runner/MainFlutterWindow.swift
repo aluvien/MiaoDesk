@@ -208,6 +208,17 @@ class MainFlutterWindow: NSWindow {
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
+                case "enableSessionHover":
+                    registrar.view?.window?.acceptsMouseMovedEvents = true
+                    result(nil)
+                case "resumeVisibleSession":
+                    if let window = registrar.view?.window,
+                       NSApp.isActive, !NSApp.isHidden,
+                       window.isKeyWindow, window.isVisible, !window.isMiniaturized {
+                        registrar.messenger.send(onChannel: "flutter/lifecycle",
+                                                 message: Data("AppLifecycleState.resumed".utf8))
+                    }
+                    result(nil)
                 case "setWindowTheme":
                     let arg = call.arguments as! [String: Any]
                     let themeName = arg["themeName"] as? String
