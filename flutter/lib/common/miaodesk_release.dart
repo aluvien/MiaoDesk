@@ -10,7 +10,14 @@ import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:path_provider/path_provider.dart';
+
 import '../desktop/widgets/miaodesk_dialog.dart';
+import 'miao_download.dart';
+import 'miao_mac_install.dart';
+import 'miao_windows_install.dart';
+
+part 'miao_update_dialog.dart';
 
 const _repo = 'https://github.com/aluvien/MiaoDesk';
 const _latest = '$_repo/releases/latest';
@@ -61,7 +68,11 @@ class MiaoAnnouncement {
 class MiaoRelease {
   final String label;
   final Uri download;
-  const MiaoRelease(this.label, this.download);
+  final int size;
+  final String digest;
+  final String version;
+  final String signature;
+  const MiaoRelease(this.label, this.download, this.size, this.digest, this.version, this.signature);
 
   static MiaoRelease? newer(Map<String, dynamic> data, String platform,
       String currentVersion, String buildNumber) {
@@ -82,14 +93,25 @@ class MiaoRelease {
     if (name == null) return null;
     // Never launch an arbitrary URL from a release description or metadata.
     final url = '$_repo/releases/download/$tag/$name';
-    final found = (data['assets'] as List).any((a) =>
+    final found = (data['assets'] as List).where((a) =>
         a['name'] == name &&
         a['state'] == 'uploaded' &&
         a['browser_download_url'] == url &&
         a['size'] > 0);
-    if (!found) throw const FormatException('Installer unavailable');
+    if (found.length != 1) throw const FormatException('Installer unavailable');
+    final asset = found.single;
+    final digest = asset['digest'] as String? ?? '';
+    if (!RegExp(r'^sha256:[a-f0-9]{64}$').hasMatch(digest)) {
+      throw const FormatException('Missing release digest');
+    }
+    final signature = RegExp(r'<!-- miaodesk-win-rsa-sha256:([A-Za-z0-9+/]{512}) -->')
+        .firstMatch(data['body'] as String? ?? '')?.group(1) ?? '';
+    if (platform == 'windows' && signature.isEmpty) {
+      throw const FormatException('Missing Windows signature');
+    }
     return MiaoRelease(
-        '${available.take(3).join('.')} (${available.last})', Uri.parse(url));
+        '${available.take(3).join('.')} (${available.last})', Uri.parse(url),
+        asset['size'] as int, digest.substring(7), available.join('.'), signature);
   }
 }
 
@@ -231,7 +253,7 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
   var query = _checkDesktopRelease();
   final initial = automatic ? await query : null;
   if (!context.mounted || (automatic && initial?.update == null)) return;
-  final uri = await showMiaoDesktopDialog<Uri>(
+  final choice = await showMiaoDesktopDialog<Object>(
     context,
     builder: (_) => StatefulBuilder(
       builder: (c, setState) => FutureBuilder<_DesktopCheck?>(
@@ -280,8 +302,8 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
             content: Text(update == null
                 ? current
                 : zh
-                    ? '$current\n从 GitHub 下载安装包后，请先结束远程会话，再打开安装包完成升级。'
-                    : '$current\nDownload the installer from GitHub. End remote sessions before running it.'),
+                    ? '$current\n请先结束远程会话。下载并验证后，妙连会自动安装并重新启动。'
+                    : '$current\nEnd remote sessions first. MiaoDesk will verify the download, install and restart.'),
             actions: [
               _close(c, autofocus: update == null),
               if (update != null)
@@ -289,14 +311,16 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
                     label: zh ? '下载更新' : 'Download update',
                     primary: true,
                     autofocus: true,
-                    onPressed: () => Navigator.pop(c, update.download)),
+                    onPressed: () => Navigator.pop(c, update)),
             ],
           );
         },
       ),
     ),
   );
-  if (uri != null && context.mounted) await _open(context, uri);
+  if (!context.mounted) return;
+  if (choice is MiaoRelease) await _installUpdate(context, choice);
+  if (choice is Uri) await _open(context, choice);
 }
 
 Future<void> checkMiaoDeskUpdate(BuildContext context,
@@ -344,8 +368,8 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
       : update == null
           ? (zh ? '妙连已是最新发布版本。' : 'MiaoDesk is up to date.')
           : (zh
-              ? '从 GitHub 下载安装包。请先结束远程会话，再打开安装包完成升级。'
-              : 'Download the installer from GitHub. End remote sessions before running it.');
+              ? '请先结束远程会话。下载并校验后，请在系统安装窗口确认更新，完成后点“打开”。'
+              : 'End remote sessions first. Confirm installation in Android, then tap Open.');
   final open = await showAdaptiveDialog<bool>(
     context: context,
     builder: (c) => AlertDialog.adaptive(
@@ -360,7 +384,11 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
     ),
   );
   if (open == true && context.mounted) {
-    await _open(context, update?.download ?? Uri.parse(_latest));
+    if (update == null) {
+      await _open(context, Uri.parse(_latest));
+    } else {
+      await _installUpdate(context, update);
+    }
   }
 }
 

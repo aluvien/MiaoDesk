@@ -53,7 +53,7 @@ void main() {
                 width: 640,
                 child: KeyboardShortcutsPageBody(
                     workspace: true, headerBanner: SizedBox.shrink())))));
-    expect(find.text('Local-only shortcuts'), findsOneWidget);
+    expect(find.text('Local-only shortcuts'), findsNothing);
     expect(find.text('Function shortcuts'), findsOneWidget);
     expect(find.text('B'), findsOneWidget);
     Finder editFor(String label) => find.descendant(
@@ -74,11 +74,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('K'), findsOneWidget);
     expect(find.text('B'), findsOneWidget);
-    expect(
-        tester
-            .widget<TextButton>(editFor('Show or hide the floating button'))
-            .onPressed,
-        isNull);
+    expect(find.text('Show or hide the floating button'), findsNothing);
     final bound = editFor('Switch to the previous screen');
     final unbound = editFor('Switch to next screen');
     expect(tester.getRect(bound).right, tester.getRect(unbound).right);
@@ -105,17 +101,14 @@ void main() {
         findsOneWidget);
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    await tester.scrollUntilVisible(
-        find.text('Remote Windows key mapping'), 300,
-        scrollable: find.byType(Scrollable).first);
-    expect(find.text('Command (⌘) key'), findsOneWidget);
-    expect(find.text('Fn + Delete key'), findsOneWidget);
     await tester.scrollUntilVisible(find.text('Advanced settings'), 240,
         scrollable: find.byType(Scrollable).first);
     expect(find.text('Advanced settings'), findsOneWidget);
     // Show all groups together so lazy rows cannot hide a duplicate.
     await tester.binding.setSurfaceSize(const Size(800, 6000));
     await tester.pumpAndSettle();
+    expect(find.text('Remote Windows key mapping'), findsNothing);
+    expect(find.text('Command (⌘) key'), findsNothing);
     expect(find.text(transfer), findsOneWidget);
     expect(find.text(mouse), findsOneWidget);
     expect(find.textContaining('Relative mouse mode'), findsNothing);

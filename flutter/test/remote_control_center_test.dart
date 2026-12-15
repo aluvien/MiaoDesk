@@ -543,7 +543,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(
       isMacOS ? TargetPlatform.macOS : TargetPlatform.windows));
 
-  testWidgets('Quality exposes supported frame limits and keeps fixed rates disabled',
+  testWidgets('Quality exposes supported frame limits and hides unsupported rates',
       (tester) async {
     final session = FFI(null)..id = id;
     session.ffiModel.pi
@@ -559,10 +559,11 @@ void main() {
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     await mouse.addPointer(location: tester.getCenter(find.text('Picture quality')));
     await tester.pumpAndSettle();
-    for (final text in ['144 FPS', 'Original quality 30M', 'Use a secure relay']) {
-      final row = find.widgetWithText(MenuItemButton, text);
-      expect(tester.widget<MenuItemButton>(row).onPressed, isNull);
+    for (final text in ['144 FPS', 'Original quality 30M', 'Ultra HD 14M', 'High definition 8M']) {
+      expect(find.text(text), findsNothing);
     }
+    final relay = find.widgetWithText(MenuItemButton, 'Use a secure relay');
+    expect(tester.widget<MenuItemButton>(relay).onPressed, isNull);
     await tester.tap(find.text('90 FPS'));
     await tester.pumpAndSettle();
     expect(binding.requestedFps, 90);

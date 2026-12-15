@@ -626,6 +626,7 @@ message ToggleVirtualDisplay {
 }
 
 message TogglePrivacyMode {
+  bytes screen_image = 3; // JPEG or PNG, only for negotiated macOS screen covers
   string impl_key = 1;
   bool on = 2;
 }

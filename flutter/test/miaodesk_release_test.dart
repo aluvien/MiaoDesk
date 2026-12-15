@@ -10,10 +10,12 @@ void main() {
     'name': name,
     'browser_download_url': url,
     'state': 'uploaded',
+    'digest': 'sha256:${'a' * 64}',
     'size': 123
   };
   final data = {
     'tag_name': tag,
+    'body': '<!-- miaodesk-win-rsa-sha256:${'a' * 512} -->',
     'draft': false,
     'prerelease': false,
     'assets': [asset]

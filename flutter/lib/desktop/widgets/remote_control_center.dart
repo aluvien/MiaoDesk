@@ -372,9 +372,11 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
                 translate('Peripherals'),
                 () => [
                       if (keyboardAllowed) ...[
-                        _heading('Keyboard'),
-                        _unavailable(_label('Send system shortcuts to remote device',
-                            '发送系统快捷键到被控端')),
+                        if (MacSettingsWindow.canConfigureSessionShortcuts)
+                          _heading('Keyboard'),
+                        // Restore when system shortcut forwarding is implemented.
+                        // _unavailable(_label('Send system shortcuts to remote device',
+                        //     '发送系统快捷键到被控端')),
                         if (MacSettingsWindow.canConfigureSessionShortcuts)
                           MenuButton(
                               ffi: ffi,
@@ -388,17 +390,18 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
                       ] else if (keyboardHint != null)
                         _action(Icons.keyboard_outlined, 'Keyboard Settings',
                             null, disabledMessage: keyboardHint),
-                      if (cursorAllowed) ...[
-                        _heading('Mouse'),
-                        _SubmenuButton(
-                            ffi: ffi,
-                            child: Text(translate('Mouse mode')),
-                            menuChildren: [
-                              _unavailable(translate('Smart mouse')),
-                              _unavailable(_label('Use remote mouse', '使用被控端鼠标')),
-                              _unavailable(_label('Use local mouse', '使用主控端鼠标')),
-                            ]),
-                      ],
+                      // Restore when mouse source selection is implemented.
+                      // if (cursorAllowed) ...[
+                      //   _heading('Mouse'),
+                      //   _SubmenuButton(
+                      //       ffi: ffi,
+                      //       child: Text(translate('Mouse mode')),
+                      //       menuChildren: [
+                      //         _unavailable(translate('Smart mouse')),
+                      //         _unavailable(_label('Use remote mouse', '使用被控端鼠标')),
+                      //         _unavailable(_label('Use local mouse', '使用主控端鼠标')),
+                      //       ]),
+                      // ],
                       if (voiceAllowed || inCall) ...[
                         _heading('Microphone'),
                         if (ffi.chatModel.voiceCallStatus.value ==
@@ -409,7 +412,9 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
                               reason: _label('Available during a voice call',
                                   '语音通话接通后可选择麦克风')),
                       ],
-                      const Divider(),
+                      if ((keyboardAllowed && MacSettingsWindow.canConfigureSessionShortcuts) ||
+                          keyboardHint != null || voiceAllowed || inCall)
+                        const Divider(),
                       if (keyboardAllowed)
                         ..._KeyboardMenu(id: id, ffi: ffi).menuItems(),
                       if (cursorAllowed) cursorToggles(),
@@ -422,8 +427,10 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
                 () => [
                       if (keyboardVisible)
                         _viewingMode(keyboardHint),
-                      _unavailable(translate('Show Toolbar')),
-                      const Divider(),
+                      // Restore when the toolbar can be toggled here.
+                      // _unavailable(translate('Show Toolbar')),
+                      if (keyboardVisible)
+                        const Divider(),
                       ValueListenableBuilder<Timer?>(
                         valueListenable: model.timerScreenshot,
                         builder: (context, _, __) => Column(
@@ -804,8 +811,10 @@ class _ControlCenterState extends _DisplayMenuState with MultiWindowListener {
     return [
       if (displayAllowed)
         _displayToggles((action) => action == kShortcutActionToggleQualityMonitor),
-      _unavailable(_label('Hide floating button in fullscreen', '全屏状态隐藏悬浮球')),
-      const Divider(),
+      // Restore when fullscreen floating button visibility is configurable.
+      // _unavailable(_label('Hide floating button in fullscreen', '全屏状态隐藏悬浮球')),
+      if (displayAllowed)
+        const Divider(),
       MenuButton(
           ffi: ffi,
           trailingIcon:

@@ -24,6 +24,12 @@ fn build_mac() {
         }
     }
     b.flag("-std=c++17").file(file).compile("macos");
+    let cover = "src/platform/privacy_screen.mm";
+    cc::Build::new().flag("-std=c++17").flag("-fobjc-arc").file(cover).compile("privacy_screen");
+    println!("cargo:rerun-if-changed={}", cover);
+    for framework in ["ScreenCaptureKit", "CoreMedia", "CoreVideo", "ImageIO", "Accelerate"] {
+        println!("cargo:rustc-link-lib=framework={framework}");
+    }
     println!("cargo:rerun-if-changed={}", file);
 }
 

@@ -94,6 +94,7 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        AppUpdateInstaller(this, flutterEngine.dartExecutor.binaryMessenger)
         sessionMiniWindow = SessionMiniWindow(this, flutterEngine.dartExecutor.binaryMessenger)
         sessionPeripherals = SessionPeripherals(
             getSystemService(Context.INPUT_SERVICE) as android.hardware.input.InputManager,

@@ -72,10 +72,10 @@ Widget mobileFrameRates(
     SessionSegments(
       // Discard an open tooltip when a new connection changes the restriction.
       key: ValueKey(restriction),
-      labels: ['30 FPS', '60 FPS', '90 FPS', '144 FPS'].map(translate).toList(),
+      labels: ['30 FPS', '60 FPS', '90 FPS', /* '144 FPS' when the encoder supports it */].map(translate).toList(),
       selected: restriction == null ? rateIndex : -1,
       onSelected: (i) => onChanged(rates[i]),
-      disabled: restriction == null ? const {3} : const {0, 1, 2, 3},
+      disabled: restriction == null ? const {} : const {0, 1, 2},
       unavailable: restriction == 'Relay Connection'
           ? '${translate("Relay Connection")} · ${translate("Not available")}'
           : translate(restriction ?? 'Not available in this version'),
@@ -1455,10 +1455,13 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                         : null,
                     disabledMessage: viewRestriction,
                     active: widget.watching),
-                _quick('Mini window', Icons.picture_in_picture_alt,
+                // Restore when iOS implements picture in picture.
+                if (isAndroid)
+                  _quick('Mini window', Icons.picture_in_picture_alt,
                     _miniAvailable ? _enterMiniWindow : null,
                     disabledMessage: isAndroid ? translate('Not available') : null),
-                _quick('Full-screen window', Icons.open_in_full, null),
+                // Restore when mobile fullscreen switching is implemented.
+                // _quick('Full-screen window', Icons.open_in_full, null),
               ])),
           for (final item in [
             if (isAndroid) _recordingAction(),
@@ -1466,10 +1469,11 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                 padding: const EdgeInsets.symmetric(vertical: 7),
                 child: Text(translate(root),
                     style: const TextStyle(color: Colors.white54, fontSize: 13))),
-            card([
-              unavailable('Enable key mapping', Icons.font_download_outlined,
-                  asSwitch: true, showReason: true)
-            ]),
+            // Restore when key mapping is wired.
+            // card([
+            //   unavailable('Enable key mapping', Icons.font_download_outlined,
+            //       asSwitch: true, showReason: true)
+            // ]),
             if (inputAllowed) _mouseOptions(),
             card([
               if (displayAllowed) link('Picture quality', Icons.photo_outlined),
@@ -1508,22 +1512,23 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
           mobileFrameRates(fps, fpsRestriction, _setFps),
           gap,
           segments(
-              ['Quality presets', 'Custom bitrate'],
+              ['Quality presets', /* 'Custom bitrate' when writable */],
               preset < 0 || custom ? -1 : 0,
               (_) {
                 if (custom) _setQuality(kRemoteImageQualityBalanced);
               },
               captions: [
                 preset == 0 || preset == 2 ? translate(presetNames[preset]) : '',
-                translate('Not available in this version'),
+                // Restore when custom bitrate is writable.
+                // translate('Not available in this version'),
               ],
-              disabled: quality == null ? {0, 1} : {1}),
+              disabled: quality == null ? {0} : {}),
           segments(
-              ['Auto', 'High definition', 'Ultra HD', 'Original quality'],
+              ['Auto', /* 'High definition', 'Ultra HD', 'Original quality' when fixed rates work */],
               quality == kRemoteImageQualityBalanced ? 0 : -1,
               (_) => _setQuality(kRemoteImageQualityBalanced),
-              disabled: quality == null ? {0, 1, 2, 3} : {1, 2, 3},
-              captions: const ['--', '8M', '14M', '30M']),
+              disabled: quality == null ? {0} : {},
+              captions: const ['--', /* '8M', '14M', '30M' */]),
           const SizedBox(height: 6),
           _trafficEstimate(),
           gap,
@@ -1770,15 +1775,16 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                       tap: reason == null ? () => open('Mouse') : null)
                 ]);
               }),
-          card([
-            unavailable('Microphone', Icons.mic_none,
-                asSwitch: true, showReason: true,
-                explanation: _chinese
-                    ? '将手机麦克风用作远端输入设备'
-                    : 'Use this microphone for remote input'),
-            unavailable('Show in the quick actions row', null,
-                asSwitch: true, showReason: true)
-          ]),
+          // Restore when microphone redirection and its shortcut are wired.
+          // card([
+          //   unavailable('Microphone', Icons.mic_none,
+          //       asSwitch: true, showReason: true,
+          //       explanation: _chinese
+          //           ? '将手机麦克风用作远端输入设备'
+          //           : 'Use this microphone for remote input'),
+          //   unavailable('Show in the quick actions row', null,
+          //       asSwitch: true, showReason: true)
+          // ]),
         ];
       case 'Keyboard':
       case 'Mouse':
@@ -1841,11 +1847,12 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                 enabled: unlockReason == null && _autoLogin == true,
                 tap: unlockReason == null ? _editAutoLogin : null,
                 change: unlockReason == null ? _changeAutoLogin : null),
-            unavailable(
-                isAndroid ? 'Authentication Required' : 'Face ID verification',
-                isAndroid ? Icons.fingerprint : Icons.face,
-                asSwitch: true, showReason: true,
-                explanation: _chinese ? '验证身份，保护登录密码' : null)
+            // Restore when biometrics protect the saved login.
+            // unavailable(
+            //     isAndroid ? 'Authentication Required' : 'Face ID verification',
+            //     isAndroid ? Icons.fingerprint : Icons.face,
+            //     asSwitch: true, showReason: true,
+            //     explanation: _chinese ? '验证身份，保护登录密码' : null)
           ]),
           if (unlockReason == null && _chinese)
             const Padding(
@@ -1860,12 +1867,13 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     ? (_) => toggle('lock-after-session-end')
                     : null)
           ], highlight: lockReason == null && !locked),
-          card([
-            unavailable('Mute the remote device', Icons.volume_off_outlined,
-                asSwitch: true, showReason: true),
-            unavailable('Restore remote audio when session ends', null,
-                asSwitch: true, showReason: true)
-          ]),
+          // Restore when remote mute and restoration are supported.
+          // card([
+          //   unavailable('Mute the remote device', Icons.volume_off_outlined,
+          //       asSwitch: true, showReason: true),
+          //   unavailable('Restore remote audio when session ends', null,
+          //       asSwitch: true, showReason: true)
+          // ]),
           card([
             row('Remote privacy mode', Icons.screen_lock_landscape_outlined,
                 value: translate(PrivacyModeState.find(id).isNotEmpty
@@ -1903,6 +1911,9 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
         ];
       case 'Remote privacy mode':
         final state = PrivacyModeState.find(id);
+        final covered = state.value == macScreenKey;
+        final saved = remote._screen;
+        final screenReason = remote._screenReason;
         final canStop = state.isNotEmpty && !widget.watching && !model.viewOnly;
         // Keep the peer's modes in place while control is read-only.
         final items = pi.features.privacyMode
@@ -1914,20 +1925,24 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
         return [
           card([
             _choice('Not enabled', state.isEmpty,
-                stop == null ? null : () {
+                isIOS && (covered || (state.isEmpty && saved.enabled))
+                    ? () => remote._saveScreen(PrivacyScreen(saved.image))
+                    : stop == null ? null : () {
                   if (state.isNotEmpty && !widget.watching && !model.viewOnly) {
                     stop(false);
                   }
                 },
                 reason: state.isNotEmpty && stop == null ? privacyReason : null)
           ]),
-          if (state.isNotEmpty && active == null)
+          if (covered)
+            card([_choice('Privacy mode', false, null, reason: 'Not available')])
+          else if (state.isNotEmpty && active == null)
             card([_choice('Privacy mode', true, null, reason: privacyReason)])
           else if (items.isNotEmpty)
             card([
               for (final entry in items)
                 _choice('Privacy mode', entry.value,
-                    entry.value || entry.onChanged == null || !control
+                    entry.value || entry.onChanged == null || !control || saved.enabled
                         ? null
                         : () {
                             if (control && model.permissions['privacy_mode'] != false) {
@@ -1940,11 +1955,23 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
           else if (state.isEmpty)
             card([unavailable('Privacy mode', Icons.radio_button_off,
                 reason: privacyReason)]),
-          card([
-            unavailable('Privacy screen', Icons.radio_button_off,
-                showReason: true),
-            row('Set privacy screen', null, tap: _privacyEditor)
-          ]),
+          // Restore when Android supports applying a screen instead of preview only.
+          if (isIOS)
+            card([
+              if (isIOS && screenReason == null)
+                _choice('Privacy screen', covered, state.isNotEmpty ? null :
+                    () => remote._saveScreen(PrivacyScreen(saved.image, enabled: true)))
+              else
+                unavailable('Privacy screen', Icons.radio_button_off,
+                    reason: isIOS ? screenReason : null, showReason: true),
+              if (isIOS && saved.enabled && !covered)
+                row('Privacy screen', null, arrow: false,
+                    value: _chinese ? '未确认保护 · 点不启用可取消自动开启' : 'Unconfirmed · choose Off to cancel auto-start'),
+              row('Set privacy screen', null, tap: _privacyEditor,
+                  detail: isIOS && state.isNotEmpty
+                      ? (_chinese ? '请先关闭当前防窥模式再更换图片。' : 'Turn off the current mode before changing the image.')
+                      : null)
+            ]),
         ];
       case 'Tools':
         final reason = widget.watching || model.viewOnly
@@ -1958,13 +1985,15 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                 reason: reason,
                 tap: reason == null ? remote._openFileTransfer : null)
           ]),
-          card([
-            if (_miniAvailable)
-              row('Mini window', Icons.picture_in_picture_alt, tap: _enterMiniWindow)
-            else
-              unavailable('Mini window', Icons.picture_in_picture_alt,
-                  reason: isAndroid ? 'Not available' : null, showReason: true)
-          ])
+          // Restore when iOS implements picture in picture.
+          if (isAndroid)
+            card([
+              if (_miniAvailable)
+                row('Mini window', Icons.picture_in_picture_alt, tap: _enterMiniWindow)
+              else
+                unavailable('Mini window', Icons.picture_in_picture_alt,
+                    reason: isAndroid ? 'Not available' : null, showReason: true)
+            ])
         ];
       case 'More':
         return [
@@ -1980,11 +2009,12 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                 value: translate(autoHide ? '5 s' : 'Never hide'),
                 tap: () => open('Auto-hide toolbar'))
           ]),
-          card([
-            unavailable('Smart mouse', Icons.mouse_rounded,
-                asSwitch: true, showReason: true,
-                explanation: _chinese ? '根据使用场景自动调整鼠标操作。' : null)
-          ]),
+          // Restore when smart mouse mode can be applied.
+          // card([
+          //   unavailable('Smart mouse', Icons.mouse_rounded,
+          //       asSwitch: true, showReason: true,
+          //       explanation: _chinese ? '根据使用场景自动调整鼠标操作。' : null)
+          // ]),
           if (inputAllowed)
             card([
               row('Control guide', Icons.touch_app_outlined,
@@ -2001,9 +2031,11 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     open(null);
                     remote.onPressedTextChat(id);
                   }),
-            if (remote._callInProgress ||
-                bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) != 'Y')
-              _voiceCall(),
+            // Restore when iOS voice calls are implemented.
+            if (isAndroid)
+              if (remote._callInProgress ||
+                  bind.mainGetBuildinOption(key: kOptionHideToolbarVoiceCall) != 'Y')
+                _voiceCall(),
             if (widget.watching)
               _viewOnlyMoreOptions()
             else
@@ -2148,7 +2180,8 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                             ? permissionOff('Enable remote restart')
                             : 'Unsupported on this device'),
                 arrow: false),
-            unavailable('Shut down', Icons.power_settings_new, showReason: true),
+            // Restore when the peer supports a shutdown request.
+            // unavailable('Shut down', Icons.power_settings_new, showReason: true),
           ])
         ];
       default:
@@ -2157,8 +2190,16 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   }
 
   void _privacyEditor() {
+    if (isIOS && PrivacyModeState.find(id).isNotEmpty) {
+      showToast(_chinese ? '请先选择「不启用」再更换图片。' : 'Turn off privacy mode first.');
+      return;
+    }
     Navigator.of(context).push(MaterialPageRoute<void>(
-        fullscreenDialog: true, builder: (_) => const PrivacyScreenEditor()));
+        fullscreenDialog: true, builder: (_) => PrivacyScreenEditor(
+          initialImage: remote._screen.image,
+          onUse: !isIOS || remote._screenReason != null
+              ? null : (image) => remote._saveScreen(PrivacyScreen(image, enabled: true)),
+        )));
   }
 
   Widget _keyboard(bool visible, double height) {

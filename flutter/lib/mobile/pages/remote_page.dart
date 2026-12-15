@@ -27,6 +27,7 @@ import '../../models/platform_model.dart';
 import '../../models/shortcut_model.dart';
 import '../../utils/image.dart';
 import '../device_cover.dart';
+import '../privacy_screen.dart';
 import '../session_keyboard.dart';
 import '../session_metrics.dart';
 import '../session_relay.dart';
@@ -246,9 +247,76 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     closeConnection();
   }
 
+  PrivacyScreen _screen = const PrivacyScreen(null);
+  bool _screenSaving = false;
+
+  String? get _screenReason {
+    final model = gFFI.ffiModel;
+    if (!isIOS || model.pi.platform != kPeerPlatformMacOS ||
+        model.pi.platformAdditions[macScreenKey] != true ||
+        !model.pi.features.privacyMode) return 'Unsupported on this device';
+    if (_watching || model.viewOnly) return 'Session is view only';
+    if (!model.keyboard || model.permissions['privacy_mode'] == false) {
+      return 'Peer denied';
+    }
+    return null;
+  }
+
+  Future<void> _restoreScreen() async {
+    final scope = mobileDeviceCovers.scopeFor(widget.id);
+    final state = PrivacyModeState.find(widget.id);
+    if (state.value == macScreenKey) state.value = '';
+    try {
+      final saved = await PrivacyScreen.read(scope);
+      if (!mounted || !_iosSessionStarted || gFFI.closed ||
+          gFFI.ffiModel.waitForFirstImage.value ||
+          scope != mobileDeviceCovers.scopeFor(widget.id)) return;
+      setState(() => _screen = saved);
+      if (saved.enabled) await _requestScreen(saved);
+    } catch (_) {
+      if (mounted) showToast('${translate("Privacy screen")} · ${translate("Failed")}');
+    }
+  }
+
+  Future<void> _requestScreen(PrivacyScreen screen) async {
+    final reason = _screenReason;
+    if (reason != null || PrivacyModeState.find(widget.id).isNotEmpty) {
+      showToast('${translate("Privacy screen")} · ${translate(reason ?? "Failed")}');
+      return;
+    }
+    await bind.sessionTogglePrivacyMode(
+        sessionId: sessionId, implKey: screen.request, on: true);
+  }
+
+  Future<void> _saveScreen(PrivacyScreen screen) async {
+    if (_screenSaving || !mounted || !_iosSessionStarted) return;
+    _screenSaving = true;
+    final scope = mobileDeviceCovers.scopeFor(widget.id);
+    try {
+      final active = PrivacyModeState.find(widget.id).value;
+      if (!screen.enabled && (active == macScreenKey ||
+          (active.isEmpty && _screen.enabled && _screenReason == null))) {
+        await bind.sessionTogglePrivacyMode(
+            sessionId: sessionId, implKey: macScreenKey, on: false);
+      }
+      await screen.save(scope);
+      if (!mounted || !_iosSessionStarted || gFFI.closed ||
+          scope != mobileDeviceCovers.scopeFor(widget.id)) return;
+      setState(() => _screen = screen);
+      if (screen.enabled) await _requestScreen(screen);
+    } catch (_) {
+      if (mounted) showToast('${translate("Privacy screen")} · ${translate("Failed")}');
+    } finally {
+      _screenSaving = false;
+    }
+  }
+
   void _registerFirstImageActions() {
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || (isIOS && !_iosSessionStarted)) return;
+      if (isIOS && peerId == widget.id && !gFFI.ffiModel.isRefreshing) {
+        unawaited(_restoreScreen());
+      }
       gFFI.recordingModel
           .updateStatus(bind.sessionGetIsRecording(sessionId: gFFI.sessionId));
       if (gFFI.recordingModel.start) {

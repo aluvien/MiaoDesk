@@ -313,7 +313,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2.5),
           child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            macTool(Icons.filter_none_rounded, 'Wireless second screen', () => _popover(0)),
+            // Restore when wireless display discovery and layout are connected.
+            // macTool(Icons.filter_none_rounded, 'Wireless second screen', () => _popover(0)),
             macTool(Icons.notifications_none_rounded, 'Message center',
                 () => DesktopMessageCenter.open(context),
                 size: 21),
@@ -419,12 +420,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                     Navigator.pop(dialog);
                                     loginDialog();
                                   }),
-                                const Divider(),
-                                action('Purchase history', Icons.receipt_long,
-                                    null),
+                                // Restore when purchase history has a data source.
+                                // const Divider(),
+                                // action('Purchase history', Icons.receipt_long,
+                                //     null),
                               ] else ...[
-                                action(
-                                    'Security lock', Icons.lock_outline, null),
+                                // Restore when this shortcut opens the security lock.
+                                // action(
+                                //     'Security lock', Icons.lock_outline, null),
                                 if (settings)
                                   action('Settings', Icons.settings_outlined,
                                       MacSettingsWindow.openDefault),
@@ -432,8 +435,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                     () => _popover(1)),
                                 action('Help and feedback', Icons.help_outline,
                                     () => openMiaoDeskFeedback(context)),
-                                action('Online support',
-                                    Icons.headset_mic_outlined, null),
+                                // Restore when online support has a destination.
+                                // action('Online support',
+                                //     Icons.headset_mic_outlined, null),
                                 action(
                                     'About',
                                     Icons.info_outline,

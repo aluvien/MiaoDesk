@@ -103,8 +103,9 @@ class MobileAccountPage extends StatelessWidget {
   Widget _buildIosPage(BuildContext context) {
     final canScan = !bind.isDisableSettings();
     final accountEnabled = !bind.isDisableAccount();
-    final zh = Localizations.localeOf(context).languageCode == 'zh';
-    final muted = Theme.of(context).colorScheme.onSurface.withOpacity(.55);
+    // Restore when membership checkout is available.
+    // final zh = Localizations.localeOf(context).languageCode == 'zh';
+    // final muted = Theme.of(context).colorScheme.onSurface.withOpacity(.55);
     return ListView(
       padding: const EdgeInsets.fromLTRB(
           IosWorkspaceStyle.gutter, 26, IosWorkspaceStyle.gutter, 32),
@@ -124,47 +125,48 @@ class MobileAccountPage extends StatelessWidget {
             ),
           ),
         SizedBox(height: accountEnabled ? 34 : 24),
-        if (accountEnabled) ...[
-          Semantics(
-            enabled: false,
-            container: true,
-            button: true,
-            child: Container(
-              constraints: const BoxConstraints(minHeight: 76),
-              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
-              decoration: BoxDecoration(
-                color: IosWorkspaceStyle.filterFill(context),
-                borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
-              ),
-              child: Row(children: [
-                Expanded(child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(zh ? '开通会员' : 'Membership',
-                        style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
-                            color: muted)),
-                    const SizedBox(height: 3),
-                    Text(translate('Not available in this version'),
-                        style: TextStyle(fontSize: 13,
-                            color: muted)),
-                  ],
-                )),
-                const SizedBox(width: 8),
-                FilledButton.icon(
-                  onPressed: null,
-                  style: FilledButton.styleFrom(
-                      minimumSize: const Size(82, 32),
-                      padding: const EdgeInsets.symmetric(horizontal: 14),
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-                  icon: const Icon(Icons.diamond_outlined, size: 16),
-                  label: Text(zh ? '开通' : 'Join'),
-                ),
-              ]),
-            ),
-          ),
-          const SizedBox(height: 12),
-        ],
+        // Restore when membership checkout is available.
+        // if (accountEnabled) ...[
+        //   Semantics(
+        //     enabled: false,
+        //     container: true,
+        //     button: true,
+        //     child: Container(
+        //       constraints: const BoxConstraints(minHeight: 76),
+        //       padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
+        //       decoration: BoxDecoration(
+        //         color: IosWorkspaceStyle.filterFill(context),
+        //         borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+        //       ),
+        //       child: Row(children: [
+        //         Expanded(child: Column(
+        //           mainAxisSize: MainAxisSize.min,
+        //           crossAxisAlignment: CrossAxisAlignment.start,
+        //           children: [
+        //             Text(zh ? '开通会员' : 'Membership',
+        //                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600,
+        //                     color: muted)),
+        //             const SizedBox(height: 3),
+        //             Text(translate('Not available in this version'),
+        //                 style: TextStyle(fontSize: 13,
+        //                     color: muted)),
+        //           ],
+        //         )),
+        //         const SizedBox(width: 8),
+        //         FilledButton.icon(
+        //           onPressed: null,
+        //           style: FilledButton.styleFrom(
+        //               minimumSize: const Size(82, 32),
+        //               padding: const EdgeInsets.symmetric(horizontal: 14),
+        //               tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+        //           icon: const Icon(Icons.diamond_outlined, size: 16),
+        //           label: Text(zh ? '开通' : 'Join'),
+        //         ),
+        //       ]),
+        //     ),
+        //   ),
+        //   const SizedBox(height: 12),
+        // ],
         Material(
           color: IosWorkspaceStyle.surface(context),
           borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
@@ -178,12 +180,13 @@ class MobileAccountPage extends StatelessWidget {
                     builder: (_) => const ReceivedFilesPage())),
               ),
               _IosAccountDivider(),
-              _IosAccountAction(
-                icon: Icons.receipt_long_outlined,
-                title: translate('Purchase history'),
-                onTap: null,
-              ),
-              _IosAccountDivider(),
+              // Restore when purchase history has a data source.
+              // _IosAccountAction(
+              //   icon: Icons.receipt_long_outlined,
+              //   title: translate('Purchase history'),
+              //   onTap: null,
+              // ),
+              // _IosAccountDivider(),
               _IosAccountAction(
                 icon: Icons.mail_outline,
                 title: translate('Message center'),
@@ -204,12 +207,13 @@ class MobileAccountPage extends StatelessWidget {
                 onTap: () => openMiaoDeskFeedback(context),
               ),
               _IosAccountDivider(),
-              _IosAccountAction(
-                icon: Icons.headset_mic_outlined,
-                title: translate('Online support'),
-                onTap: null,
-              ),
-              _IosAccountDivider(),
+              // Restore when online support has a destination.
+              // _IosAccountAction(
+              //   icon: Icons.headset_mic_outlined,
+              //   title: translate('Online support'),
+              //   onTap: null,
+              // ),
+              // _IosAccountDivider(),
               _IosAccountAction(
                 icon: Icons.settings_outlined,
                 title: translate('Settings'),

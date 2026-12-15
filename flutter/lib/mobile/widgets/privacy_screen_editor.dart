@@ -1,3 +1,4 @@
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/cupertino.dart' show CupertinoActivityIndicator;
@@ -8,7 +9,10 @@ import 'package:image_picker/image_picker.dart';
 import '../privacy_screen_image.dart';
 
 class PrivacyScreenEditor extends StatefulWidget {
-  const PrivacyScreenEditor({super.key});
+  const PrivacyScreenEditor({super.key, this.onUse, this.initialImage});
+
+  final ValueChanged<Uint8List?>? onUse;
+  final Uint8List? initialImage;
 
   @override
   State<PrivacyScreenEditor> createState() => _PrivacyScreenEditorState();
@@ -20,15 +24,53 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
   static const _requirements = 'JPG or PNG, at least 1920 × 1080, up to 5 MB';
   static const _accent = Color(0xff3a7bfd);
   ui.Image? _image;
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.onUse != null) {
+      _selected = _Cover.preset;
+      final image = widget.initialImage;
+      if (image != null) {
+        _picking = true;
+        _restore(image);
+      }
+    }
+  }
+
+  Future<void> _restore(Uint8List bytes) async {
+    final image = await decodePrivacyScreen(bytes);
+    if (!mounted) {
+      image?.dispose();
+      return;
+    }
+    setState(() {
+      _picking = false;
+      if (image == null) {
+        _error = translate(_requirements);
+        _selected = null;
+      } else {
+        _image = image;
+        _bytes = bytes;
+        _selected = _Cover.custom;
+      }
+    });
+  }
+
   _Cover? _selected;
   bool _picking = false;
   bool _preview = false;
   String? _error;
 
   bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
-  String get _previewOnly => _zh
-      ? '仅供本机预览，暂不支持将图片设为被控端屏保。'
-      : 'Preview only. This image can’t be applied to the remote device yet.';
+  String get _previewOnly => widget.onUse != null
+      ? (_zh
+          ? '使用后为此设备保存并启用，后续连接自动尝试开启。'
+          : 'Use saves and requests this screen on each connection to this Mac.')
+      : _zh
+          ? '仅供本机预览，暂不支持将图片设为被控端屏保。'
+          : 'Preview only. This image can’t be applied to the remote device yet.';
 
   @override
   void dispose() {
@@ -46,9 +88,10 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
       final file = await ImagePicker()
           .pickImage(source: ImageSource.gallery, requestFullMetadata: false);
       if (!mounted || file == null) return;
-      final image = await file.length() <= maxPrivacyScreenBytes
-          ? await decodePrivacyScreen(await file.readAsBytes())
+      final bytes = await file.length() <= maxPrivacyScreenBytes
+          ? await file.readAsBytes()
           : null;
+      final image = bytes == null ? null : await decodePrivacyScreen(bytes);
       if (!mounted) {
         image?.dispose();
         return;
@@ -60,6 +103,7 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
         return;
       }
       _image?.dispose();
+      _bytes = bytes;
       _image = image;
       _selected = _Cover.custom;
     } on Exception {
@@ -94,9 +138,11 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
               ]),
               const SizedBox(height: 8),
               Text(
-                  _zh
-                      ? '仅供本机预览，不会改变被控端画面'
-                      : 'Local preview only · Remote display unchanged',
+                  widget.onUse != null
+                      ? (_zh ? '远程控制中' : 'Remote session in progress')
+                      : _zh
+                          ? '仅供本机预览，不会改变被控端画面'
+                          : 'Local preview only · Remote display unchanged',
                   style: const TextStyle(fontSize: 12, color: Colors.white70)),
             ])));
   }
@@ -262,7 +308,16 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
                           message: _previewOnly,
                           child: OutlinedButton(
                               style: actionStyle,
-                              onPressed: null,
+                              onPressed: widget.onUse == null ||
+                                      _picking ||
+                                      _selected == null
+                                  ? null
+                                  : () {
+                                      Navigator.pop(context);
+                                      widget.onUse!(_selected == _Cover.custom
+                                          ? _bytes
+                                          : null);
+                                    },
                               child: Text(translate('Use')))),
                     ])),
               ]),

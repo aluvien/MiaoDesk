@@ -487,6 +487,7 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                     ])),
                 control,
               ])));
+  // ignore: unused_element, unused_element_parameter
   Widget _unavailableSwitch(String label, {String? subtitle}) => _row(
       label,
       Row(mainAxisSize: MainAxisSize.min, children: [
@@ -577,7 +578,8 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
         isOptionFixed(kOptionKeepAwakeDuringIncomingSessions);
     return [
         _group([
-          _unavailableSwitch('Start at login'),
+          // Restore when login item registration is wired.
+          // _unavailableSwitch('Start at login'),
           if (tabs.containsKey('safety'))
             _row(
                 isWindows ? 'keep-awake-during-incoming-sessions-label' : 'Keep this Mac awake during remote sessions',
@@ -603,21 +605,23 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                 future: _statusMenu,
                 builder: (_, state) => _closePreference(state.data == true)),
         ]),
-        _group([
-          _unavailableSwitch('Show a file drop window during remote control',
-              subtitle: 'Send files to the controlling device during remote assistance.')
-        ]),
-        _group([
-          _row(
-              'Mobile file storage location',
-              Row(children: [
-                macButton('Change path', null),
-                const SizedBox(width: 7),
-                macButton('Open folder', null)
-              ]),
-              subtitle: 'Not available in this version',
-              dim: true)
-        ]),
+        // Restore when file drop is supported during sessions.
+        // _group([
+        //   _unavailableSwitch('Show a file drop window during remote control',
+        //       subtitle: 'Send files to the controlling device during remote assistance.')
+        // ]),
+        // Restore when the mobile storage location can be opened and changed.
+        // _group([
+        //   _row(
+        //       'Mobile file storage location',
+        //       Row(children: [
+        //         macButton('Change path', null),
+        //         const SizedBox(width: 7),
+        //         macButton('Open folder', null)
+        //       ]),
+        //       subtitle: 'Not available in this version',
+        //       dim: true)
+        // ]),
     ];
   }
 
@@ -635,9 +639,10 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
         (access != 'view' && mainGetBoolOptionSync(kOptionEnableFileTransfer));
     return [
       if (securityLocked) _unlockRow('safety', 'Unlock Security Settings'),
-      _group([
-        _unavailableSwitch('Allow devices on this account to control this device'),
-        if (bind.mainGetBuildinOption(key: kOptionHideStopService) != 'Y')
+      if (bind.mainGetBuildinOption(key: kOptionHideStopService) != 'Y')
+        _group([
+          // Restore when account control works, moving the service guard to its row.
+          // _unavailableSwitch('Allow devices on this account to control this device'),
           _row(
               'Allow remote assistance',
               Obx(() => desktopAssistanceSwitch(

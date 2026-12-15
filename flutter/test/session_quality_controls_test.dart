@@ -60,9 +60,7 @@ void main() {
     expect(find.text('Relay Connection · Not available'), findsOneWidget);
     expect(fps, isEmpty);
     await tester.pumpWidget(rates(null));
-    await tester.tap(find.text('144 FPS'));
-    await tester.pumpAndSettle();
-    expect(find.text('Not available in this version'), findsOneWidget);
+    expect(find.text('144 FPS'), findsNothing);
     expect(fps, isEmpty);
     await tester.tap(find.text('60 FPS'));
     expect(fps, [60]);

@@ -3,24 +3,30 @@ part of 'page_body.dart';
 extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
   static const _functions = <String, String?>{
     'Use or release the remote mouse': kShortcutActionToggleRelativeMouseMode,
-    'Disable privacy mode while being controlled': null,
+    // Restore when the shortcut has a registered action.
+    // 'Disable privacy mode while being controlled': null,
     'Switch to the previous screen': kShortcutActionSwitchDisplayPrev,
     'Switch to next screen': kShortcutActionSwitchDisplayNext,
-    'Show or hide the floating button': null,
+    // Restore when the shortcut has a registered action.
+    // 'Show or hide the floating button': null,
     'Mute or unmute': kShortcutActionToggleMute,
-    'Hide or show all client windows': null,
+    // Restore when the shortcut has a registered action.
+    // 'Hide or show all client windows': null,
     'Send Ctrl+Alt+Delete': kShortcutActionSendCtrlAltDel,
     'Open file transfer': kShortcutActionOpenFileTransfer,
-    'Turn the privacy screen on or off': null,
+    // Restore when the shortcut has a registered action.
+    // 'Turn the privacy screen on or off': null,
     'End remote control immediately': kShortcutActionCloseTab,
     'Switch remote sessions': kShortcutActionSwitchTabNext,
     'Show or hide network status': kShortcutActionToggleQualityMonitor,
     'Enter or exit mini window mode': kShortcutActionToggleMiniWindow,
     'Switch between viewing and controlling': kShortcutActionToggleViewOnly,
     'Show or hide the toolbar in view mode': kShortcutActionToggleToolbar,
-    'Toggle annotations in view mode': null,
+    // Restore when the shortcut has a registered action.
+    // 'Toggle annotations in view mode': null,
   };
 
+  // ignore: unused_field
   static const _windowsKeys = {
     'Command (⌘) key': 'Win',
     'Option (⌥) key': 'Alt',
@@ -178,17 +184,18 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
             .toList(),
     };
     return ListView(padding: const EdgeInsets.all(20), children: [
-      section(
-          'Local-only shortcuts', 'Keyboard shortcuts are handled locally.'),
-      card([
-        Row(children: [
-          Expanded(
-              child: Text(translate('No shortcuts configured'),
-                  style: const TextStyle(fontSize: 13, color: Colors.black54))),
-          Text(dim, style: grey),
-        ]),
-        Tooltip(message: dim, child: footer('Add local shortcut', null)),
-      ]),
+      // Restore when local shortcuts can be added and persisted.
+      // section(
+      //     'Local-only shortcuts', 'Keyboard shortcuts are handled locally.'),
+      // card([
+      //   Row(children: [
+      //     Expanded(
+      //         child: Text(translate('No shortcuts configured'),
+      //             style: const TextStyle(fontSize: 13, color: Colors.black54))),
+      //     Text(dim, style: grey),
+      //   ]),
+      //   Tooltip(message: dim, child: footer('Add local shortcut', null)),
+      // ]),
       section(
           'Function shortcuts',
           !enabled
@@ -203,28 +210,29 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
         footer('Restore default shortcuts',
             enabled && _hasCustomShortcuts() ? _confirmWorkspaceReset : null),
       ]),
-      section('Remote Windows key mapping',
-          'Map local keys to the corresponding keys on a remote Windows device.'),
-      card([
-        for (final item in _windowsKeys.entries)
-          Tooltip(
-              message: dim,
-              child: Row(children: [
-                Expanded(
-                    child: Text(translate(item.key),
-                        style: const TextStyle(
-                            color: Colors.black38, fontSize: 13))),
-                Text(item.value,
-                    style:
-                        const TextStyle(color: Colors.black38, fontSize: 13)),
-                const SizedBox(width: 8),
-                const Icon(Icons.unfold_more, size: 16, color: Colors.black38),
-              ])),
-        Row(children: [
-          Expanded(child: Text(dim, style: grey)),
-          button('Restore default key mappings', null)
-        ]),
-      ]),
+      // Restore when Windows mappings can be edited and reset.
+      // section('Remote Windows key mapping',
+      //     'Map local keys to the corresponding keys on a remote Windows device.'),
+      // card([
+      //   for (final item in _windowsKeys.entries)
+      //     Tooltip(
+      //         message: dim,
+      //         child: Row(children: [
+      //           Expanded(
+      //               child: Text(translate(item.key),
+      //                   style: const TextStyle(
+      //                       color: Colors.black38, fontSize: 13))),
+      //           Text(item.value,
+      //               style:
+      //                   const TextStyle(color: Colors.black38, fontSize: 13)),
+      //           const SizedBox(width: 8),
+      //           const Icon(Icons.unfold_more, size: 16, color: Colors.black38),
+      //         ])),
+      //   Row(children: [
+      //     Expanded(child: Text(dim, style: grey)),
+      //     button('Restore default key mappings', null)
+      //   ]),
+      // ]),
       if (enabled) ...[
         section('Advanced settings', 'shortcut-page-description'),
         for (final group in extra.entries)

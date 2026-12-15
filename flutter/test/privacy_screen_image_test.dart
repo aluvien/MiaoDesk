@@ -1,8 +1,10 @@
+import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/generated_bridge.dart' show RustdeskImpl;
+import 'package:flutter_hbb/mobile/privacy_screen.dart';
 import 'package:flutter_hbb/mobile/privacy_screen_image.dart';
 import 'package:flutter_hbb/mobile/widgets/privacy_screen_editor.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
@@ -57,6 +59,50 @@ void main() {
             .widget<OutlinedButton>(find.widgetWithText(OutlinedButton, 'Use'))
             .enabled,
         isFalse);
+  });
+
+  test(
+      'saved cover is scoped, survives reopening and stops auto-start when disabled',
+      () async {
+    final dir = await Directory.systemTemp.createTemp('privacy-screen');
+    addTearDown(() => dir.delete(recursive: true));
+    final image = await _png(1920, 1080);
+    await PrivacyScreen(image, enabled: true).save('mac', directory: dir);
+    final saved = await PrivacyScreen.read('mac', directory: dir);
+    expect(saved.enabled, isTrue);
+    expect(saved.request, startsWith('$macScreenKey:iVBOR'));
+    expect(
+        (await PrivacyScreen.read('other', directory: dir)).enabled, isFalse);
+    await PrivacyScreen(saved.image).save('mac', directory: dir);
+    final off = await PrivacyScreen.read('mac', directory: dir);
+    expect(off.enabled, isFalse);
+    expect(off.image, image);
+  });
+
+  testWidgets('Use returns the chosen cover, preview alone never activates it',
+      (tester) async {
+    platformFFI.setBindingForTesting(_Labels());
+    final selections = <Uint8List?>[];
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (context) => TextButton(
+                onPressed: () => Navigator.push(
+                    context,
+                    MaterialPageRoute(
+                        builder: (_) => PrivacyScreenEditor(
+                            onUse: selections.add))),
+                child: const Text('Open')))));
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview'));
+    await tester.pumpAndSettle();
+    expect(selections, isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use'));
+    await tester.pumpAndSettle();
+    expect(selections.single, isNull);
+    expect(find.text('Open'), findsOneWidget);
   });
 
   test('privacy preview accepts full HD and rejects an oversized file',

@@ -403,7 +403,19 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn toggle_privacy_mode(&self, impl_key: String, on: bool) {
         let mut misc = Misc::new();
+        #[cfg(target_os = "ios")]
+        let (impl_key, screen_image) = if let Some(data) = impl_key.strip_prefix("miaodesk_mac_screen_v1:") {
+            let Ok(bytes) = crate::decode64(data) else {
+                self.msgbox("custom-error", "Privacy mode", "Invalid image", "");
+                return;
+            };
+            (crate::privacy_mode::MAC_SCREEN.to_owned(), bytes)
+        } else {
+            (impl_key, Vec::new())
+        };
         misc.set_toggle_privacy_mode(TogglePrivacyMode {
+            #[cfg(target_os = "ios")]
+            screen_image: screen_image.into(),
             impl_key,
             on,
             ..Default::default()
@@ -1715,6 +1727,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_wallpaper_thumbnail(&self, jpeg: &[u8]);
     fn on_connected(&self, conn_type: ConnType);
     fn update_privacy_mode(&self);
+    #[cfg(target_os = "ios")]
+    fn update_screen_cover(&self, on: bool);
     fn set_permission(&self, name: &str, value: bool);
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);

@@ -3,6 +3,11 @@ use hbb_common::{anyhow::anyhow, ResultType};
 
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
+    fn MiaoCoverSupported() -> bool;
+    fn MiaoCoverStart(data: *const u8, len: usize) -> bool;
+    fn MiaoCoverStop();
+    fn MiaoCoverHealthy() -> bool;
+    fn MiaoCoverFrame(display: u32, data: *mut u8, width: usize, height: usize, first: bool) -> i32;
 }
 
 pub const PRIVACY_MODE_IMPL: &str = "privacy_mode_impl_macos";
@@ -31,8 +36,14 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn clear(&mut self) {
-        unsafe {
-            MacSetPrivacyMode(false);
+        if self.impl_key == super::MAC_SCREEN {
+            if self.conn_id == 0 {
+                return;
+            }
+            unsafe { MiaoCoverStop() };
+            COVER_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+        } else {
+            unsafe { MacSetPrivacyMode(false) };
         }
         self.conn_id = 0;
     }
@@ -40,6 +51,9 @@ impl PrivacyMode for PrivacyModeImpl {
     fn turn_on_privacy(&mut self, conn_id: i32) -> ResultType<bool> {
         if self.check_on_conn_id(conn_id)? {
             return Ok(true);
+        }
+        if self.impl_key == super::MAC_SCREEN {
+            return Err(anyhow!("Select a privacy screen first"));
         }
         let success = unsafe { MacSetPrivacyMode(true) };
         if !success {
@@ -55,6 +69,10 @@ impl PrivacyMode for PrivacyModeImpl {
         // (see win_topmost_window.rs). macOS currently has a simpler single-mode implementation
         // without the need for such cross-component state synchronization.
         self.check_off_conn_id(conn_id)?;
+        if self.impl_key == super::MAC_SCREEN {
+            self.clear();
+            return Ok(());
+        }
         let success = unsafe { MacSetPrivacyMode(false) };
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
@@ -86,6 +104,89 @@ pub fn turn_off_before_lock(conn_id: i32) {
     if super::get_privacy_mode_conn_id() == Some(conn_id) {
         if let Some(Err(e)) = super::turn_off_privacy(conn_id, None) {
             hbb_common::log::error!("Failed to turn off privacy mode before locking: {}", e);
+        }
+    }
+}
+
+pub fn screen_supported() -> bool {
+    unsafe { MiaoCoverSupported() }
+}
+
+fn cover_frame(display: u32, buf: &mut Vec<u8>, w: usize, h: usize) -> Option<bool> {
+    if !COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        return None;
+    }
+    let len = w.checked_mul(h)?.checked_mul(4)?;
+    let first = buf.is_empty();
+    buf.resize(len, 0);
+    match unsafe { MiaoCoverFrame(display, buf.as_mut_ptr(), w, h, first) } {
+        0 => None,
+        n => Some(n == 1),
+    }
+}
+
+static COVER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub async fn start_screen(conn_id: i32, image: Vec<u8>) -> ResultType<()> {
+    // ScreenCaptureKit startup waits for a frame. If the connection future is
+    // cancelled during that wait, the worker must undo a late success.
+    struct Pending(Option<i32>);
+    impl Drop for Pending {
+        fn drop(&mut self) {
+            if let Some(owner) = self.0 {
+                release_screen(owner);
+            }
+        }
+    }
+    let mut pending = hbb_common::tokio::task::spawn_blocking(move || {
+        start_screen_sync(conn_id, &image).map(|_| Pending(Some(conn_id)))
+    })
+    .await??;
+    pending.0 = None;
+    Ok(())
+}
+
+fn start_screen_sync(conn_id: i32, image: &[u8]) -> ResultType<()> {
+    if !screen_supported() || image.len() > 5 * 1024 * 1024 {
+        return Err(anyhow!("Privacy screen unavailable or image too large"));
+    }
+    let mut mode = super::PRIVACY_MODE.lock().unwrap();
+    if let Some(old) = mode.as_ref() {
+        if old.check_on_conn_id(conn_id)? {
+            if old.get_impl_key() == super::MAC_SCREEN && unsafe { MiaoCoverHealthy() } {
+                return Ok(());
+            }
+            return Err(anyhow!("Turn off privacy mode first"));
+        }
+    }
+    scrap::COVER_FRAME.get_or_init(|| cover_frame);
+    if !unsafe { MiaoCoverStart(image.as_ptr(), image.len()) } {
+        return Err(anyhow!("Could not cover all displays or capture the desktop"));
+    }
+    *mode = Some(Box::new(PrivacyModeImpl {
+        impl_key: super::MAC_SCREEN.to_owned(),
+        conn_id,
+    }));
+    COVER_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+    Ok(())
+}
+
+pub fn screen_failed(conn_id: i32) -> bool {
+    if !COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        return false;
+    }
+    let mode = super::PRIVACY_MODE.lock().unwrap();
+    mode.as_ref().is_some_and(|m| m.pre_conn_id() == conn_id
+        && m.get_impl_key() == super::MAC_SCREEN && !unsafe { MiaoCoverHealthy() })
+}
+
+pub fn release_screen(conn_id: i32) {
+    if COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+        let mut mode = super::PRIVACY_MODE.lock().unwrap();
+        if let Some(current) = mode.as_mut() {
+            if current.pre_conn_id() == conn_id && current.get_impl_key() == super::MAC_SCREEN {
+                current.clear();
+            }
         }
     }
 }

@@ -1263,6 +1263,14 @@ impl Connection<'_> {
                 _ = second_timer.tick() => {
                     #[cfg(windows)]
                     conn.portable_check();
+                    #[cfg(target_os = "macos")]
+                    if privacy_mode::macos::screen_failed(conn.inner.id) {
+                        Self::turn_off_privacy_to_msg(conn.inner.id, privacy_mode::MAC_SCREEN.into());
+                        conn.send(crate::common::make_privacy_mode_msg(
+                            back_notification::PrivacyModeState::PrvOffUnknown,
+                            privacy_mode::MAC_SCREEN.into(),
+                        )).await;
+                    }
                     #[cfg(windows)]
                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
                         let impl_key = impl_key.clone();
@@ -2107,6 +2115,9 @@ impl Connection<'_> {
         }
         #[cfg(target_os = "macos")]
         {
+            if privacy_mode::macos::screen_supported() {
+                platform_additions.insert(privacy_mode::MAC_SCREEN.into(), json!(true));
+            }
             platform_additions.insert(
                 "supported_privacy_mode_impl".into(),
                 json!(privacy_mode::get_supported_privacy_mode_impl()),
@@ -5053,6 +5064,25 @@ impl Connection<'_> {
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
+        if t.on && t.impl_key == privacy_mode::MAC_SCREEN {
+            use back_notification::PrivacyModeState as State;
+            let (state, detail) = if !self.is_authed_remote_conn() || !self.privacy_mode || !self.peer_keyboard_enabled() {
+                (State::PrvOnFailedDenied, String::new())
+            } else {
+                #[cfg(target_os = "macos")]
+                match privacy_mode::macos::start_screen(self.inner.id, t.screen_image.into()).await {
+                    Ok(()) => {
+                        privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
+                        (State::PrvOnSucceeded, String::new())
+                    }
+                    Err(err) => (State::PrvOnFailed, err.to_string()),
+                }
+                #[cfg(not(target_os = "macos"))]
+                (State::PrvNotSupported, String::new())
+            };
+            self.send(crate::common::make_privacy_mode_msg_with_details(state, detail, t.impl_key)).await;
+            return;
+        }
         if t.on {
             self.turn_on_privacy(t.impl_key).await;
         } else {
@@ -7078,7 +7108,10 @@ impl Default for PortableState {
 impl Drop for Connection<'_> {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
-        self.release_mac_buttons();
+        {
+            self.release_mac_buttons();
+            privacy_mode::macos::release_screen(self.inner.id());
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

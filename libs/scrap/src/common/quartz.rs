@@ -2,6 +2,9 @@ use crate::{quartz, Frame, Pixfmt};
 use std::sync::{Arc, Mutex, TryLockError};
 use std::{io, mem};
 
+pub type CoverFrame = fn(u32, &mut Vec<u8>, usize, usize) -> Option<bool>;
+pub static COVER_FRAME: std::sync::OnceLock<CoverFrame> = std::sync::OnceLock::new();
+
 pub struct Capturer {
     inner: quartz::Capturer,
     frame: Arc<Mutex<Option<quartz::Frame>>>,
@@ -45,6 +48,17 @@ impl Capturer {
 
 impl crate::TraitCapturer for Capturer {
     fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+        if let Some(read) = COVER_FRAME.get() {
+            let (w, h) = (self.width(), self.height());
+            if let Some(ready) = read(self.inner.display().id(), &mut self.saved_raw_data, w, h) {
+                if !ready {
+                    return Err(io::ErrorKind::WouldBlock.into());
+                }
+                return Ok(Frame::PixelBuffer(PixelBuffer::new(
+                    &self.saved_raw_data, Pixfmt::BGRA, w, h,
+                )));
+            }
+        }
         match self.frame.try_lock() {
             Ok(mut handle) => {
                 let mut frame = None;

@@ -71,18 +71,19 @@ List<Widget> _controlCenterQualityChoices(BuildContext context, FFI ffi, String 
                         },
                   child: Text('${translate("Auto")}（${translate("Balanced")}）'),
                 ),
-                for (final label in [
-                  '${translate("Original quality")} 30M',
-                  '${translate("Ultra HD")} 14M',
-                  '${translate("High definition")} 8M',
-                ])
-                  Tooltip(
-                    message: zh ? '暂不支持固定码率' : 'Fixed bitrate is unavailable',
-                    child: _controlCenterChoice(
-                        selected: false, onPressed: null, child: Text(label)),
-                  ),
+                // Restore when fixed bitrate presets can be applied.
+                // for (final label in [
+                //   '${translate("Original quality")} 30M',
+                //   '${translate("Ultra HD")} 14M',
+                //   '${translate("High definition")} 8M',
+                // ])
+                //   Tooltip(
+                //     message: zh ? '暂不支持固定码率' : 'Fixed bitrate is unavailable',
+                //     child: _controlCenterChoice(
+                //         selected: false, onPressed: null, child: Text(label)),
+                //   ),
                 const Divider(height: 8),
-                for (final fps in [144, 90, 60, 30])
+                for (final fps in [/* 144, restore when kMaxFps supports it. */ 90, 60, 30])
                   Tooltip(
                     message: reason(fps),
                     child: RdoMenuButton<int>(
