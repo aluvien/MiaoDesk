@@ -480,6 +480,10 @@ impl Server {
             if Self::is_video_service_name(&name) && name != monitor_service_name {
                 continue;
             }
+            #[cfg(any(windows, target_os = "macos"))]
+            if name == audio_service::VOICE {
+                continue;
+            }
             if !noperms.contains(&(&name as _)) {
                 s.on_subscribe(conn.clone());
             }
@@ -519,6 +523,10 @@ impl Server {
     }
 
     pub fn subscribe(&mut self, name: &str, conn: ConnInner, sub: bool) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if sub && name == audio_service::VOICE && !self.contains(name) {
+            self.add_service(Box::new(audio_service::capture_service(name)));
+        }
         if let Some(s) = self.services.get(name) {
             if s.is_subed(conn.id()) == sub {
                 return;

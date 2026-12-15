@@ -1,3 +1,4 @@
+import 'package:flutter_hbb/models/miao_account.dart';
 import 'dart:convert';
 import 'dart:ui' show SemanticsFlag;
 
@@ -471,7 +472,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
   });
 
-  testWidgets('Late favorite keeps the latest device status and its own name',
+  testWidgets('Signed out home ignores recent, favorite and online events',
       (tester) async {
     final mobile = isMobile;
     final testing = isTest;
@@ -491,14 +492,6 @@ void main() {
       'peers': '[{"id":"100004","hostname":"Office","platform":"Windows"}]'
     });
     await tester.pumpAndSettle();
-    expect(find.text('Other devices (1)'), findsOneWidget);
-    await platformFFI.tryHandle({
-      'name': LoadEvent.favorite,
-      'peers': '[{"id":"100004"}]'
-    });
-    await tester.pumpAndSettle();
-    expect(find.text('Office'), findsOneWidget);
-    expect(find.byIcon(Icons.desktop_windows_rounded), findsOneWidget);
     await platformFFI.tryHandle({
       'name': 'callback_query_onlines',
       'onlines': '100004',
@@ -510,19 +503,8 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(find.text('Office'), findsNothing);
-    expect(find.text('Work'), findsOneWidget);
-    expect(find.text('Online (1)'), findsOneWidget);
-    expect(find.byIcon(Icons.desktop_windows_rounded), findsOneWidget);
-    await tester.tap(find.text('Work'));
-    await tester.pumpAndSettle();
-    expect(find.text('Online'), findsOneWidget);
-    await platformFFI.tryHandle({
-      'name': 'callback_query_onlines',
-      'onlines': '',
-      'offlines': '100004',
-    });
-    await tester.pumpAndSettle();
-    expect(find.text('Offline'), findsOneWidget);
+    expect(find.text('Work'), findsNothing);
+    expect(find.text('Online (1)'), findsNothing);
   });
 
   testWidgets('Open device details follow a refreshed peer and its capabilities',
@@ -539,17 +521,19 @@ void main() {
     addTearDown(gFFI.recentPeersModel.dispose);
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(body: MobileDevicesPage(onAssist: () {}))));
+    gFFI.userModel.userName.value = 'test';
+    addTearDown(miaoAccount.clear);
     Future<void> load(String name, String platform, bool online) async {
-      await platformFFI.tryHandle({
-        'name': LoadEvent.recent,
-        'peers': '[{"id":"100003","hostname":"$name","platform":"$platform"}]'
-      });
-      await platformFFI.tryHandle({
-        'name': 'callback_query_onlines',
-        'onlines': online ? '100003' : '',
-        'offlines': online ? '' : '100003',
+      miaoAccount.signIn('https://example.invalid', 'test', 'test', () {});
+      miaoAccount.directory = AccountDirectory.fromJson({
+        'owner': 'test', 'revision': 0, 'favorites': [],
+        'devices': [
+          {'id': '100003', 'name': name, 'os': platform, 'online': online},
+          {'id': '100004', 'name': 'Offline peer', 'online': false}
+        ]
       });
       await tester.pumpAndSettle();
+      expect(find.text('Offline peer'), findsNothing);
     }
 
     await load('Computer', 'Windows', true);
@@ -571,14 +555,10 @@ void main() {
     expect(tester.widget<InkWell>(terminal.first).onTap, isNotNull);
     tester.platformDispatcher.textScaleFactorTestValue = 2;
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    await load('Phone', 'Android', false);
-    expect(tester.widget<AppleDeviceBadge>(badge).platform, 'Android');
-    expect(tester.widget<AppleDeviceBadge>(badge).online, isFalse);
-    expect(find.text('Phone'), findsOneWidget);
-    expect(find.text('Offline'), findsOneWidget);
-    expect(tester.widget<InkWell>(terminal.first).onTap, isNull);
-    expect(tester.widget<InkWell>(camera.first).onTap, isNull);
-    expect(find.byTooltip('Unsupported on this device'), findsNWidgets(2));
+    miaoAccount.clear();
+    await tester.pumpAndSettle();
+    expect(find.text('Computer'), findsNothing);
+    expect(find.text('Device not found'), findsOneWidget);
   });
 
   testWidgets('Message center replaces the empty state with the first chat',

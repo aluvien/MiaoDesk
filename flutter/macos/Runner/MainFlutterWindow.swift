@@ -1,4 +1,6 @@
 import Cocoa
+import Security
+import ImageIO
 import AVFoundation
 import FlutterMacOS
 import desktop_multi_window
@@ -203,12 +205,73 @@ class MainFlutterWindow: NSWindow {
         }
     }
 
+    private static let sessionQueue = DispatchQueue(label: "me.aluvien.miaodesk.session")
+
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
         var originalWindow: (frame: NSRect, level: NSWindow.Level)?
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
+                case "readWallpaperThumbnail":
+                    guard let screen = NSScreen.main,
+                          let url = NSWorkspace.shared.desktopImageURL(for: screen),
+                          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                            kCGImageSourceCreateThumbnailFromImageAlways: true,
+                            kCGImageSourceCreateThumbnailWithTransform: true,
+                            kCGImageSourceThumbnailMaxPixelSize: 320
+                          ] as CFDictionary) else {
+                        result(nil)
+                        return
+                    }
+                    let bitmap = NSBitmapImageRep(cgImage: image)
+                    for quality in [0.8, 0.6, 0.4, 0.2, 0.1] {
+                        if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+                           data.count <= 32768 {
+                            result(FlutterStandardTypedData(bytes: data))
+                            return
+                        }
+                    }
+                    result(nil)
+                case "readAccountSession", "saveAccountSession":
+                    guard registrar.view?.window === self else {
+                        result(FlutterMethodNotImplemented)
+                        return
+                    }
+                    let read = call.method == "readAccountSession"
+                    let value = call.arguments as? String
+                    Self.sessionQueue.async {
+                        var query: [String: Any] = [
+                            kSecClass as String: kSecClassGenericPassword,
+                            kSecAttrService as String: (Bundle.main.bundleIdentifier ?? "MiaoDesk") + ".account",
+                            kSecAttrAccount as String: "desktop",
+                            kSecUseAuthenticationUI as String: kSecUseAuthenticationUIFail
+                        ]
+                        var item: CFTypeRef?
+                        var status: OSStatus
+                        if read {
+                            query[kSecReturnData as String] = true
+                            status = SecItemCopyMatching(query as CFDictionary, &item)
+                        } else if let value = value {
+                            let attrs = [kSecValueData as String: Data(value.utf8)]
+                            status = SecItemUpdate(query as CFDictionary, attrs as CFDictionary)
+                            if status == errSecItemNotFound {
+                                query.removeValue(forKey: kSecUseAuthenticationUI as String)
+                                query[kSecValueData as String] = Data(value.utf8)
+                                query[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+                                status = SecItemAdd(query as CFDictionary, nil)
+                            }
+                        } else {
+                            status = SecItemDelete(query as CFDictionary)
+                        }
+                        let answer = (item as? Data).flatMap { String(data: $0, encoding: .utf8) }
+                        let ok = status == errSecSuccess || status == errSecItemNotFound
+                        DispatchQueue.main.async {
+                            if ok { result(answer) }
+                            else { result(FlutterError(code: "credential", message: "Keychain unavailable", details: nil)) }
+                        }
+                    }
                 case "sessionMiniWindow":
                     guard Thread.isMainThread, let window = registrar.view?.window,
                           window !== self else {

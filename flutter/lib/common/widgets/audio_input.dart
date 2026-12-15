@@ -54,8 +54,12 @@ class AudioInput extends StatelessWidget {
 
   static Future<Map<String, Object>> getDevicesInfo(
       bool isCm, bool isVoiceCall) async {
+    if (!isVoiceCall && (isMacOS || isWindows)) {
+      final system = getDefault();
+      return {'devices': <String>[system], 'current': system};
+    }
     List<String> devices = (await bind.mainGetSoundInputs()).toList();
-    if (bind.mainAudioSupportLoopback()) {
+    if (!isVoiceCall && bind.mainAudioSupportLoopback()) {
       devices.insert(0, translate(_kSystemSound));
     }
     String current = await getValue(isCm, isVoiceCall);
@@ -64,6 +68,13 @@ class AudioInput extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    if (!isVoiceCall && isMacOS &&
+        (!bind.mainAudioSupportLoopback() ||
+            !bind.mainIsCanScreenRecording(prompt: false))) {
+      return Text(translate('Login') == '登录'
+          ? '系统声音不可用，请检查 macOS 版本和录屏权限。'
+          : 'System audio unavailable. Check macOS and screen recording access.');
+    }
     return futureBuilder(
       future: getDevicesInfo(isCm, isVoiceCall),
       hasData: (data) {

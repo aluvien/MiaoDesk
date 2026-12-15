@@ -2,7 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:package_info_plus/package_info_plus.dart';
 
 import 'platform_model.dart';
 
@@ -62,8 +64,13 @@ Future<http.Response> miaoRequest(
       uri.host.isEmpty ||
       uri.userInfo.isNotEmpty ||
       uri.origin != origin ||
-      !const {'/api/login', '/api/logout', '/api/miaodesk/sync'}
-          .contains(path)) {
+      !const {
+        '/api/login',
+        '/api/currentUser',
+        '/api/logout',
+        '/api/miaodesk/sync',
+        '/api/miaodesk/messages'
+      }.contains(path)) {
     throw const FormatException('HTTPS required');
   }
   final client = http.Client();
@@ -96,6 +103,22 @@ class AccountDirectory {
 
 class MiaoAccount extends ChangeNotifier {
   AccountDirectory? directory;
+  final _wallpapers = <String, Uint8List>{};
+
+  Uint8List? wallpaperFor(String id) => _wallpapers[id];
+
+  Future<String?> _wallpaper() async {
+    try {
+      final bytes = await const MethodChannel('org.rustdesk.rustdesk/host')
+          .invokeMethod<Uint8List>('readWallpaperThumbnail')
+          .timeout(const Duration(seconds: 3));
+      if (bytes != null && bytes.length <= 32768) return base64Encode(bytes);
+    } catch (_) {
+      debugPrint('Desktop wallpaper unavailable');
+    }
+    return null;
+  }
+
   bool conflict = false;
   bool failed = false;
   bool busy = false;
@@ -119,6 +142,24 @@ class MiaoAccount extends ChangeNotifier {
     notifyListeners();
   }
 
+  String get inboxOwner => _owner ?? '';
+
+  Future<Map<String, dynamic>> messages(String origin, String? revision) async {
+    if (_origin != null && origin != _origin) throw const FormatException();
+    final generation = _generation;
+    final response = await miaoRequest(origin, '/api/miaodesk/messages',
+        {if (revision != null) 'revision': revision},
+        token: _token);
+    if (generation != _generation) throw const FormatException();
+    if (response.statusCode == 401 && signedIn) {
+      final expired = _onExpired;
+      clear();
+      expired?.call();
+    }
+    if (response.statusCode != 200) throw const FormatException();
+    return jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+  }
+
   Future<void> signOut() async {
     final token = _token;
     final origin = _origin;
@@ -136,6 +177,7 @@ class MiaoAccount extends ChangeNotifier {
     _token = null;
     _origin = null;
     _owner = null;
+    _wallpapers.clear();
     directory = null;
     conflict = false;
     failed = false;
@@ -158,15 +200,30 @@ class MiaoAccount extends ChangeNotifier {
     try {
       final base = await bind.mainGetApiServer();
       if (generation != _generation) return;
+      if (base.isEmpty) throw const FormatException();
       if (miaoAccountOrigin(base) != origin) {
         final onExpired = _onExpired;
         clear();
         onExpired?.call();
         return;
       }
+      String? version;
+      try {
+        final package = await PackageInfo.fromPlatform();
+        version = '${package.version} (${package.buildNumber})';
+      } catch (_) {
+        debugPrint('Client version unavailable');
+      }
       final identity = {
+        'previews': true,
+        if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.macOS ||
+            defaultTargetPlatform == TargetPlatform.windows))
+          'wallpaper': await _wallpaper(),
         'uuid': await bind.mainGetUuid(),
-        'deviceInfo': jsonDecode(bind.mainGetLoginDeviceInfo()),
+        'deviceInfo': {
+          ...jsonDecode(bind.mainGetLoginDeviceInfo()) as Map<String, dynamic>,
+          if (version != null) 'version': version,
+        },
       };
       if (generation != _generation) return;
       Future<http.Response> send(bool write) => miaoRequest(
@@ -200,6 +257,17 @@ class MiaoAccount extends ChangeNotifier {
       final next = AccountDirectory.fromJson(
           jsonDecode(utf8.decode(response.bodyBytes)));
       if (next.owner != owner) throw const FormatException();
+      _wallpapers.clear();
+      for (final device in next.devices) {
+        final image = device.remove('wallpaper');
+        if (image is String && image.length <= 43692 && device['online'] == true) {
+          try {
+            _wallpapers[device['id'] as String] = base64Decode(image);
+          } on FormatException {
+            debugPrint('Invalid wallpaper thumbnail');
+          }
+        }
+      }
       directory = next;
     } catch (_) {
       if (generation == _generation) failed = true;

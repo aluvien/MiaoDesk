@@ -2,6 +2,7 @@ import UIKit
 import Flutter
 import AVFoundation
 import GameController
+import Security
 
 @main
 @objc class AppDelegate: FlutterAppDelegate {
@@ -25,6 +26,35 @@ import GameController
   func sceneWillConnect(window: UIWindow?, launchURL: URL?) {
     self.window = window
     GeneratedPluginRegistrant.register(with: self)
+    if let registrar = registrar(forPlugin: "AccountSession") {
+      FlutterMethodChannel(name: "me.aluvien.miaodesk/account-session", binaryMessenger: registrar.messenger())
+        .setMethodCallHandler { call, result in
+          let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "me.aluvien.miaodesk.account", kSecAttrAccount as String: "session"]
+          if call.method == "readAccountSession" {
+            var item: CFTypeRef?
+            var read = query
+            read[kSecReturnData as String] = true
+            let status = SecItemCopyMatching(read as CFDictionary, &item)
+            if status == errSecItemNotFound { result(nil) }
+            else if status == errSecSuccess, let data = item as? Data, let value = String(data: data, encoding: .utf8) { result(value) }
+            else { result(FlutterError(code: "keychain", message: "Credential read failed", details: status)) }
+          } else if call.method == "saveAccountSession" {
+            let deletion = SecItemDelete(query as CFDictionary)
+            guard deletion == errSecSuccess || deletion == errSecItemNotFound else {
+              result(FlutterError(code: "keychain", message: "Credential deletion failed", details: deletion)); return
+            }
+            if let value = call.arguments as? String {
+              var entry = query
+              entry[kSecValueData as String] = Data(value.utf8)
+              entry[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+              let status = SecItemAdd(entry as CFDictionary, nil)
+              if status != errSecSuccess { result(FlutterError(code: "keychain", message: "Credential save failed", details: status)); return }
+            }
+            result(nil)
+          } else { result(FlutterMethodNotImplemented) }
+        }
+    }
     if let registrar = registrar(forPlugin: "SessionPaste") {
       registrar.register(SessionPasteFactory(), withId: "me.aluvien.miaodesk/session-paste")
     }

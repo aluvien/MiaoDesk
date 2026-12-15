@@ -13,6 +13,14 @@ void main() {
     'name': 'Build 4',
     'body': 'Windows support',
   };
+  test('website feed drops withdrawn posts and orders unique IDs newest first', () {
+    final row = {'title': 'Demo', 'body': 'Message', 'published': 10, 'id': 1};
+    expect(MiaoAnnouncement.website([
+      row, {...row, 'id': 2, 'published': 11}, row,
+      {...row, 'id': 3, 'withdrawn': 12}
+    ]).map((post) => post.id), [2, 1]);
+  });
+
   final posts = MiaoAnnouncement.parse([
     post,
     {...post, 'id': 6, 'name': null, 'tag_name': 'Build 3'},

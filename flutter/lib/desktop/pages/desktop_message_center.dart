@@ -1,16 +1,18 @@
 import 'package:desktop_multi_window/desktop_multi_window.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:window_size/window_size.dart' as window_size;
+import 'website_inbox.dart';
 
-import '../../common.dart';
+import '../../common.dart' hide Dialog;
 import '../../common/miaodesk_release.dart';
 import '../../models/platform_model.dart';
+import '../../models/miao_account.dart';
 import 'mac_workspace_style.dart';
 
 class DesktopMessageCenter extends StatefulWidget {
   const DesktopMessageCenter({
     super.key,
+    this.inbox,
     required this.load,
     required this.read,
     required this.save,
@@ -18,56 +20,43 @@ class DesktopMessageCenter extends StatefulWidget {
     required this.drag,
   });
   final Future<List<MiaoAnnouncement>> Function() load;
+  final WebsiteInbox? inbox;
   final Set<int> read;
   final Future<void> Function(Set<int>) save;
   final VoidCallback close;
   final VoidCallback drag;
 
   static const _key = 'miaodesk-read-announcements';
-  static int? _id;
-  static bool _opening = false;
-
-  static Future<void> open(BuildContext context) async {
-    if (_opening) return;
-    _opening = true;
-    try {
-      final id = _id;
-      final scale = isWindows ? View.of(context).devicePixelRatio : 1.0;
-      if (id != null &&
-          (await DesktopMultiWindow.getAllSubWindowIds()).contains(id)) {
-        final window = WindowController.fromWindowId(id);
-        await window.show();
-        await window.focus();
-        return;
-      }
-      var size = const Size(680, 764) * scale;
-      final screen = (await window_size.getWindowInfo()).screen;
-      if (screen != null) {
-        size = BoxConstraints.loose(screen.visibleFrame.size).constrain(size);
-      }
-      final window =
-          await DesktopMultiWindow.createWindow('{"messageCenter":true}');
-      _id = window.windowId;
-      // On macOS the Flutter engine starts when the window is first shown.
-      if (isMacOS) await window.show();
-      await window.setFrame(Offset.zero & size);
-      await window.center();
-      await window.setTitle(translate('Message center'));
-      await window.setPreventClose(false);
-      if (!isMacOS) await window.show();
-      await window.focus();
-    } catch (e) {
-      debugPrint('Message center: $e');
-      showToast(translate('Operation failed'));
-    } finally {
-      _opening = false;
-    }
+  static Future<void> open(BuildContext context, WebsiteInbox inbox) async {
+    inbox.refresh();
+    await showDialog<void>(
+        context: context,
+        builder: (dialog) => Dialog(
+            clipBehavior: Clip.antiAlias,
+            child: SizedBox(
+                width: 600,
+                height: 640,
+                child: ListenableBuilder(
+                    listenable: inbox,
+                    builder: (_, __) => DesktopMessageCenter(
+                        key: ValueKey(inbox.generation),
+                        load: () async => inbox.rows,
+                        read: inbox.read,
+                        save: inbox.mark,
+                        close: () => Navigator.of(dialog).pop(),
+                        drag: () {},
+                        inbox: inbox)))));
   }
 
   factory DesktopMessageCenter.window(int id) {
     final window = WindowController.fromWindowId(id);
     return DesktopMessageCenter(
-      load: MiaoAnnouncement.load,
+      load: () async {
+        final origin = miaoAccountOrigin(await bind.mainGetApiServer());
+        if (origin == null) throw const FormatException();
+        return MiaoAnnouncement.website(
+            (await miaoAccount.messages(origin, null))['messages']);
+      },
       read: bind
           .mainGetLocalOption(key: _key)
           .split(',')
@@ -90,6 +79,15 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
   MiaoAnnouncement? _selected;
   bool _saving = false;
   bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
+
+  @override
+  void didUpdateWidget(DesktopMessageCenter oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final inbox = widget.inbox;
+    if (inbox == null) return;
+    _read = inbox.read;
+    if (!inbox.rows.any((row) => row.id == _selected?.id)) _selected = null;
+  }
 
   void _back() {
     if (_selected == null) {
@@ -132,12 +130,20 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
                 body: FutureBuilder<List<MiaoAnnouncement>>(
                     future: _feed,
                     builder: (context, snapshot) {
-                      final rows = snapshot.data ?? const <MiaoAnnouncement>[];
+                      final inbox = widget.inbox;
+                      final rows = inbox?.rows ??
+                          snapshot.data ??
+                          const <MiaoAnnouncement>[];
                       final unread =
                           rows.map((e) => e.id).toSet().difference(_read);
                       return Column(children: [
                         _header(unread),
                         const Divider(height: 1, color: macLine),
+                        if (inbox != null && inbox.offline)
+                          TextButton(
+                              onPressed: inbox.refresh,
+                              child:
+                                  Text(_zh ? '同步失败，点击重试' : 'Offline · Retry')),
                         Expanded(child: _body(snapshot, rows)),
                       ]);
                     }))));
@@ -149,7 +155,8 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
       child: Container(
         color: Colors.white,
         height: 52,
-        padding: EdgeInsets.only(left: isMacOS ? 96 : 10, right: 8),
+        padding: EdgeInsets.only(
+            left: isMacOS && widget.inbox == null ? 96 : 10, right: 8),
         child: Row(children: [
           SizedBox.square(
             dimension: 36,
@@ -186,7 +193,8 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
               icon: const Icon(Icons.mark_email_read_outlined, size: 16),
               label: Text(_zh ? '一键已读' : 'Mark all read'),
             ),
-          if (isWindows) CloseButton(onPressed: widget.close),
+          if (isWindows || widget.inbox != null)
+            CloseButton(onPressed: widget.close),
         ]),
       ),
     );
@@ -242,7 +250,7 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
   }
 
   Widget _metadata(MiaoAnnouncement item) => Text(
-      "${_zh ? '公告消息' : 'Announcement'}    "
+      "${item.personal ? (_zh ? '账号消息' : 'Account message') : (_zh ? '公告消息' : 'Announcement')}    "
       "${item.published.toIso8601String().split('T').first}",
       style: const TextStyle(fontSize: 12, color: Color(0xff858585)));
 
@@ -268,9 +276,9 @@ class _DesktopMessageCenterState extends State<DesktopMessageCenter> {
                         width: 44,
                         height: 44,
                         decoration: BoxDecoration(
-                            color: const Color(0xffeba729),
+                            color: item.personal ? macBlue : const Color(0xffeba729),
                             borderRadius: BorderRadius.circular(8)),
-                        child: const Icon(Icons.campaign_outlined,
+                        child: Icon(item.personal ? Icons.mail_outline : Icons.campaign_outlined,
                             size: 27, color: Colors.white))),
                 const SizedBox(width: 12),
                 Expanded(

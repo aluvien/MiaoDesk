@@ -35,12 +35,13 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/apple_device_badge.dart';
 import '../../common/widgets/login.dart';
-import '../../common/widgets/account_devices.dart';
+import 'workspace_directory.dart';
 import '../../models/miao_account.dart';
 import '../widgets/favorite_device_dialog.dart';
 import '../widgets/miaodesk_dialog.dart';
 import 'mac_workspace_style.dart';
 import 'desktop_message_center.dart';
+import 'website_inbox.dart';
 
 part 'mac_workspace.dart';
 
@@ -85,6 +86,10 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     if (_destination == value) return;
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() => _destination = value);
+    if (value == HomeDestination.assist &&
+        gFFI.peerTabModel.isVisibleEnabled[PeerTabIndex.recent.index]) {
+      bind.mainLoadRecentPeers();
+    }
     if (value == HomeDestination.devices ||
         value == HomeDestination.favorites) {
       _loadWorkspacePeers();
@@ -270,8 +275,24 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   }
 
   Widget _buildBlock({required Widget child}) {
-    return buildRemoteBlock(
+    // The workspace keeps browsing available and checks sensitive actions
+    // individually. Other home layouts retain the existing protection.
+    if (isMacOS && DesktopHomePage.usesWorkspace) return child;
+    final protected = buildRemoteBlock(
         block: _block, mask: true, use: canBeBlocked, child: child);
+    if (!isMacOS) return protected;
+    return Stack(fit: StackFit.expand, children: [
+      protected,
+      Obx(() => !_block.value ? const SizedBox.shrink() : IgnorePointer(
+        child: Center(child: Card(child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Text(Localizations.localeOf(context).languageCode == 'zh'
+              ? '此窗口受远程操作保护。请在 Mac 本机检查「设置 → 安全 → 允许远程修改配置」和访问权限。'
+              : 'Remote interaction is restricted. Check Settings → Security → Enable remote configuration modification and access permissions on this Mac.',
+              textAlign: TextAlign.center),
+        ))),
+      )),
+    ]);
   }
 
   Widget buildLeftPane(BuildContext context) {
@@ -984,7 +1005,9 @@ class _DesktopHomePageState extends State<DesktopHomePage>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     super.didChangeAppLifecycleState(state);
     if (state == AppLifecycleState.resumed) {
-      shouldBeBlocked(_block, canBeBlocked);
+      if (!isMacOS || !DesktopHomePage.usesWorkspace) {
+        shouldBeBlocked(_block, canBeBlocked);
+      }
     }
   }
 }

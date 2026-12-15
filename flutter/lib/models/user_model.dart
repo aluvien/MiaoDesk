@@ -11,6 +11,7 @@ import '../common.dart';
 import '../utils/http_service.dart' as http;
 import 'model.dart';
 import 'miao_account.dart';
+import 'desktop_session.dart';
 import 'platform_model.dart';
 
 bool refreshingUser = false;
@@ -39,6 +40,7 @@ class UserModel {
     return '$preferred (@$username)';
   }
 
+  bool _restoreRequested = false;
   WeakReference<FFI> parent;
 
   UserModel(this.parent) {
@@ -51,7 +53,7 @@ class UserModel {
     });
   }
 
-  void refreshCurrentUser() async {
+  Future<void> refreshCurrentUser() async {
     if (bind.isDisableAccount()) return;
     networkError.value = '';
     networkErrorFromServer.value = false;
@@ -61,7 +63,57 @@ class UserModel {
     }
     final currentApi = await bind.mainGetApiServer();
     if (isMiaoAccountApi(currentApi) || isUnresolvedMiaoAccountApi(currentApi)) {
-      // Miao sessions are held in memory and must be established interactively.
+      final origin = miaoAccountOrigin(currentApi);
+      if (origin != null && usesDesktopSession && refreshingUser && !isLogin) {
+        _restoreRequested = true;
+      }
+      if (origin != null && usesDesktopSession && !refreshingUser && !isLogin) {
+        refreshingUser = true;
+        final generation = miaoAccount.generation;
+        try {
+          final uuid = await bind.mainGetUuid();
+          final token = await desktopSession(origin, uuid, read: true);
+          if (token == null || generation != miaoAccount.generation) return;
+          final response = await miaoRequest(
+              origin,
+              '/api/currentUser',
+              {
+                'uuid': uuid,
+                'id': await bind.mainGetMyId(),
+                'deviceInfo': jsonDecode(bind.mainGetLoginDeviceInfo()),
+              },
+              token: token);
+          if (origin != miaoAccountOrigin(await bind.mainGetApiServer()) ||
+              generation != miaoAccount.generation ||
+              isLogin) return;
+          if (response.statusCode == 401) {
+            await desktopSession(origin, uuid);
+          } else if (response.statusCode == 200) {
+            final user = jsonDecode(utf8.decode(response.bodyBytes));
+            if (user is Map &&
+                user['name'] is String &&
+                user['name'].isNotEmpty) {
+              getLoginResponseFromAuthBody({
+                'type': HttpType.kAuthResTypeToken,
+                'access_token': token,
+                'user': user,
+                '_miao_account_origin': origin
+              });
+            }
+          }
+        } catch (e) {
+          debugPrint('Could not restore the account session');
+          if (generation == miaoAccount.generation) {
+            networkError.value = e.toString();
+          }
+        } finally {
+          refreshingUser = false;
+          if (_restoreRequested) {
+            _restoreRequested = false;
+            if (!isLogin) refreshCurrentUser();
+          }
+        }
+      }
       return;
     }
     final token = bind.mainGetLocalOption(key: 'access_token');
@@ -147,15 +199,17 @@ class UserModel {
 
   Future<void> reset({bool resetOther = false}) async {
     miaoAccount.clear();
+    userName.value = '';
+    displayName.value = '';
+    avatar.value = '';
+    isAdmin.value = false;
+    if (usesDesktopSession) await desktopSession('', '');
     await bind.mainSetLocalOption(key: 'access_token', value: '');
     await bind.mainSetLocalOption(key: 'user_info', value: '');
     if (resetOther) {
       await gFFI.abModel.reset();
       await gFFI.groupModel.reset();
     }
-    userName.value = '';
-    displayName.value = '';
-    avatar.value = '';
   }
 
   _parseAndUpdateUser(UserPayload user) {
@@ -185,9 +239,11 @@ class UserModel {
 
   Future<void> logOut({String? apiServer}) async {
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
+    final miao = miaoAccount.signedIn;
     try {
-      if (miaoAccount.signedIn) {
-        await miaoAccount.signOut();
+      if (miao) {
+        final pending = miaoAccount.signOut();
+        await Future.wait([reset(resetOther: true), pending]);
         return;
       }
       final url = apiServer ?? await bind.mainGetApiServer();
@@ -205,7 +261,7 @@ class UserModel {
     } catch (e) {
       debugPrint("request /api/logout failed: err=$e");
     } finally {
-      await reset(resetOther: true);
+      if (!miao) await reset(resetOther: true);
       gFFI.dialogManager.dismissByTag(tag);
     }
   }
@@ -281,6 +337,15 @@ class UserModel {
         miaoAccount.signIn(origin, loginResponse.access_token!, user.name, () {
           reset();
         });
+        if (usesDesktopSession) {
+          final generation = miaoAccount.generation;
+          bind.mainGetUuid().then((uuid) async {
+            if (generation == miaoAccount.generation) {
+              await desktopSession(origin, uuid,
+                  token: loginResponse.access_token);
+            }
+          });
+        }
         miaoAccount.sync(user.name);
       }
     }

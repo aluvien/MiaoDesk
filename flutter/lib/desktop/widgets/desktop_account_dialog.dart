@@ -15,6 +15,7 @@ class DesktopAccountDialog extends StatelessWidget {
     this.submitLabel,
     this.onSubmit,
     this.autofocusSubmit = false,
+    this.fieldEnter,
   });
 
   final String title;
@@ -23,6 +24,7 @@ class DesktopAccountDialog extends StatelessWidget {
   final String? submitLabel;
   final VoidCallback? onSubmit;
   final bool autofocusSubmit;
+  final KeyEventResult Function(KeyEvent)? fieldEnter;
 
   @override
   Widget build(BuildContext context) {
@@ -42,6 +44,8 @@ class DesktopAccountDialog extends StatelessWidget {
             FocusManager.instance.primaryFocus?.context
                     ?.findAncestorWidgetOfExactType<EditableText>() !=
                 null) {
+          final handle = fieldEnter;
+          if (handle != null) return handle(event);
           if (event is KeyDownEvent) onSubmit?.call();
           return KeyEventResult.handled;
         }
@@ -49,6 +53,7 @@ class DesktopAccountDialog extends StatelessWidget {
       },
       child: MiaoDesktopDialog(
         title: title,
+        width: fieldEnter == null ? 392 : 344,
         content: Theme(
           data: theme.copyWith(
             visualDensity: VisualDensity.compact,

@@ -49,6 +49,15 @@ Client? _windowHost(ServerModel server) =>
         ? null
         : connectionWindowHost(server.clients);
 
+bool _hideMacSessionWindow() {
+  if (!isMacOS) return false;
+  final host = _windowHost(gFFI.serverModel);
+  if (host == null || !_compactSession(host) || !host.authorized ||
+      host.disconnected) return false;
+  windowManager.hide();
+  return true;
+}
+
 void _closeCurrentConnection() {
   final server = gFFI.serverModel;
   final host = _windowHost(server);
@@ -120,7 +129,17 @@ Map<String, _Permission> _permissions(Client c) {
         permission('Enable keyboard/mouse', c.keyboard, (v) => c.keyboard = v),
     'clipboard':
         permission('Enable clipboard', c.clipboard, (v) => c.clipboard = v),
-    'audio': permission('Enable audio', c.audio, (v) => c.audio = v),
+    'audio': (
+      label: isMacOS && !c.inVoiceCall &&
+              (!bind.mainAudioSupportLoopback() ||
+                  !bind.mainIsCanScreenRecording(prompt: false))
+          ? (translate('Login') == '登录'
+              ? '系统声音不可用，请检查 macOS 版本和录屏权限'
+              : 'System audio unavailable. Check macOS and screen recording access.')
+          : translate('Enable audio'),
+      enabled: c.audio,
+      set: (v) => c.audio = v,
+    ),
     'file': permission('Enable file copy and paste', c.file, (v) => c.file = v),
     'restart':
         permission('Enable remote restart', c.restart, (v) => c.restart = v),
@@ -140,7 +159,7 @@ bool get _canEdit =>
     'N';
 
 void _sessionAction(Client client, String action, {VoidCallback? refresh}) {
-  checkClickTime(client.id, () {
+  void perform() {
     final server = gFFI.serverModel;
     if (!server.clients.contains(client) ||
         (!_compactSession(client) && !client.isFileTransfer)) return;
@@ -190,7 +209,12 @@ void _sessionAction(Client client, String action, {VoidCallback? refresh}) {
         refresh?.call();
       }
     }
-  });
+  }
+  if (action == 'chat' && client.authorized && !client.disconnected) {
+    perform();
+  } else {
+    checkClickTime(client.id, perform);
+  }
 }
 
 Future<Map?> _voiceInputs(Client client) async {
@@ -480,21 +504,21 @@ class _ConnectionWindowsState extends State<_ConnectionWindows> {
       _blocked.remove(sender);
     } else if ((call.method == 'send' ||
             (call.method == 'action' && call.arguments == 'chat')) &&
-        _blocked[sender]?.value != true) {
-      checkClickTime(c.id, () {
+        c.authorized && !c.disconnected) {
+      void sendOrOpenChat() {
         if (!mounted ||
             !clients.contains(c) ||
             !c.authorized ||
             c.disconnected ||
-            _windows[c.id]?.windowId != sender ||
-            _blocked[sender]?.value == true) return;
+            _windows[c.id]?.windowId != sender) return;
         if (call.method == 'action') {
           DesktopMultiWindow.invokeMethod(sender, 'toggleChat');
         } else if (call.arguments is String &&
             call.arguments.trim().isNotEmpty) {
           _message(c, call.arguments.trim(), sent: true);
         }
-      });
+      }
+      sendOrOpenChat();
     } else if (call.method == 'action' &&
         call.arguments is String &&
         _blocked[sender]?.value != true) {
@@ -618,7 +642,7 @@ class _ConnectionWindowsState extends State<_ConnectionWindows> {
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         SizedBox(
             height: min(height, box.maxHeight),
-            child: allow
+            child: allow || (_compactSession(primary) && primary.authorized)
                 ? card
                 : buildRemoteBlock(
                     child: ExcludeFocus(child: SizedBox.expand(child: card)),
@@ -803,7 +827,13 @@ class _ConnectionPanelState extends State<_ConnectionPanel>
       DesktopMultiWindow.invokeMethod(0, 'action', action);
 
   @override
-  void onWindowClose() => _act('end');
+  void onWindowClose() {
+    if (isMacOS && _data?['connected'] == true && _data?['ended'] == false) {
+      widget.controller.hide();
+      return;
+    }
+    _act('end');
+  }
 
   @override
   void onWindowFocus() => DesktopMultiWindow.invokeMethod(0, 'enter');

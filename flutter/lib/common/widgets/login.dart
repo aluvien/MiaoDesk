@@ -731,9 +731,11 @@ Future<bool?> _openLoginDialog() async {
       TextEditingController(text: UserModel.getLocalUserInfo()?['name'] ?? '');
   var password = TextEditingController();
   final userFocusNode = FocusNode();
+  final passwordFocus = FocusNode();
+  bool obscure = true;
   if (!hideAccountPasswordLogin) {
     userFocusNode.requestFocus();
-    Timer(Duration(milliseconds: 100), () => userFocusNode..requestFocus());
+    if (!_desktopAccount) Timer(Duration(milliseconds: 100), userFocusNode.requestFocus);
   }
 
   String? usernameMsg;
@@ -763,6 +765,7 @@ Future<bool?> _openLoginDialog() async {
   Future.delayed(Duration.zero, fetchLoginOptions);
 
   final res = await gFFI.dialogManager.show<bool>((setState, close, context) {
+    if (!_desktopAccount) {
     username.addListener(() {
       if (usernameMsg != null) {
         setState(() => usernameMsg = null);
@@ -775,6 +778,7 @@ Future<bool?> _openLoginDialog() async {
       }
     });
 
+    }
     onDialogCancel() {
       isInProgress = false;
       close(false);
@@ -863,7 +867,7 @@ Future<bool?> _openLoginDialog() async {
       } on RequestException catch (err) {
         passwordMsg = translate(err.cause);
       } catch (err) {
-        passwordMsg = "Unknown Error: $err";
+        passwordMsg = _desktopAccount ? translate('Connection failed') : "Unknown Error: $err";
       }
       if (_desktopAccount && oidcAuth._closed) return;
       curOP.value = '';
@@ -961,18 +965,63 @@ Future<bool?> _openLoginDialog() async {
         });
 
     if (_desktopAccount) {
+      void nextField() {
+        if (username.value.composing.isValid &&
+            !username.value.composing.isCollapsed) return;
+        if (username.text.trim().isEmpty) {
+          setState(() => usernameMsg = translate('Username missed'));
+        } else {
+          passwordFocus.requestFocus();
+        }
+      }
+
       final content = Column(mainAxisSize: MainAxisSize.min, children: [
         if (!hideAccountPasswordLogin) ...[
-          DialogTextField(
-              title: translate(DialogTextField.kUsernameTitle),
-              hintText: translate(DialogTextField.kUsernameTitle),
-              controller: username,
-              focusNode: userFocusNode,
-              prefixIcon: const Icon(Icons.person_outline, size: 17),
-              errorText: usernameMsg),
-          const SizedBox(height: 8),
-          PasswordWidget(
-              controller: password, autoFocus: false, errorText: passwordMsg),
+          TextField(
+            autofocus: true,
+            focusNode: userFocusNode,
+            controller: username,
+            autocorrect: false,
+            enableSuggestions: false,
+            textInputAction: TextInputAction.next,
+            onEditingComplete: nextField,
+            onChanged: (_) {
+              if (usernameMsg != null || passwordMsg != null)
+                setState(() {
+                  usernameMsg = passwordMsg = null;
+                });
+            },
+            decoration: InputDecoration(
+                hintText: translate(DialogTextField.kUsernameTitle),
+                prefixIcon: const Icon(Icons.person_outline_rounded, size: 18),
+                errorText: usernameMsg),
+          ),
+          const SizedBox(height: 10),
+          TextField(
+            controller: password,
+            focusNode: passwordFocus,
+            obscureText: obscure,
+            enableSuggestions: false,
+            autocorrect: false,
+            onEditingComplete: onLogin,
+            onChanged: (_) {
+              if (passwordMsg != null) setState(() => passwordMsg = null);
+            },
+            decoration: InputDecoration(
+                hintText: translate('Password'),
+                errorText: passwordMsg,
+                errorMaxLines: 2,
+                prefixIcon: const Icon(Icons.lock_outline_rounded, size: 17),
+                suffixIcon: IconButton(
+                    onPressed: () => setState(() => obscure = !obscure),
+                    tooltip:
+                        translate(obscure ? 'Show password' : 'Hide password'),
+                    icon: Icon(
+                        obscure
+                            ? Icons.visibility_off_outlined
+                            : Icons.visibility_outlined,
+                        size: 17))),
+          ),
           if (isInProgress) const LinearProgressIndicator(minHeight: 2),
         ],
         thirdAuthWidget(),
@@ -981,6 +1030,20 @@ Future<bool?> _openLoginDialog() async {
         final busy = curOP.value.isNotEmpty || isInProgress;
         return DesktopAccountDialog(
           title: translate('Login'),
+          fieldEnter: (event) {
+            final composing =
+                (userFocusNode.hasFocus ? username : password).value.composing;
+            if (composing.isValid && !composing.isCollapsed)
+              return KeyEventResult.skipRemainingHandlers;
+            if (!busy && event is KeyDownEvent) {
+              if (userFocusNode.hasFocus) {
+                nextField();
+              } else if (passwordFocus.hasFocus) {
+                onLogin();
+              }
+            }
+            return KeyEventResult.handled;
+          },
           content: content,
           onCancel: onDialogCancel,
           submitLabel: hideAccountPasswordLogin ? null : translate('Login'),
@@ -1051,6 +1114,9 @@ Future<bool?> _openLoginDialog() async {
     );
   }).whenComplete(oidcAuth.close);
 
+  if (_desktopAccount && res == true && gFFI.userModel.isLogin) {
+    showToast(translate('Login') == '登录' ? '登录成功' : 'Signed in');
+  }
   if (res != null) {
     await UserModel.updateOtherModels();
   }

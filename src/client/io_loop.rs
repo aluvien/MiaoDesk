@@ -621,7 +621,7 @@ impl<T: InvokeUiSession> Remote<T> {
             let client_conn_inner = ConnInner::new(conn_id.clone(), Some(tx_audio_data), None);
             // now we subscribe
             CLIENT_SERVER.write().unwrap().subscribe(
-                audio_service::NAME,
+                audio_service::VOICE,
                 client_conn_inner.clone(),
                 true,
             );
@@ -634,7 +634,7 @@ impl<T: InvokeUiSession> Remote<T> {
                             log::debug!("Exit voice call audio service of client");
                             // unsubscribe
                             CLIENT_SERVER.write().unwrap().subscribe(
-                                audio_service::NAME,
+                                audio_service::VOICE,
                                 client_conn_inner,
                                 false,
                             );

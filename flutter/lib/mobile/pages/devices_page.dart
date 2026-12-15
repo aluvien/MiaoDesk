@@ -11,9 +11,10 @@ import 'package:flutter_hbb/consts.dart';
 import 'package:flutter_hbb/models/peer_model.dart';
 import 'package:flutter_hbb/models/peer_tab_model.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
-import 'package:get/get.dart' show Obx;
 
 import '../../common.dart';
+import '../../models/miao_account.dart';
+import '../../desktop/pages/workspace_directory.dart';
 import '../../common/widgets/apple_device_badge.dart';
 import '../device_cover.dart';
 import '../favorite_devices.dart';
@@ -166,33 +167,18 @@ class MobileDevicesPage extends StatefulWidget {
 
 class _MobileDevicesPageState extends State<MobileDevicesPage>
     with WidgetsBindingObserver {
-  final _queried = <String>{};
   final _collapsedGroups = <String>{};
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    for (final source in [
-      gFFI.recentPeersModel,
-      gFFI.favoritePeersModel,
-      gFFI.lanPeersModel
-    ]) {
-      source.addListener(_queryShownPeers);
-    }
     WidgetsBinding.instance
         .addPostFrameCallback((_) => unawaited(_refreshPeers()));
   }
 
   @override
   void dispose() {
-    for (final source in [
-      gFFI.recentPeersModel,
-      gFFI.favoritePeersModel,
-      gFFI.lanPeersModel
-    ]) {
-      source.removeListener(_queryShownPeers);
-    }
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -205,69 +191,25 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   }
 
   Future<void> _refreshPeers() async {
-    _queried.clear();
-    final visible = gFFI.peerTabModel.isVisibleEnabled;
-    final loads = <Future<void>>[];
-    if (visible[PeerTabIndex.recent.index]) {
-      loads.add(bind.mainLoadRecentPeers());
-    }
-    if (visible[PeerTabIndex.fav.index]) {
-      loads.add(bind.mainLoadFavPeers());
-    }
-    if (visible[PeerTabIndex.lan.index]) {
-      loads.add(bind.mainLoadLanPeers());
-    }
-    await Future.wait(loads);
-    _queryShownPeers();
-  }
-
-  void _queryShownPeers() {
-    if (!mounted) return;
-    final current = _entries().keys;
-    _queried.retainAll(current);
-    final ids = current.where(_queried.add).toList();
-    if (ids.isNotEmpty) {
-      unawaited(bind.queryOnlines(ids: ids));
-    }
+    await gFFI.userModel.refreshCurrentUser();
   }
 
   Map<String, _DeviceEntry> _entries() {
-    final visible = gFFI.peerTabModel.isVisibleEnabled;
-    final entries = <String, _DeviceEntry>{};
-
-    void add(Peers peers, PeerTabIndex tab) {
-      for (final peer in peers.peers) {
-        if (peer.id.isEmpty) continue;
-        final first = entries[peer.id];
-        if (first == null) {
-          entries[peer.id] = _DeviceEntry(peer, tab);
-          continue;
-        }
-        // A favorite can arrive with only an ID and an alias.
-        final useStatus = !first.peer.hasOnlineStatus && peer.hasOnlineStatus;
-        final usePlatform =
-            first.peer.platform.isEmpty && peer.platform.isNotEmpty;
-        final useHostname =
-            first.peer.hostname.isEmpty && peer.hostname.isNotEmpty;
-        if (!useStatus && !usePlatform && !useHostname) continue;
-        final merged = Peer.copy(first.peer);
-        if (useStatus) merged.online = peer.online;
-        if (usePlatform) merged.platform = peer.platform;
-        if (useHostname) merged.hostname = peer.hostname;
-        entries[peer.id] = _DeviceEntry(merged, first.tab);
-      }
+    final directory = miaoAccount.directory;
+    final owner = gFFI.userModel.userName.value;
+    if (!miaoAccount.signedIn || directory == null || directory.owner != owner) {
+      return {};
     }
-
-    if (visible[PeerTabIndex.fav.index]) {
-      add(gFFI.favoritePeersModel, PeerTabIndex.fav);
-    }
-    if (visible[PeerTabIndex.recent.index]) {
-      add(gFFI.recentPeersModel, PeerTabIndex.recent);
-    }
-    if (visible[PeerTabIndex.lan.index]) {
-      add(gFFI.lanPeersModel, PeerTabIndex.lan);
-    }
-    return entries;
+    final online = directory.devices
+        .where((row) => row['online'] == true)
+        .map((row) => row['id']).toSet();
+    final peers = accountPeers(directory, owner,
+        trimID(gFFI.serverModel.serverId.text));
+    return {
+      for (final peer in peers)
+        if (online.contains(peer.id))
+          peer.id: _DeviceEntry(peer..online = true, PeerTabIndex.recent),
+    };
   }
 
   @override
@@ -279,6 +221,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
         gFFI.favoritePeersModel,
         gFFI.lanPeersModel,
         mobileDeviceCovers,
+        miaoAccount,
       ]),
       builder: (context, _) {
         final entries = _entries().values.toList();
@@ -411,19 +354,21 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   }
 
   void _openDetails(_DeviceEntry entry) {
-    unawaited(bind.queryOnlines(ids: [entry.peer.id]));
+    final generation = miaoAccount.generation;
     Navigator.of(context).push(MaterialPageRoute(
-        builder: (_) => AnimatedBuilder(
-            animation: Listenable.merge([
-              gFFI.recentPeersModel,
-              gFFI.favoritePeersModel,
-              gFFI.lanPeersModel,
-              mobileDeviceCovers,
-            ]),
-            builder: (context, _) => _MobileDeviceDetailsPage(
-                entry: isMobile && !isWeb
-                    ? _entries()[entry.peer.id] ?? entry
-                    : entry))));
+        builder: (_) => ListenableBuilder(
+            listenable: miaoAccount,
+            builder: (context, _) {
+              final current = generation == miaoAccount.generation
+                  ? _entries()[entry.peer.id]
+                  : null;
+              if (current == null) {
+                return Scaffold(
+                    appBar: AppBar(),
+                    body: Center(child: Text(translate('Device not found'))));
+              }
+              return _MobileDeviceDetailsPage(entry: current);
+            })));
   }
 }
 
@@ -482,12 +427,6 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
               ),
             ),
           ),
-          if (mobileDeviceCovers.coverFor(peer.id) case final cover?) ...[
-            const SizedBox(height: 8),
-            Text(
-                '${translate('Preview updated')}: ${MaterialLocalizations.of(context).formatMediumDate(cover.capturedAt.toLocal())}',
-                style: theme.textTheme.bodySmall),
-          ],
           const SizedBox(height: 20),
           Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
             Expanded(
@@ -1012,13 +951,13 @@ class _DevicePreview extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (isIOS) return Obx(() => _preview(context));
-    return _preview(context);
+    return ListenableBuilder(
+        listenable: miaoAccount, builder: (context, _) => _preview(context));
   }
 
   Widget _preview(BuildContext context) {
     final theme = Theme.of(context);
-    final cover = mobileDeviceCovers.coverFor(peer.id);
+    final wallpaper = miaoAccount.wallpaperFor(peer.id);
     final color = switch (peer.platform) {
       kPeerPlatformAndroid => const Color(0xff2b8778),
       kPeerPlatformMacOS => const Color(0xff6557a8),
@@ -1047,21 +986,9 @@ class _DevicePreview extends StatelessWidget {
       color: contain
           ? IosWorkspaceStyle.controlFill(context)
           : theme.colorScheme.primaryContainer,
-      child: cover == null
-          ? (isMobile && peer.platform == kPeerPlatformAndroid
-              ? const DecoratedBox(
-                decoration: BoxDecoration(gradient: LinearGradient(
-                  colors: [Color(0xffaad6ef),Color(0xffbdd0fd)],
-                  begin: Alignment.topLeft, end: Alignment.bottomRight)),
-                child: Center(child: AspectRatio(aspectRatio: .55, child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.all(Radius.circular(5)),
-                    gradient: LinearGradient(begin: Alignment.topRight, end: Alignment.bottomLeft,
-                      colors: [Color(0xff5898e8),Color(0xff8cd3ff),Color(0xff4369b7),Color(0xff304780)],
-                      stops: [0,.38,.39,1]))))))
-              : fallback)
-          : Image.file(cover.file,
-              key: ValueKey(cover.capturedAt),
+      child: wallpaper == null
+          ? fallback
+          : Image.memory(wallpaper,
               fit: BoxFit.cover,
               errorBuilder: (_, __, ___) => fallback),
     );

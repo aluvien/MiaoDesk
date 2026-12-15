@@ -13,6 +13,9 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../desktop/widgets/miaodesk_dialog.dart';
+import '../consts.dart' show kWindowMainId;
+import '../utils/multi_window_manager.dart' show rustDeskWinManager;
+import '../models/platform_model.dart' show bind;
 import 'miao_download.dart';
 import 'miao_mac_install.dart';
 import 'miao_windows_install.dart';
@@ -36,7 +39,9 @@ class MiaoAnnouncement {
   final DateTime published;
   final String title;
   final String body;
-  const MiaoAnnouncement(this.id, this.published, this.title, this.body);
+  final bool personal;
+  const MiaoAnnouncement(this.id, this.published, this.title, this.body,
+      {this.personal = false});
 
   static List<MiaoAnnouncement> parse(List<dynamic> entries) {
     final result = <MiaoAnnouncement>[];
@@ -53,16 +58,22 @@ class MiaoAnnouncement {
     return result;
   }
 
-  static Future<List<MiaoAnnouncement>> load() async {
-    final response = await http.get(Uri.parse('$_releases?per_page=30'), headers: {
-      'Accept': 'application/vnd.github+json',
-      'User-Agent': 'MiaoDesk',
-    }).timeout(const Duration(seconds: 12));
-    if (response.statusCode != 200) {
-      throw HttpException('HTTP ${response.statusCode}');
+  static List<MiaoAnnouncement> website(List<dynamic> entries) {
+    final posts = <int, MiaoAnnouncement>{};
+    for (final row in entries.whereType<Map>()) {
+      final id = row['id'];
+      final published = row['published'];
+      if (id is! int || published is! int || row['title'] is! String ||
+          row['body'] is! String || row['withdrawn'] != null) continue;
+      posts[id] = MiaoAnnouncement(id, DateTime.fromMillisecondsSinceEpoch(
+          published * 1000), row['title'], row['body'], personal: row['personal'] == 1);
     }
-    return parse(jsonDecode(utf8.decode(response.bodyBytes)) as List);
+    return posts.values.toList()..sort((a, b) {
+      final date = b.published.compareTo(a.published);
+      return date == 0 ? b.id.compareTo(a.id) : date;
+    });
   }
+
 }
 
 class MiaoRelease {
@@ -250,6 +261,10 @@ Future<_DesktopCheck?> _checkDesktopRelease() async {
 
 Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
   final zh = _zh(context);
+  if (_downloadCard != null) {
+    if (!automatic) _cardKey.currentState?.expand();
+    return;
+  }
   var query = _checkDesktopRelease();
   final initial = automatic ? await query : null;
   if (!context.mounted || (automatic && initial?.update == null)) return;
@@ -302,8 +317,8 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
             content: Text(update == null
                 ? current
                 : zh
-                    ? '$current\n请先结束远程会话。下载并验证后，妙连会自动安装并重新启动。'
-                    : '$current\nEnd remote sessions first. MiaoDesk will verify the download, install and restart.'),
+                    ? '$current\n下载完成并校验后，可选择安装并重启。'
+                    : '$current\nChoose when to install and restart after verification.'),
             actions: [
               _close(c, autofocus: update == null),
               if (update != null)

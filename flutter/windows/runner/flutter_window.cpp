@@ -14,13 +14,74 @@
 
 #include <flutter_windows.h>
 #include <windows.h>
+#include <wincred.h>
+#include <gdiplus.h>
+#include <objidl.h>
+#pragma comment(lib, "Gdiplus.lib")
+#pragma comment(lib, "Ole32.lib")
+#pragma comment(lib, "Advapi32.lib")
 
+#include <algorithm>
+#include <vector>
 #include <optional>
 #include <memory>
 
 #include "win32_desktop.h"
 
 namespace {
+
+std::optional<std::vector<uint8_t>> ReadWallpaperThumbnail() {
+  wchar_t path[MAX_PATH] = {};
+  if (!SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, path, 0) || !path[0])
+    return std::nullopt;
+  Gdiplus::GdiplusStartupInput input;
+  ULONG_PTR token = 0;
+  if (Gdiplus::GdiplusStartup(&token, &input, nullptr) != Gdiplus::Ok)
+    return std::nullopt;
+  auto bytes = [&]() -> std::optional<std::vector<uint8_t>> {
+    Gdiplus::Image image(path);
+    const UINT width = image.GetWidth(), height = image.GetHeight();
+    if (image.GetLastStatus() != Gdiplus::Ok || !width || !height) return std::nullopt;
+    const double scale = (std::min)(1.0, 320.0 / (std::max)(width, height));
+    const int w = (std::max)(1, static_cast<int>(width * scale));
+    const int h = (std::max)(1, static_cast<int>(height * scale));
+    Gdiplus::Bitmap thumbnail(w, h, PixelFormat24bppRGB);
+    {
+      Gdiplus::Graphics graphics(&thumbnail);
+      graphics.SetInterpolationMode(Gdiplus::InterpolationModeHighQualityBicubic);
+      if (graphics.DrawImage(&image, 0, 0, w, h) != Gdiplus::Ok) return std::nullopt;
+    }
+    const CLSID jpeg = {0x557cf401, 0x1a04, 0x11d3, {0x9a, 0x73, 0, 0, 0xf8, 0x1e, 0xf3, 0x2e}};
+    for (ULONG quality : {80UL, 60UL, 40UL, 20UL, 10UL}) {
+      IStream* stream = nullptr;
+      if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return std::nullopt;
+      Gdiplus::EncoderParameters params{};
+      params.Count = 1;
+      params.Parameter[0].Guid = Gdiplus::EncoderQuality;
+      params.Parameter[0].Type = Gdiplus::EncoderParameterValueTypeLong;
+      params.Parameter[0].NumberOfValues = 1;
+      params.Parameter[0].Value = &quality;
+      const auto status = thumbnail.Save(stream, &jpeg, &params);
+      STATSTG stat{};
+      std::optional<std::vector<uint8_t>> output;
+      if (status == Gdiplus::Ok && SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) &&
+          stat.cbSize.QuadPart > 0 && stat.cbSize.QuadPart <= 32768) {
+        LARGE_INTEGER start{};
+        if (SUCCEEDED(stream->Seek(start, STREAM_SEEK_SET, nullptr))) {
+          std::vector<uint8_t> data(static_cast<size_t>(stat.cbSize.QuadPart));
+          ULONG read = 0;
+          if (SUCCEEDED(stream->Read(data.data(), static_cast<ULONG>(data.size()), &read)) && read == data.size())
+            output = std::move(data);
+        }
+      }
+      stream->Release();
+      if (output) return output;
+    }
+    return std::nullopt;
+  }();
+  Gdiplus::GdiplusShutdown(token);
+  return bytes;
+}
 
 // If the window is resized between the creation of the Flutter surface and the
 // present of the first frame - which is what the PowerToys FancyZones option
@@ -263,6 +324,46 @@ bool FlutterWindow::OnCreate() {
 
   channel.SetMethodCallHandler(
     [](const flutter::MethodCall<>& call, std::unique_ptr<flutter::MethodResult<>> result) {
+      if (call.method_name() == "readWallpaperThumbnail") {
+        auto bytes = ReadWallpaperThumbnail();
+        if (bytes) result->Success(flutter::EncodableValue(std::move(*bytes)));
+        else result->Success();
+        return;
+      }
+      if (call.method_name() == "readAccountSession" ||
+          call.method_name() == "saveAccountSession") {
+        wchar_t target[] = L"MiaoDesk/DesktopAccount";
+        if (call.method_name() == "readAccountSession") {
+          PCREDENTIALW entry = nullptr;
+          if (CredReadW(target, CRED_TYPE_GENERIC, 0, &entry)) {
+            std::string value(reinterpret_cast<const char*>(entry->CredentialBlob),
+                              entry->CredentialBlobSize);
+            CredFree(entry);
+            result->Success(flutter::EncodableValue(value));
+            return;
+          }
+        } else if (call.arguments() && std::holds_alternative<std::string>(*call.arguments())) {
+          auto value = std::get<std::string>(*call.arguments());
+          CREDENTIALW entry{};
+          entry.Type = CRED_TYPE_GENERIC;
+          entry.TargetName = target;
+          entry.Persist = CRED_PERSIST_LOCAL_MACHINE;
+          entry.CredentialBlob = reinterpret_cast<BYTE*>(value.data());
+          entry.CredentialBlobSize = static_cast<DWORD>(value.size());
+          if (CredWriteW(&entry, 0)) {
+            result->Success();
+            return;
+          }
+          result->Error("credential", "Cannot save session");
+          return;
+        } else if (CredDeleteW(target, CRED_TYPE_GENERIC, 0)) {
+          result->Success();
+          return;
+        }
+        if (GetLastError() == ERROR_NOT_FOUND) result->Success();
+        else result->Error("credential", "Credential store unavailable");
+        return;
+      }
       if (call.method_name() == "bumpMouse") {
         auto arguments = call.arguments();
 

@@ -20,6 +20,12 @@ use magnum_opus::Application::LowDelay;
 use magnum_opus::{Channels::*, Encoder};
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub const VOICE: &str = if cfg!(any(windows, target_os = "macos")) {
+    "voice-call"
+} else {
+    "audio"
+};
+
 pub const NAME: &'static str = "audio";
 pub const AUDIO_DATA_SIZE_U8: usize = 960 * 4; // 10ms in 48000 stereo
 static RESTARTING: AtomicBool = AtomicBool::new(false);
@@ -30,7 +36,12 @@ lazy_static::lazy_static! {
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 pub fn new() -> GenericService {
-    let svc = EmptyExtraFieldService::new(NAME.to_owned(), true);
+    capture_service(NAME)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+pub fn capture_service(name: &str) -> GenericService {
+    let svc = EmptyExtraFieldService::new(name.to_owned(), true);
     GenericService::repeat::<cpal_impl::State, _, _>(&svc.clone(), 33, cpal_impl::run);
     svc.sp
 }
@@ -57,9 +68,11 @@ pub fn set_voice_call_input_device(device: Option<String>, set_if_present: bool)
         return;
     }
     *VOICE_CALL_INPUT_DEVICE.lock().unwrap() = device;
+    #[cfg(not(any(windows, target_os = "macos")))]
     restart();
 }
 
+#[cfg(not(any(windows, target_os = "macos")))]
 #[inline]
 fn get_audio_input() -> String {
     VOICE_CALL_INPUT_DEVICE
@@ -182,7 +195,7 @@ mod pa_impl {
 }
 
 #[inline]
-#[cfg(feature = "screencapturekit")]
+#[cfg(target_os = "macos")]
 pub fn is_screen_capture_kit_available() -> bool {
     cpal::available_hosts()
         .iter()
@@ -212,7 +225,7 @@ mod cpal_impl {
 
     const AUDIO_PACKETS_PER_SECOND: usize = 100;
 
-    #[cfg(feature = "screencapturekit")]
+    #[cfg(target_os = "macos")]
     lazy_static::lazy_static! {
         static ref HOST_SCREEN_CAPTURE_KIT: Result<Host, cpal::HostUnavailable> = cpal::host_from_id(cpal::HostId::ScreenCaptureKit);
     }
@@ -227,6 +240,8 @@ mod cpal_impl {
         format: Arc<Message>,
         _encoder_worker: audio_capture_queue::CaptureEncoderWorker,
         errors: CaptureErrorHandler,
+        #[cfg(any(windows, target_os = "macos"))]
+        voice_input: Option<String>,
     }
 
     impl Drop for ActiveCaptureStream {
@@ -276,6 +291,21 @@ mod cpal_impl {
     }
 
     pub fn run(sp: EmptyExtraFieldService, state: &mut State) -> ResultType<()> {
+        #[cfg(any(windows, target_os = "macos"))]
+        if sp.name() == VOICE {
+            if let Some(stream) = &state.stream {
+                if stream.errors.needs_restart()
+                    || stream.voice_input != super::get_voice_call_input_device()
+                {
+                    state.reset();
+                    state.stream = Some(play(&sp)?);
+                    if let Some(stream) = &state.stream {
+                        sp.send_shared(stream.format.clone());
+                    }
+                }
+            }
+            return run_serv_snapshot(sp, state);
+        }
         if let Some(stream) = &state.stream {
             if stream.errors.needs_restart() {
                 // Recreate on the service thread, outside the capture callbacks.
@@ -375,14 +405,10 @@ mod cpal_impl {
         Ok((frames, samples))
     }
 
-    #[cfg(feature = "screencapturekit")]
+    #[cfg(target_os = "macos")]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
         if !is_screen_capture_kit_available() {
-            return get_audio_input("");
+            bail!("System playback capture unavailable. Check macOS version and Screen Recording access.");
         }
         let device = HOST_SCREEN_CAPTURE_KIT
             .as_ref()?
@@ -398,10 +424,6 @@ mod cpal_impl {
 
     #[cfg(windows)]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
-        }
         // The pinned CPAL uses event-driven WASAPI loopback here. Windows versions
         // before Windows 10 1703 do not signal capture events, so system audio does
         // not work on Win7. #16095 kept the same CPAL revision and loopback path;
@@ -426,7 +448,7 @@ mod cpal_impl {
         Ok((device, format))
     }
 
-    #[cfg(not(any(windows, feature = "screencapturekit")))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
         let audio_input = super::get_audio_input();
         get_audio_input(&audio_input)
@@ -434,7 +456,7 @@ mod cpal_impl {
 
     fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {
         let mut device = None;
-        #[cfg(feature = "screencapturekit")]
+        #[cfg(target_os = "macos")]
         if !audio_input.is_empty() && is_screen_capture_kit_available() {
             for d in HOST_SCREEN_CAPTURE_KIT
                 .as_ref()?
@@ -473,6 +495,15 @@ mod cpal_impl {
 
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
         use cpal::SampleFormat::*;
+        #[cfg(any(windows, target_os = "macos"))]
+        let voice_input = super::get_voice_call_input_device();
+        #[cfg(any(windows, target_os = "macos"))]
+        let (device, config) = if sp.name() == VOICE {
+            get_audio_input(voice_input.as_deref().unwrap_or_default())?
+        } else {
+            get_device()?
+        };
+        #[cfg(not(any(windows, target_os = "macos")))]
         let (device, config) = get_device()?;
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.
@@ -523,6 +554,8 @@ mod cpal_impl {
             stream: Some(Box::new(stream)),
             format: Arc::new(create_format_msg(sample_rate, ch as _)),
             _encoder_worker: encoder_worker,
+            #[cfg(any(windows, target_os = "macos"))]
+            voice_input,
             errors,
         })
     }

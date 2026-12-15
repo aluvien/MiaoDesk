@@ -909,12 +909,12 @@ impl Connection<'_> {
                                         if conn.is_authed_view_camera_conn() {
                                             if conn.voice_calling || !conn.audio_enabled() {
                                                 s.write().unwrap().subscribe(
-                                                    super::audio_service::NAME,
+                                                    conn.audio_source(),
                                                     conn.inner.clone(), conn.audio_enabled());
                                             }
                                         } else {
                                             s.write().unwrap().subscribe(
-                                                super::audio_service::NAME,
+                                                conn.audio_source(),
                                                 conn.inner.clone(), conn.audio_enabled());
                                         }
                                     }
@@ -2540,6 +2540,25 @@ impl Connection<'_> {
         self.clipboard_enabled()
             && self.peer_keyboard_enabled()
             && crate::get_builtin_option(keys::OPTION_ONE_WAY_CLIPBOARD_REDIRECTION) != "Y"
+    }
+
+    fn audio_source(&self) -> &'static str {
+        if self.voice_calling {
+            super::audio_service::VOICE
+        } else {
+            super::audio_service::NAME
+        }
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    fn route_call_audio(&self) {
+        if let Some(server) = self.server.upgrade() {
+            let mut server = server.write().unwrap();
+            let voice = self.voice_calling;
+            server.subscribe(super::audio_service::VOICE, self.inner.clone(), voice && self.audio_enabled());
+            server.subscribe(super::audio_service::NAME, self.inner.clone(),
+                !voice && !self.is_authed_view_camera_conn() && self.audio_enabled());
+        }
     }
 
     fn audio_enabled(&self) -> bool {
@@ -5158,6 +5177,9 @@ impl Connection<'_> {
             }
             self.send(msg).await;
             self.voice_calling = accepted;
+            #[cfg(any(windows, target_os = "macos"))]
+            self.route_call_audio();
+            #[cfg(not(any(windows, target_os = "macos")))]
             if self.is_authed_view_camera_conn() {
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
@@ -5177,6 +5199,9 @@ impl Connection<'_> {
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
         self.voice_calling = false;
+        #[cfg(any(windows, target_os = "macos"))]
+        self.route_call_audio();
+        #[cfg(not(any(windows, target_os = "macos")))]
         if self.is_authed_view_camera_conn() {
             if let Some(s) = self.server.upgrade() {
                 s.write()
@@ -5263,14 +5288,14 @@ impl Connection<'_> {
                     if self.is_authed_view_camera_conn() {
                         if self.voice_calling || !self.audio_enabled() {
                             s.write().unwrap().subscribe(
-                                super::audio_service::NAME,
+                                self.audio_source(),
                                 self.inner.clone(),
                                 self.audio_enabled(),
                             );
                         }
                     } else {
                         s.write().unwrap().subscribe(
-                            super::audio_service::NAME,
+                            self.audio_source(),
                             self.inner.clone(),
                             self.audio_enabled(),
                         );

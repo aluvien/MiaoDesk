@@ -1,8 +1,34 @@
 part of 'miaodesk_release.dart';
 
 bool _updating = false;
+OverlayEntry? _downloadCard;
+final _cardKey = GlobalKey<_UpdateDialogState>();
+
+void _closeDownload() {
+  final entry = _downloadCard;
+  _downloadCard = null;
+  entry?.remove();
+  entry?.dispose();
+}
 
 Future<void> _installUpdate(BuildContext context, MiaoRelease update) async {
+  if (_desktop) {
+    if (_downloadCard != null) {
+      _cardKey.currentState?.expand();
+      return;
+    }
+    final overlay = Overlay.of(context, rootOverlay: true);
+    final entry = OverlayEntry(
+        maintainState: true,
+        builder: (_) => Positioned(
+              right: 16,
+              bottom: 16,
+              child: _UpdateDialog(update, key: _cardKey),
+            ));
+    _downloadCard = entry;
+    overlay.insert(entry);
+    return;
+  }
   if (_updating) return;
   _updating = true;
   try {
@@ -18,7 +44,7 @@ Future<void> _installUpdate(BuildContext context, MiaoRelease update) async {
 
 class _UpdateDialog extends StatefulWidget {
   final MiaoRelease release;
-  const _UpdateDialog(this.release);
+  const _UpdateDialog(this.release, {super.key});
 
   @override
   State<_UpdateDialog> createState() => _UpdateDialogState();
@@ -28,7 +54,18 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   http.Client? client;
   int received = 0;
   bool installing = false;
+  bool collapsed = false;
+  bool cancelled = false;
+  void expand() => setState(() => collapsed = false);
+
+  void cancelDownload() {
+    cancelled = true;
+    client?.close();
+    _closeDownload();
+  }
+
   String? error;
+  bool blocked = false;
   File? verified;
 
   @override
@@ -64,7 +101,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       if (verified == null) {
         dir = await (await getTemporaryDirectory())
             .createTemp('miaodesk-update-');
-        if (!mounted) return;
+        if (!mounted || cancelled) return;
         final file = File('${dir.path}/${release.download.pathSegments.last}');
         await downloadMiaoPackage(
             connection, release.download, file, release.size, release.digest,
@@ -75,10 +112,36 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             setState(() => received = bytes);
           }
         });
-        if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
-        verified = file;
+        if (!mounted ||
+            cancelled ||
+            (!_desktop && ModalRoute.of(context)?.isCurrent != true)) return;
+        setState(() => verified = file);
+        if (_desktop) return;
       }
-      setState(() => installing = true);
+      setState(() {
+        installing = true;
+        blocked = false;
+      });
+      if (_desktop) {
+        var safe = false;
+        try {
+          final status = jsonDecode(await bind.mainGetConnectStatus());
+          safe = status['video_conn_count'] == 0 &&
+              !rustDeskWinManager
+                  .getActiveWindows()
+                  .any((id) => id != kWindowMainId);
+        } catch (_) {
+          debugPrint('Cannot determine active session status');
+        }
+        if (!mounted) return;
+        if (!safe) {
+          setState(() {
+            blocked = true;
+            installing = false;
+          });
+          return;
+        }
+      }
       if (Platform.isMacOS) {
         await installMiaoMac(verified!, release.digest, release.version);
       } else if (Platform.isWindows) {
@@ -93,9 +156,15 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       } else {
         throw UnsupportedError('Unsupported platform');
       }
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        if (_desktop) {
+          _closeDownload();
+        } else {
+          Navigator.pop(context);
+        }
+      }
     } catch (e) {
-      if (!mounted) return;
+      if (!mounted || cancelled) return;
       final permission = e is PlatformException && e.code == 'unknown_sources';
       if (!permission && verified != null) {
         dir = verified!.parent;
@@ -156,24 +225,115 @@ class _UpdateDialogState extends State<_UpdateDialog> {
 
     final cancel = zh ? '取消' : 'Cancel';
     final again = zh ? '重试' : 'Retry';
+    if (_desktop) {
+      final ready = verified != null && !installing;
+      final status = error ??
+          (installing
+              ? (zh ? '正在安装…' : 'Installing…')
+              : blocked
+                  ? (zh ? '请结束远程会话后重试。' : 'End remote sessions and retry.')
+                  : ready
+                      ? (zh
+                          ? '已校验。请先结束远程会话，再安装并重启。'
+                          : 'Verified. End remote sessions before restarting.')
+                      : received == r.size
+                          ? (zh ? '正在校验…' : 'Verifying…')
+                          : '${mb(received)} / ${mb(r.size)} MB');
+      final percent = '${(progress * 100).floor()}%';
+      return Material(
+          color: Theme.of(context).colorScheme.surface,
+          elevation: 8,
+          shadowColor: Colors.black38,
+          borderRadius: BorderRadius.circular(14),
+          child: collapsed
+              ? TextButton.icon(
+                  onPressed: expand,
+                  icon: Icon(
+                      error != null
+                          ? Icons.error_outline
+                          : ready
+                              ? Icons.check_circle_outline
+                              : Icons.downloading,
+                      size: 17),
+                  label: Text(error != null
+                      ? again
+                      : ready
+                          ? (zh ? '待安装' : 'Ready')
+                          : percent),
+                )
+              : SizedBox(
+                  width: 280,
+                  child: Padding(
+                      padding: const EdgeInsets.fromLTRB(14, 8, 10, 10),
+                      child: DefaultTextStyle(
+                          style: Theme.of(context)
+                              .textTheme
+                              .bodySmall!
+                              .copyWith(fontSize: 12),
+                          child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(children: [
+                                  Expanded(
+                                      child: Text(title,
+                                          style: const TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              fontSize: 13))),
+                                  IconButton(
+                                      tooltip: zh ? '收起' : 'Collapse',
+                                      constraints:
+                                          const BoxConstraints.tightFor(
+                                              width: 28, height: 28),
+                                      padding: EdgeInsets.zero,
+                                      icon: const Icon(
+                                          Icons.keyboard_arrow_down,
+                                          size: 18),
+                                      onPressed: () =>
+                                          setState(() => collapsed = true))
+                                ]),
+                                if (error == null && !ready)
+                                  LinearProgressIndicator(
+                                      value: installing ? null : progress,
+                                      minHeight: 3),
+                                const SizedBox(height: 8),
+                                Text(status,
+                                    style: error == null
+                                        ? null
+                                        : TextStyle(
+                                            color: Theme.of(context)
+                                                .colorScheme
+                                                .error)),
+                                if (!installing)
+                                  Row(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      children: [
+                                        if (!ready && error == null) ...[
+                                          Text(percent),
+                                          const Spacer()
+                                        ],
+                                        TextButton(
+                                            onPressed: cancelDownload,
+                                            child: Text(cancel)),
+                                        if (error != null || ready)
+                                          MiaoDesktopDialogButton(
+                                              primary: true,
+                                              label: ready
+                                                  ? (zh
+                                                      ? '安装并重启'
+                                                      : 'Install and restart')
+                                                  : again,
+                                              onPressed: ready ? _run : retry),
+                                      ])
+                              ])))));
+    }
     return PopScope(
         canPop: !installing,
-        child: _desktop
-            ? MiaoDesktopDialog(title: title, content: body, actions: [
-                if (!installing)
-                  MiaoDesktopDialogButton(
-                      label: cancel, onPressed: () => Navigator.pop(context)),
-                if (error != null)
-                  MiaoDesktopDialogButton(
-                      label: again, primary: true, onPressed: retry),
-              ])
-            : AlertDialog(title: Text(title), content: body, actions: [
-                if (!installing)
-                  TextButton(
-                      onPressed: () => Navigator.pop(context),
-                      child: Text(cancel)),
-                if (error != null)
-                  TextButton(onPressed: retry, child: Text(again)),
-              ]));
+        child: AlertDialog(title: Text(title), content: body, actions: [
+          if (!installing)
+            TextButton(
+                onPressed: () => Navigator.pop(context), child: Text(cancel)),
+          if (error != null) TextButton(onPressed: retry, child: Text(again)),
+        ]));
   }
 }

@@ -94,6 +94,7 @@ class MainActivity : FlutterActivity() {
             channelTag
         )
         initFlutterChannel(flutterMethodChannel!!)
+        AccountSessionStorage(this, flutterEngine.dartExecutor.binaryMessenger)
         AppUpdateInstaller(this, flutterEngine.dartExecutor.binaryMessenger)
         sessionMiniWindow = SessionMiniWindow(this, flutterEngine.dartExecutor.binaryMessenger)
         sessionPeripherals = SessionPeripherals(
