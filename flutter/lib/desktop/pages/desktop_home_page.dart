@@ -35,6 +35,8 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/apple_device_badge.dart';
 import '../../common/widgets/login.dart';
+import '../../common/widgets/account_devices.dart';
+import '../../models/miao_account.dart';
 import '../widgets/favorite_device_dialog.dart';
 import '../widgets/miaodesk_dialog.dart';
 import 'mac_workspace_style.dart';

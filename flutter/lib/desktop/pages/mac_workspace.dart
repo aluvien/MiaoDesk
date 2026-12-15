@@ -299,7 +299,6 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
 
   Widget _tools() => Container(
       key: _panel,
-      width: 169,
       height: 37,
       decoration: BoxDecoration(
           border: Border.all(color: const Color(0xffededed)),
@@ -312,15 +311,17 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
         type: MaterialType.transparency,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 2.5),
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
             // Restore when wireless display discovery and layout are connected.
             // macTool(Icons.filter_none_rounded, 'Wireless second screen', () => _popover(0)),
             macTool(Icons.notifications_none_rounded, 'Message center',
                 () => DesktopMessageCenter.open(context),
                 size: 21),
+            const SizedBox(width: 6),
             macTool(Icons.account_circle_outlined, 'Account',
                 bind.isDisableAccount() ? null : () => _popover(2),
                 size: 20),
+            const SizedBox(width: 6),
             macTool(Icons.menu_rounded, 'More', () => _popover(3), size: 20),
           ]))));
 
@@ -420,6 +421,16 @@ class _MacWorkspaceState extends State<_MacWorkspace> {
                                     Navigator.pop(dialog);
                                     loginDialog();
                                   }),
+                                if (user.isLogin)
+                                  ListenableBuilder(
+                                    listenable: miaoAccount,
+                                    builder: (_, __) => !miaoAccount.signedIn
+                                        ? const SizedBox.shrink()
+                                        : action('My devices', Icons.devices, () {
+                                            Navigator.push(context, MaterialPageRoute<void>(
+                                                builder: (_) => const AccountDevices()));
+                                          }),
+                                  ),
                                 // Restore when purchase history has a data source.
                                 // const Divider(),
                                 // action('Purchase history', Icons.receipt_long,

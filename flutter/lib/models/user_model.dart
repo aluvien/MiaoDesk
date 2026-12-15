@@ -10,6 +10,7 @@ import 'package:get/get.dart';
 import '../common.dart';
 import '../utils/http_service.dart' as http;
 import 'model.dart';
+import 'miao_account.dart';
 import 'platform_model.dart';
 
 bool refreshingUser = false;
@@ -54,13 +55,22 @@ class UserModel {
     if (bind.isDisableAccount()) return;
     networkError.value = '';
     networkErrorFromServer.value = false;
+    if (miaoAccount.signedIn) {
+      await miaoAccount.sync(userName.value);
+      return;
+    }
+    final currentApi = await bind.mainGetApiServer();
+    if (isMiaoAccountApi(currentApi) || isUnresolvedMiaoAccountApi(currentApi)) {
+      // Miao sessions are held in memory and must be established interactively.
+      return;
+    }
     final token = bind.mainGetLocalOption(key: 'access_token');
     if (token == '') {
       await updateOtherModels();
       return;
     }
     _updateLocalUserInfo();
-    final url = await bind.mainGetApiServer();
+    final url = currentApi;
     final body = {
       'id': await bind.mainGetMyId(),
       'uuid': await bind.mainGetUuid()
@@ -136,6 +146,7 @@ class UserModel {
   }
 
   Future<void> reset({bool resetOther = false}) async {
+    miaoAccount.clear();
     await bind.mainSetLocalOption(key: 'access_token', value: '');
     await bind.mainSetLocalOption(key: 'user_info', value: '');
     if (resetOther) {
@@ -161,6 +172,11 @@ class UserModel {
 
   // update ab and group status
   static Future<void> updateOtherModels() async {
+    if (miaoAccount.signedIn ||
+        isMiaoAccountApi(await bind.mainGetApiServer())) {
+      await miaoAccount.sync(gFFI.userModel.userName.value);
+      return;
+    }
     await Future.wait([
       gFFI.abModel.pullAb(force: ForcePullAb.listAndCurrent, quiet: false),
       gFFI.groupModel.pull()
@@ -170,7 +186,12 @@ class UserModel {
   Future<void> logOut({String? apiServer}) async {
     final tag = gFFI.dialogManager.showLoading(translate('Waiting'));
     try {
+      if (miaoAccount.signedIn) {
+        await miaoAccount.signOut();
+        return;
+      }
       final url = apiServer ?? await bind.mainGetApiServer();
+      if (isMiaoAccountApi(url) || isUnresolvedMiaoAccountApi(url)) return;
       final authHeaders = getHttpHeaders();
       authHeaders['Content-Type'] = "application/json";
       await http
@@ -192,8 +213,14 @@ class UserModel {
   /// throw [RequestException]
   Future<Map<String, dynamic>> requestLogin(LoginRequest loginRequest) async {
     final url = await bind.mainGetApiServer();
-    final resp = await http.post(Uri.parse('$url/api/login'),
-        body: jsonEncode(loginRequest.toJson()));
+    final origin = miaoAccountOrigin(url);
+    if (isUnresolvedMiaoAccountApi(url)) {
+      throw RequestException(400, 'HTTPS required');
+    }
+    final resp = origin != null
+        ? await miaoRequest(origin, '/api/login', loginRequest.toJson())
+        : await http.post(Uri.parse('$url/api/login'),
+            body: jsonEncode(loginRequest.toJson()));
 
     final Map<String, dynamic> body;
     try {
@@ -213,6 +240,17 @@ class UserModel {
       throw RequestException(0, body['error']);
     }
 
+    body.remove('_miao_account_origin');
+    if (origin != null) {
+      final user = body['user'];
+      final token = body['access_token'];
+      if (body['type'] != HttpType.kAuthResTypeToken ||
+          user is! Map || user['name'] is! String ||
+          (user['name'] as String).isEmpty || token is! String || token.isEmpty) {
+        throw RequestException(502, 'Invalid account response');
+      }
+      body['_miao_account_origin'] = origin;
+    }
     return body;
   }
 
@@ -228,7 +266,23 @@ class UserModel {
     final isLogInDone = loginResponse.type == HttpType.kAuthResTypeToken &&
         loginResponse.access_token != null;
     if (isLogInDone && loginResponse.user != null) {
-      _parseAndUpdateUser(loginResponse.user!);
+      miaoAccount.clear();
+      final origin = body['_miao_account_origin'] as String?;
+      if (origin == null) {
+        _parseAndUpdateUser(loginResponse.user!);
+      } else {
+        final user = loginResponse.user!;
+        userName.value = user.name;
+        displayName.value = user.displayName;
+        avatar.value = user.avatar;
+        isAdmin.value = false;
+        bind.mainSetLocalOption(key: 'access_token', value: '');
+        bind.mainSetLocalOption(key: 'user_info', value: '');
+        miaoAccount.signIn(origin, loginResponse.access_token!, user.name, () {
+          reset();
+        });
+        miaoAccount.sync(user.name);
+      }
     }
 
     return loginResponse;
@@ -239,7 +293,7 @@ class UserModel {
   /// successful response contains no third-party login options.
   static Future<List<dynamic>> queryOidcLoginOptions() async {
     final url = await bind.mainGetApiServer();
-    if (url.trim().isEmpty) return [];
+    if (url.trim().isEmpty || isMiaoAccountApi(url)) return [];
     final resp = await http.get(Uri.parse('$url/api/login-options'));
     const successStatusCodeStart = 200;
     const successStatusCodeEnd = 300;

@@ -3,6 +3,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_hbb/consts.dart';
 import 'package:http/http.dart' as http;
 import '../models/platform_model.dart';
+import '../models/miao_account.dart';
 import 'package:flutter_hbb/common.dart';
 export 'package:http/http.dart' show Response;
 
@@ -18,7 +19,9 @@ class HttpService {
     headers ??= {'Content-Type': 'application/json'};
 
     // Use Rust HTTP implementation for non-web platforms for consistency.
-    var useFlutterHttp = (isWeb || kIsWeb);
+    // Account credentials must never use the core's raw TCP fallback.
+    var useFlutterHttp = isWeb || kIsWeb ||
+        (url.scheme == 'https' && isMiaoAccountApi(url.origin));
     if (!useFlutterHttp) {
       final enableFlutterHttpOnRust =
           mainGetLocalBoolOptionSync(kOptionEnableFlutterHttpOnRust);

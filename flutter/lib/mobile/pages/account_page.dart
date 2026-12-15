@@ -6,6 +6,8 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
+import '../../common/widgets/account_devices.dart';
+import '../../models/miao_account.dart';
 import '../../models/platform_model.dart';
 import '../widgets/ios_workspace_style.dart';
 import 'received_files_page.dart';
@@ -319,6 +321,21 @@ class _IosAccountIdentity extends StatelessWidget {
             subtitle: Text(name),
           ),
           const Divider(height: 1),
+          ListenableBuilder(
+            listenable: miaoAccount,
+            builder: (_, __) => !miaoAccount.signedIn
+                ? const SizedBox.shrink()
+                : ListTile(
+                    leading: const Icon(Icons.devices),
+                    title: Text(translate('My devices')),
+                    onTap: () {
+                      Navigator.pop(sheet);
+                      Navigator.push(
+                          context,
+                          MaterialPageRoute<void>(
+                              builder: (_) => const AccountDevices()));
+                    }),
+          ),
           ListTile(
             leading: const Icon(Icons.logout),
             title: Text(translate('Logout')),

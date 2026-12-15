@@ -1,3 +1,4 @@
+import '../../models/miao_account.dart';
 import 'dart:async';
 import 'dart:convert';
 
@@ -784,7 +785,8 @@ Future<bool?> _openLoginDialog() async {
       switch (resp.type) {
         case HttpType.kAuthResTypeToken:
           if (resp.access_token != null) {
-            if (storeIfAccessToken) {
+            if (storeIfAccessToken &&
+                !miaoAccount.ownsToken(resp.access_token)) {
               await bind.mainSetLocalOption(
                   key: 'access_token', value: resp.access_token!);
               await bind.mainSetLocalOption(
