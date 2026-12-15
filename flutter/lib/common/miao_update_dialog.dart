@@ -99,8 +99,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     Directory? dir;
     try {
       if (verified == null) {
-        dir = await (await getTemporaryDirectory())
-            .createTemp('miaodesk-update-');
+        final cache = await getTemporaryDirectory();
+        dir = await cache.createTemp('miaodesk-update-');
         if (!mounted || cancelled) return;
         final file = File('${dir.path}/${release.download.pathSegments.last}');
         await downloadMiaoPackage(
@@ -109,12 +109,13 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           if (mounted &&
               !cancelled &&
               (received == 0 ||
+                  bytes < received ||
                   bytes == 0 ||
                   bytes == release.size ||
                   bytes - received >= (release.size ~/ 500).clamp(1, 16384))) {
             setState(() => received = bytes);
           }
-        }, assetId: release.assetId);
+        }, assetId: release.assetId, cache: cache, cancelled: () => cancelled || !mounted);
         if (!mounted ||
             cancelled ||
             (!_desktop && ModalRoute.of(context)?.isCurrent != true)) return;
@@ -210,7 +211,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final waiting = received == 0 && !installing && error == null;
     final connecting = zh ? '正在连接下载服务器…' : 'Connecting to download server…';
     final manual = TextButton(
-        onPressed: () => _open(context, r.download),
+        onPressed: () => _manualDownload(context, r.download),
         child: Text(zh ? '手动下载' : 'Manual download'));
     final title = 'MiaoDesk ${r.label}';
     String mb(int bytes) => (bytes / 1048576).toStringAsFixed(1);

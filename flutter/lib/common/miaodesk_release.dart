@@ -236,17 +236,48 @@ Future<MiaoRelease?> _query([PackageInfo? installed]) async {
               .contains('arm64-v8a'))) {
     throw const FormatException('No matching installer for this architecture');
   }
-  final response = await http.get(Uri.parse(_api), headers: {
-    'Accept': 'application/vnd.github+json',
-    'User-Agent': 'MiaoDesk/${info.version}',
-  }).timeout(const Duration(seconds: 12));
-  if (response.statusCode != 200) {
-    throw HttpException('HTTP ${response.statusCode}');
+  for (final endpoint in [if (miaoMirror.isNotEmpty) '$miaoMirror/latest.json', _api]) {
+    final client = http.Client();
+    try {
+      final request = http.Request('GET', Uri.parse(endpoint))..followRedirects = false;
+      request.headers['User-Agent'] = 'MiaoDesk/${info.version}';
+      final response = await client.send(request).then(http.Response.fromStream)
+          .timeout(Duration(seconds: endpoint == _api ? 12 : 4));
+      if (response.statusCode != 200) throw HttpException('HTTP ${response.statusCode}');
+      final data = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      if (data['draft'] != false || data['prerelease'] != false) {
+        throw const FormatException('Not a release');
+      }
+      return MiaoRelease.newer(data, intelMac ? 'macos_x64' : Platform.operatingSystem,
+          info.version, info.buildNumber);
+    } catch (_) {
+      if (endpoint == _api) rethrow;
+    } finally {
+      client.close();
+    }
   }
-  final data =
-      jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
-  return MiaoRelease.newer(
-      data, intelMac ? 'macos_x64' : Platform.operatingSystem, info.version, info.buildNumber);
+  return null;
+}
+
+Future<void> _manualDownload(BuildContext context, Uri github) async {
+  final mirror = miaoMirrorFor(github);
+  if (mirror != null) {
+    final client = http.Client();
+    try {
+      final request = http.Request('HEAD', mirror)..followRedirects = false;
+      final response = await client.send(request).timeout(const Duration(seconds: 3));
+      await response.stream.listen(null).cancel();
+      if (response.statusCode == 200 && (response.contentLength ?? 0) > 0) {
+        if (context.mounted) await _open(context, mirror);
+        return;
+      }
+    } catch (_) {
+      debugPrint('Mirror unavailable, opening GitHub');
+    } finally {
+      client.close();
+    }
+  }
+  if (context.mounted) await _open(context, github);
 }
 
 typedef _DesktopCheck = ({String current, MiaoRelease? update});
@@ -342,7 +373,7 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
   );
   if (!context.mounted) return;
   if (choice is MiaoRelease) await _installUpdate(context, choice);
-  if (choice is Uri) await _open(context, choice);
+  if (choice is Uri) await _manualDownload(context, choice);
 }
 
 Future<void> checkMiaoDeskUpdate(BuildContext context,
@@ -402,7 +433,7 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
         if (update != null)
           _button(c, zh ? '手动下载' : 'Manual download', () {
             Navigator.pop(c, false);
-            _open(context, update.download);
+            _manualDownload(context, update.download);
           }),
         if (failed || update != null)
           _button(c, failed ? 'GitHub' : (zh ? '下载更新' : 'Download update'),

@@ -59,4 +59,55 @@ void main() {
           throwsFormatException);
     }
   });
+  final payload = List.generate(262147, (i) => i % 251);
+  final digest = sha256.convert(payload).toString();
+  test('four ranges resume saved bytes after interruption', () async {
+    final starts = <int>[];
+    var offline = true;
+    final client = MockClient((r) async {
+      final range = r.headers['range']!.substring(6).split('-').map(int.parse);
+      final start = range.first, end = range.last;
+      starts.add(start);
+      if (offline && start == 0) throw const SocketException('offline');
+      return http.Response.bytes(payload.sublist(start, end + 1), 206,
+          headers: {'content-range': 'bytes $start-$end/${payload.length}'});
+    });
+    final progress = <int>[];
+    await expectLater(
+        downloadMiaoPackage(
+            client, url, file, payload.length, digest, progress.add),
+        throwsA(isA<SocketException>()));
+    expect(starts.length, 4);
+    starts.clear();
+    offline = false;
+    await downloadMiaoPackage(
+        client, url, file, payload.length, digest, progress.add);
+    expect(starts, [0]);
+    expect(progress.last, payload.length);
+    expect(await file.readAsBytes(), payload);
+  });
+
+  test('ignoring Range restarts as one verified full request', () async {
+    var full = 0;
+    await downloadMiaoPackage(MockClient((r) async {
+      if (!r.headers.containsKey('range')) full++;
+      return http.Response.bytes(payload, 200);
+    }), url, file, payload.length, digest, (_) {});
+    expect(full, 1);
+    expect(await file.readAsBytes(), payload);
+  });
+
+  test('invalid range offsets never produce an installer', () async {
+    await expectLater(
+        downloadMiaoPackage(
+            MockClient((r) async => http.Response.bytes(bytes, 206,
+                headers: {'content-range': 'bytes 0-3/4'})),
+            url,
+            file,
+            payload.length,
+            digest,
+            (_) {}),
+        throwsFormatException);
+    expect(await file.exists(), isFalse);
+  });
 }
