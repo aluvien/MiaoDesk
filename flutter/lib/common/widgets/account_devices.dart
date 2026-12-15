@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 
 import '../../common.dart';
+import '../formatter/id_formatter.dart';
 import '../../models/miao_account.dart';
 import '../../models/platform_model.dart';
 import '../../mobile/favorite_devices.dart';
@@ -17,16 +18,14 @@ class AccountDevices extends StatefulWidget {
 class _AccountDevicesState extends State<AccountDevices>
     with WidgetsBindingObserver {
   String get owner => gFFI.userModel.userName.value;
-  String local = '';
+  String get local => trimID(gFFI.serverModel.serverId.text);
+  final int _generation = miaoAccount.generation;
   bool get zh => Localizations.localeOf(context).languageCode == 'zh';
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    bind.mainGetMyId().then((id) {
-      if (mounted) setState(() => local = id);
-    });
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) miaoAccount.sync(owner);
     });
@@ -96,10 +95,10 @@ class _AccountDevicesState extends State<AccountDevices>
         saved == true &&
         original == owner &&
         generation == miaoAccount.generation) {
-      if (target == local ||
-          !RegExp(r'^[a-zA-Z0-9_-]{1,32}$').hasMatch(target)) {
-        showToast(
-            translate(target == local ? 'Local device ID' : 'Invalid ID'));
+      final here = target == local ||
+          target == miaoAccount.directoryFor(original)?.currentDeviceId;
+      if (here || !RegExp(r'^[a-zA-Z0-9_-]{1,32}$').hasMatch(target)) {
+        showToast(translate(here ? 'Local device ID' : 'Invalid ID'));
       } else {
         await miaoAccount.sync(original, id: target, alias: name);
       }
@@ -135,20 +134,19 @@ class _AccountDevicesState extends State<AccountDevices>
 
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
-        animation: miaoAccount,
+        animation: Listenable.merge([miaoAccount, gFFI.serverModel.serverId]),
         builder: (context, _) {
-          final data = miaoAccount.directory;
-          if (!miaoAccount.signedIn || owner.isEmpty ||
-              (data != null && data.owner != owner)) {
+          final data = miaoAccount.directoryFor(owner);
+          if (!miaoAccount.signedIn || _generation != miaoAccount.generation) {
             return Scaffold(
-              appBar: AppBar(title: Text(translate('My devices'))),
+              appBar: AppBar(title: Text(translate('Manage devices'))),
               body: Center(child: Text(zh ? '请重新登录' : 'Please sign in again')),
             );
           }
           Widget row(Map<String, dynamic> item, bool favorite) {
             final id = item['id'] as String;
             final name = item[favorite ? 'alias' : 'name'] as String;
-            final here = id == local;
+            final here = id == local || id == data?.currentDeviceId;
             final starred = data!.favorites.any((e) => e['id'] == id);
             return ListTile(
               leading: Icon(favorite ? Icons.star : Icons.devices),
@@ -158,7 +156,9 @@ class _AccountDevicesState extends State<AccountDevices>
                 id,
                 if (here) translate('Local device ID')
               ].join(' · ')),
-              onTap: here || local.isEmpty ? null : () => connect(context, id),
+              onTap: here || !data.knowsCurrentDevice(local)
+                  ? null
+                  : () => connect(context, id),
               trailing: miaoAccount.busy || (here && !favorite)
                   ? null
                   : Row(mainAxisSize: MainAxisSize.min, children: [
@@ -179,8 +179,11 @@ class _AccountDevicesState extends State<AccountDevices>
             );
           }
 
+          final online = miaoAccount.failed
+              ? const <Map<String, dynamic>>[]
+              : data?.onlineDevices(owner, local) ?? const [];
           return Scaffold(
-            appBar: AppBar(title: Text(translate('My devices')), actions: [
+            appBar: AppBar(title: Text(translate('Manage devices')), actions: [
               IconButton(
                   icon: const Icon(Icons.refresh),
                   onPressed:
@@ -201,11 +204,13 @@ class _AccountDevicesState extends State<AccountDevices>
                         ? '同步失败，请重试或重新登录'
                         : 'Sync failed. Retry or sign in again.')),
               if (data != null) ...[
-                ListTile(
-                    title: Text(zh ? '已登录设备' : 'Signed-in devices'),
-                    subtitle: Text(data.owner)),
-                for (final entry in data.devices) row(entry, false),
-                const Divider(),
+                if (online.isNotEmpty) ...[
+                  ListTile(
+                      title: Text(
+                          '${translate('Online devices')} (${online.length})')),
+                  for (final entry in online) row(entry, false),
+                  const Divider(),
+                ],
                 ListTile(
                     title: Text(zh ? '账号收藏' : 'Account favorites'),
                     trailing: IconButton(

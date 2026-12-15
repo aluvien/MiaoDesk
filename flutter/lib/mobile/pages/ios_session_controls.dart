@@ -256,6 +256,36 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
       const EventChannel('me.aluvien.miaodesk/session-peripherals')
           .receiveBroadcastStream();
   bool? _initialLandscape;
+  static const _audio = MethodChannel('me.aluvien.miaodesk/session-audio');
+  Timer? _audioPoll;
+  bool _rendered = false;
+  bool? _outputAvailable;
+
+  Future<void> _checkOutput() async {
+    _audioPoll?.cancel();
+    if (!mounted || panel != root || gFFI.closed) return;
+    final session = sid;
+    bool? available;
+    try {
+      available = await (isIOS ? _audio : _window)
+          .invokeMethod<bool>('outputAvailable');
+    } on PlatformException {
+      available = false;
+    } on MissingPluginException {
+      available = false;
+    }
+    if (!mounted || panel != root || gFFI.closed || sid != session) return;
+    final rendered = option('mobile-audio-rendered');
+    if (_rendered != rendered || _outputAvailable != available) {
+      setState(() {
+        _rendered = rendered;
+        _outputAvailable = available;
+      });
+    }
+    _audioPoll?.cancel();
+    _audioPoll = Timer(const Duration(seconds: 1), _checkOutput);
+  }
+
   static const root = 'Operations';
   static const _quickGap = 9.0;
 
@@ -297,6 +327,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     if (isAndroid) _window.setMethodCallHandler(null);
+    _audioPoll?.cancel();
     _toolbarReadiness.dispose();
     autoHideTimer?.cancel();
     scroll.dispose();
@@ -430,6 +461,10 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
       hideBar = false;
     });
     _scheduleHide();
+    if (name == root) {
+      _rendered = false;
+      _checkOutput();
+    }
     if (name == 'Security') _readAutoLogin();
     if (name == 'Picture quality') _readQuality();
     if (name == 'Advanced settings') _readAdvanced();
@@ -1211,7 +1246,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   }
 
   Widget _quick(String label, IconData icon, VoidCallback? tap,
-      {bool active = false, String? disabledMessage}) {
+      {bool active = false, String? disabledMessage, double width = 84}) {
     final color = tap == null ? _disabled : _ink;
     return Padding(
         padding: const EdgeInsetsDirectional.only(end: _quickGap),
@@ -1231,17 +1266,19 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     child: InkWell(
                         onTap: tap,
                         child: SizedBox(
-                            width: 84,
+                            width: width,
                             child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
                                   SessionMenuIcon(icon, color: color, size: 20),
                                   const SizedBox(height: 6),
-                                  Text(translate(label),
+                                  SizedBox(
+                                    height: 30,
+                                    child: Text(translate(label),
                                       textAlign: TextAlign.center,
                                       maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 12, color: color)),
+                                      style: TextStyle(fontSize: 12, color: color))),
                                 ])))))));
   }
 
@@ -1391,7 +1428,8 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
     const gap = SizedBox(height: 12);
     switch (panel) {
       case root:
-        final soundOn = audio && !option('disable-audio');
+        final requested = audio && !option('disable-audio');
+        final soundOn = requested && _rendered && _outputAvailable == true;
         final viewRestriction = _viewOnlyRestriction;
         final showSwitch = quickDisplay && displayAllowed;
         final restriction = showSwitch ? _switchRestriction : null;
@@ -1413,38 +1451,37 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     ]))),
           SizedBox(
               height: 84,
-              child: ListView(
+              child: LayoutBuilder(builder: (context, constraints) {
+                final quickWidth = (constraints.maxWidth - 30 + _quickGap) / 4 - _quickGap;
+                return ListView(
                 scrollDirection: Axis.horizontal,
                 // The final tile already includes the gap between actions.
                 padding: const EdgeInsetsDirectional.only(
                     start: 15, end: 15 - _quickGap),
                 children: [
                 _quick('Exit remote control', Icons.exit_to_app_rounded,
-                    remote._requestDisconnect),
+                    remote._requestDisconnect, width: quickWidth),
                 _quick('Rotate screen', Icons.screen_rotation_outlined,
                     () async {
                   final landscape = MediaQuery.orientationOf(context) ==
                       Orientation.landscape;
                   _initialLandscape ??= landscape;
                   await _setOrientation(!landscape);
-                }),
-                if (showSwitch)
-                  _quick('Quickly switch screens', Icons.switch_video_outlined,
-                      restriction == null ? _switchDisplay : null,
-                      disabledMessage: pi.displays.length == 1
-                          ? '${translate("Display screen")} × 1 · ${translate("Not available")}'
-                          : restriction == null ? null : translate(restriction)),
+                }, active: _initialLandscape != null &&
+                    (MediaQuery.orientationOf(context) == Orientation.landscape) != _initialLandscape,
+                    width: quickWidth),
                 _quick('Sound',
-                    soundOn ? Icons.volume_up_rounded : Icons.volume_off_rounded,
+                    requested ? Icons.volume_up_rounded : Icons.volume_off_rounded,
                     audio
                         ? () {
                             if (model.permissions['audio'] != false) {
+                              _rendered = false;
                               toggle('disable-audio');
                             }
                           }
                         : null,
                     disabledMessage: audio ? null : permissionOff('Enable audio'),
-                    active: soundOn),
+                    active: soundOn, width: quickWidth),
                 _quick('View only', Icons.visibility_outlined,
                     viewRestriction == null
                         ? () {
@@ -1454,16 +1491,37 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                           }
                         : null,
                     disabledMessage: viewRestriction,
-                    active: widget.watching),
+                    active: widget.watching, width: quickWidth),
+                if (showSwitch)
+                  _quick('Quickly switch screens', Icons.switch_video_outlined,
+                      restriction == null ? _switchDisplay : null,
+                      width: quickWidth,
+                      disabledMessage: pi.displays.length == 1
+                          ? '${translate("Display screen")} × 1 · ${translate("Not available")}'
+                          : restriction == null ? null : translate(restriction)),
                 // Restore when iOS implements picture in picture.
                 if (isAndroid)
                   _quick('Mini window', Icons.picture_in_picture_alt,
                     _miniAvailable ? _enterMiniWindow : null,
-                    disabledMessage: isAndroid ? translate('Not available') : null),
+                    disabledMessage: isAndroid ? translate('Not available') : null,
+                    width: quickWidth),
                 // Restore when mobile fullscreen switching is implemented.
                 // _quick('Full-screen window', Icons.open_in_full, null),
-              ])),
+              ]);
+              })),
           for (final item in [
+            if (!audio)
+              Text(permissionOff('Enable audio'),
+                  style: const TextStyle(fontSize: 12, color: _secondary)),
+            if (requested && !soundOn)
+              Padding(
+                  padding: const EdgeInsets.only(top: 6),
+                  child: Text(_outputAvailable == false
+                      ? (_chinese ? '手机无可用声音输出，请检查媒体音量和耳机。'
+                          : 'Check media volume and audio output on this phone.')
+                      : (_chinese ? '声音已请求，尚未检测到播放。请检查远端播放和录屏权限。'
+                          : 'Waiting for audio. Check remote playback and capture permission.'),
+                      style: const TextStyle(fontSize: 12, color: _secondary))),
             if (isAndroid) _recordingAction(),
             Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),

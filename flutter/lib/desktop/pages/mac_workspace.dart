@@ -177,13 +177,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             child: LayoutBuilder(builder: (context, box) {
               final narrow = box.maxWidth < 850;
               final tight = box.maxWidth < 730;
+              final deviceGutter = narrow ? 18.0 : 40.0;
+              final sidebarWidth = tight ? 155.0 : narrow ? 199.0 : 239.0;
+              final scaledSidebar = sidebarWidth +
+                  ((MediaQuery.textScalerOf(context).scale(14) - 14) * 4.5)
+                      .clamp(0.0, 44.0);
               return Row(children: [
                 Container(
-                    width: tight
-                        ? 155
-                        : narrow
-                            ? 199
-                            : 239,
+                    width: scaledSidebar.clamp(0.0, box.maxWidth * .46).toDouble(),
                     color: const Color(0xfff8f8f8),
                     child: Column(children: [
                       _drag(const SizedBox(height: 52, width: double.infinity)),
@@ -215,14 +216,19 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       decoration: const BoxDecoration(
                           border: Border(
                               bottom: BorderSide(color: macLine, width: .6))),
-                      padding:
-                          EdgeInsets.only(left: narrow ? 18 : 32, right: 8),
+                      padding: EdgeInsets.only(
+                          left: page == HomeDestination.devices
+                              ? deviceGutter
+                              : narrow ? 18 : 32,
+                          right: 8),
                       child: Row(children: [
                         Expanded(
                             child: _drag(Row(children: [
                           Flexible(
-                              child: macLabel(title,
-                                  weight: FontWeight.w600, size: 15)),
+                              child: Text(translate(title),
+                                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(fontSize: 15,
+                                      fontWeight: FontWeight.w600))),
                           if (page == HomeDestination.devices)
                             macTool(Icons.tune, 'Manage devices',
                                 () => _go(HomeDestination.manage),
@@ -263,11 +269,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                               builder: (context, _) => ListView(
                                       key: ValueKey(page),
                                       padding: EdgeInsets.fromLTRB(
-                                          narrow ? 18 : 40,
+                                          deviceGutter,
                                           page == HomeDestination.favorites
                                               ? 14
                                               : 24,
-                                          narrow ? 18 : 40,
+                                          deviceGutter,
                                           28),
                                       children: [
                                         if (page == HomeDestination.assist)
@@ -293,13 +299,18 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       InkWell(
           borderRadius: BorderRadius.circular(5),
           onTap: onTap,
-          child: SizedBox(
-              height: 36,
+          child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 36),
               child: Row(children: [
                 const SizedBox(width: 8),
                 Icon(icon, size: 18, color: const Color(0xff30343b)),
                 const SizedBox(width: 7),
-                Expanded(child: macLabel(title, size: 13.5, weight: FontWeight.w500)),
+                Expanded(
+                  child: Text(translate(title),
+                      maxLines: 2, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 13.5,
+                          fontWeight: FontWeight.w500)),
+                ),
                 Icon(
                     expanded
                         ? Icons.keyboard_arrow_up
@@ -309,14 +320,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               ])));
 
   Widget _item(HomeDestination name, bool tight) => Container(
-      height: 34,
       margin: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
           color: page == name ? const Color(0xffdfdfdf) : Colors.transparent,
           borderRadius: BorderRadius.circular(5),
           child: InkWell(
               onTap: () => _go(name),
-              child: Row(children: [
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 34),
+                child: Row(children: [
                 SizedBox(width: tight ? 20 : 35),
                 if (name == HomeDestination.devices)
                   SizedBox.square(
@@ -345,8 +357,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   const Icon(Icons.connected_tv_rounded,
                       color: macBlue, size: 20),
                 const SizedBox(width: 8),
-                macLabel(DesktopWorkspace.titles[name]!),
-              ]))));
+                Expanded(
+                  child: Text(translate(DesktopWorkspace.titles[name]!),
+                      maxLines: 2, overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 14)),
+                ),
+                const SizedBox(width: 8),
+              ])))));
 
   Widget _tools() => Container(
       key: _panel,
@@ -386,7 +403,18 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           onPressed: bind.isDisableAccount()
                               ? null
                               : () => workspaceSensitiveAction(() {
-                                    if (mounted) _popover(2);
+                                    if (!mounted) return;
+                                    final user = gFFI.userModel;
+                                    if (user.isLogin) {
+                                      showAccountDetails(
+                                        context,
+                                        maskedAccount(user.displayNameOrUserName),
+                                        onLogout: () => workspaceSensitiveAction(
+                                            logOutConfirmDialog),
+                                      );
+                                    } else {
+                                      _popover(2);
+                                    }
                                   }),
                           icon: signedIn
                               ? _avatar(11)
@@ -561,6 +589,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       trimID(gFFI.serverModel.serverId.text),
       favorites: favorites);
 
+  List<Peer> _onlineDevices() {
+    final owner = gFFI.userModel.userName.value;
+    return onlineAccountPeers(
+        miaoAccount.failed ? null : miaoAccount.directoryFor(owner),
+        owner,
+        gFFI.serverModel.serverId.text);
+  }
+
   List<Widget> _devices() {
     final cloud = miaoAccount.signedIn;
     final zh = translate('Login') == '登录';
@@ -621,16 +657,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       macLabel('No favorite devices', color: Colors.black45))),
       ];
     }
-    final online = miaoAccount.directory?.devices
-        .where((row) => row['online'] == true)
-        .map((row) => row['id']).toSet() ?? {};
-    final peers = miaoAccount.signedIn
-        ? _directory().where((peer) => online.contains(peer.id)).toList()
-        : <Peer>[];
-    bool mobile(Peer p) =>
-        [kPeerPlatformAndroid, 'iOS', 'iPadOS'].contains(p.platform);
-    final computer = peers.where((p) => !mobile(p)).toList();
-    final phone = peers.where(mobile).toList();
+    final peers = _onlineDevices();
+    final computer = peers.where((p) => !isMobileAccountPeer(p)).toList();
+    final phone = peers.where(isMobileAccountPeer).toList();
     Widget group(String title, int count, bool expanded, VoidCallback tap) =>
         InkWell(
             onTap: tap,
@@ -644,7 +673,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           : Icons.chevron_right,
                       size: 19),
                   const SizedBox(width: 7),
-                  macLabel(title, weight: FontWeight.w600),
+                  Flexible(
+                    child: Text(translate(title),
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600)),
+                  ),
                   Text(' $count',
                       style:
                           const TextStyle(color: Colors.black54, fontSize: 14)),
@@ -675,10 +708,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             padding: const EdgeInsets.all(14)),
         const SizedBox(height: 16)
       ],
-      group('Computers', computer.length, computers,
-          () => setState(() => computers = !computers)),
-      if (computers) ...[
-        for (final peer in computer) _device(peer)
+      if (computer.isNotEmpty) ...[
+        group('Computers', computer.length, computers,
+            () => setState(() => computers = !computers)),
+        if (computers)
+          for (final peer in computer) _device(peer),
       ],
       if (phone.isNotEmpty) ...[
         group('Phones and tablets', phone.length, phones,
@@ -766,26 +800,40 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                     return;
                   }
                   showMiaoDesktopDialog<void>(context,
-                      builder: (dialog) => MiaoDesktopDialog(
-                              title: name,
-                              content: SelectableText([
-                                if (peer.platform.isNotEmpty) peer.platform,
-                                peer.id,
-                              ].join(' · ')),
-                              actions: [
-                                MiaoDesktopDialogButton(
-                                    label: translate('Close'),
-                                    onPressed: () => Navigator.pop(dialog)),
-                                MiaoDesktopDialogButton(
-                                    label: translate('Connect'),
-                                    primary: true,
-                                    onPressed: () {
-                                      Navigator.pop(dialog);
-                                      _connect(peer.id);
-                                    }),
-                              ]));
+                      builder: (dialog) => ListenableBuilder(
+                          listenable: Listenable.merge([
+                            miaoAccount, gFFI.serverModel.serverId,
+                          ]),
+                          builder: (_, __) {
+                            final current = generation == miaoAccount.generation
+                                ? _onlineDevices().where((p) => p.id == peer.id).firstOrNull
+                                : null;
+                            return MiaoDesktopDialog(
+                                title: current == null
+                                    ? translate('Device not found')
+                                    : _name(current),
+                                content: current == null
+                                    ? const SizedBox.shrink()
+                                    : SelectableText([
+                                        if (current.platform.isNotEmpty) current.platform,
+                                        current.id,
+                                      ].join(' · ')),
+                                actions: [
+                                  MiaoDesktopDialogButton(
+                                      label: translate('Close'),
+                                      onPressed: () => Navigator.pop(dialog)),
+                                  if (current != null)
+                                    MiaoDesktopDialogButton(
+                                        label: translate('Connect'),
+                                        primary: true,
+                                        onPressed: () {
+                                          Navigator.pop(dialog);
+                                          _connect(current.id);
+                                        }),
+                                ]);
+                          }));
                 }),
-                const SizedBox(width: 38),
+                const SizedBox(width: 15),
               ]
             ]))));
   }

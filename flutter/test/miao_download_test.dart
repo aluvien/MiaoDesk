@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -31,6 +32,19 @@ void main() {
     expect(progress.last, 4);
     expect(await file.readAsBytes(), bytes);
   });
+  test('uses the official asset endpoint if the direct link times out',
+      () async {
+    final client = MockClient((request) async {
+      if (request.url == url) throw TimeoutException('connect');
+      expect(request.url.toString(),
+          'https://api.github.com/repos/aluvien/MiaoDesk/releases/assets/42');
+      expect(request.headers['Accept'], 'application/octet-stream');
+      return http.Response.bytes(bytes, 200);
+    });
+    await downloadMiaoPackage(client, url, file, 4, hash, (_) {}, assetId: 42);
+    expect(await file.readAsBytes(), bytes);
+  });
+
   test('rejects truncation, tampering and external redirects', () async {
     for (final response in [
       http.Response.bytes([1, 2], 200),
@@ -40,7 +54,8 @@ void main() {
     ]) {
       await expectLater(
           downloadMiaoPackage(
-              MockClient((_) async => response), url, file, 4, hash, (_) {}),
+              MockClient((_) async => response), url, file, 4, hash, (_) {},
+              assetId: 42),
           throwsFormatException);
     }
   });

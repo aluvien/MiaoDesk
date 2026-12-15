@@ -13,23 +13,36 @@ List<Peer> accountPeers(AccountDirectory? data, String owner, String local,
   return [
     for (final row in favorites ? data.favorites : data.devices)
       if (row['id'] is String && seen.add(row['id']))
-        Peer.fromJson({
-          'id': row['id'],
-          'hostname': devices[row['id']]?['name'],
-          'alias': row['alias'],
-          'platform': switch (
-              (devices[row['id']]?['os'] ?? '').toString().toLowerCase()) {
-            'ios' => 'iOS',
-            'ipados' => 'iPadOS',
-            'android' => kPeerPlatformAndroid,
-            'macos' || 'mac os' || 'darwin' => kPeerPlatformMacOS,
-            'windows' => kPeerPlatformWindows,
-            'linux' => kPeerPlatformLinux,
-            _ => '',
-          },
-        }),
+        _accountPeer(row, devices[row['id']]),
   ];
 }
+
+List<Peer> onlineAccountPeers(
+    AccountDirectory? data, String owner, String local) {
+  return [
+    for (final device in data?.onlineDevices(owner, local) ?? const [])
+      _accountPeer(device, device)..online = true,
+  ];
+}
+
+bool isMobileAccountPeer(Peer peer) =>
+    const [kPeerPlatformAndroid, 'iOS', 'iPadOS'].contains(peer.platform);
+
+Peer _accountPeer(Map<String, dynamic> row, Map<String, dynamic>? device) =>
+    Peer.fromJson({
+      'id': row['id'],
+      'hostname': device?['name'],
+      'alias': row['alias'],
+      'platform': switch ((device?['os'] ?? '').toString().toLowerCase()) {
+        'ios' => 'iOS',
+        'ipados' => 'iPadOS',
+        'android' => kPeerPlatformAndroid,
+        'macos' || 'mac os' || 'darwin' => kPeerPlatformMacOS,
+        'windows' => kPeerPlatformWindows,
+        'linux' => kPeerPlatformLinux,
+        _ => '',
+      },
+    });
 
 List<Peer> partnerHistory(Iterable<Peer> recent, String local) {
   final seen = {local, ''};

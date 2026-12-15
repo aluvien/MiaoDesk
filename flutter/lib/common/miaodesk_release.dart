@@ -83,7 +83,9 @@ class MiaoRelease {
   final String digest;
   final String version;
   final String signature;
-  const MiaoRelease(this.label, this.download, this.size, this.digest, this.version, this.signature);
+  final int? assetId;
+  const MiaoRelease(this.label, this.download, this.size, this.digest,
+      this.version, this.signature, {this.assetId});
 
   static MiaoRelease? newer(Map<String, dynamic> data, String platform,
       String currentVersion, String buildNumber) {
@@ -122,7 +124,8 @@ class MiaoRelease {
     }
     return MiaoRelease(
         '${available.take(3).join('.')} (${available.last})', Uri.parse(url),
-        asset['size'] as int, digest.substring(7), available.join('.'), signature);
+        asset['size'] as int, digest.substring(7), available.join('.'), signature,
+        assetId: asset['id'] as int?);
   }
 }
 
@@ -323,6 +326,10 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
               _close(c, autofocus: update == null),
               if (update != null)
                 MiaoDesktopDialogButton(
+                    label: zh ? '手动下载' : 'Manual download',
+                    onPressed: () => Navigator.pop(c, update.download)),
+              if (update != null)
+                MiaoDesktopDialogButton(
                     label: zh ? '下载更新' : 'Download update',
                     primary: true,
                     autofocus: true,
@@ -392,6 +399,11 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
       content: Text(message),
       actions: [
         _button(c, zh ? '关闭' : 'Close', () => Navigator.pop(c, false)),
+        if (update != null)
+          _button(c, zh ? '手动下载' : 'Manual download', () {
+            Navigator.pop(c, false);
+            _open(context, update.download);
+          }),
         if (failed || update != null)
           _button(c, failed ? 'GitHub' : (zh ? '下载更新' : 'Download update'),
               () => Navigator.pop(c, true)),

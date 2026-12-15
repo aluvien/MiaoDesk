@@ -1,0 +1,213 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_hbb/common.dart';
+import 'package:flutter_hbb/desktop/pages/desktop_home_page.dart';
+import 'package:flutter_hbb/desktop/widgets/home_workspace.dart';
+import 'package:flutter_hbb/generated_bridge.dart';
+import 'package:flutter_hbb/mobile/pages/account_page.dart';
+import 'package:flutter_hbb/models/miao_account.dart';
+import 'package:flutter_hbb/models/platform_model.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+class _AccountBinding extends Fake implements RustdeskImpl {
+  late final api = Completer<String>();
+
+  @override
+  String translate(
+          {required String name, required String locale, dynamic hint}) =>
+      name;
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) =>
+      key == 'mac-dismiss-guide' ? 'Y' : '';
+  @override
+  String getLocalFlutterOption({required String k, dynamic hint}) => '';
+  @override
+  String mainGetBuildinOption({required String key, dynamic hint}) => '';
+  @override
+  String mainGetOptionSync({required String key, dynamic hint}) => '';
+  @override
+  Future<String> mainGetOption({required String key, dynamic hint}) async => '';
+  @override
+  bool isCustomClient({dynamic hint}) => false;
+  @override
+  bool isOutgoingOnly({dynamic hint}) => false;
+  @override
+  bool isIncomingOnly({dynamic hint}) => false;
+  @override
+  bool isDisableAccount({dynamic hint}) => false;
+  @override
+  bool isDisableSettings({dynamic hint}) => false;
+  @override
+  bool isDisableAb({dynamic hint}) => true;
+  @override
+  bool isDisableGroupPanel({dynamic hint}) => true;
+  @override
+  bool mainIsInstalledDaemon({required bool prompt, dynamic hint}) => false;
+  @override
+  bool mainIsOptionFixed({required String key, dynamic hint}) => false;
+  @override
+  Future<void> mainLoadRecentPeers({dynamic hint}) async {}
+  @override
+  Future<void> mainLoadFavPeers({dynamic hint}) async {}
+  @override
+  Future<void> mainLoadLanPeers({dynamic hint}) async {}
+  @override
+  Future<List<String>> mainGetFav({dynamic hint}) async => [];
+  @override
+  Future<String> mainGetMyId({dynamic hint}) async => '700001';
+  @override
+  Future<String> mainGetError({dynamic hint}) async => '';
+  @override
+  Future<String> mainGetApiServer({dynamic hint}) => api.future;
+  @override
+  Future<String> mainGetCommon({required String key, dynamic hint}) async =>
+      'true';
+  @override
+  String mainResolveAvatarUrl({required String avatar, dynamic hint}) => '';
+}
+
+void _loadFixture({String state = 'active', bool withComputer = false}) {
+  gFFI.userModel.userName.value = 'fixture-account';
+  gFFI.userModel.displayName.value = 'Demo account';
+  miaoAccount.signIn(
+      'https://example.invalid', 'mock-token', 'fixture-account', () {});
+  miaoAccount.directory = AccountDirectory.fromJson({
+    'owner': 'fixture-account',
+    'revision': 1,
+    'current_device_id': '700001',
+    'membership': {
+      'state': state,
+      'expires_at': state == 'active' ? 1800000000 : null,
+    },
+    'devices': [
+      {'id': '700001', 'name': 'Demo local desktop', 'online': true},
+      {'id': '700002', 'name': 'Demo iPhone', 'os': 'iOS', 'online': true},
+      {'id': '700002', 'name': 'Duplicate iPhone', 'os': 'iOS', 'online': true},
+      {
+        'id': '700003',
+        'name': 'Offline laptop',
+        'os': 'macOS',
+        'online': false
+      },
+      if (withComputer)
+        {
+          'id': '700004',
+          'name': 'Demo desktop with a deliberately long device name',
+          'os': 'Windows',
+          'online': true,
+        },
+    ],
+    'favorites': [],
+  });
+}
+
+void main() {
+  late _AccountBinding binding;
+  setUp(() async {
+    final wasTest = isTest;
+    final wasMobile = isMobile;
+    isTest = true;
+    binding = _AccountBinding();
+    platformFFI.setBindingForTesting(binding);
+    await initGlobalFFI();
+    addTearDown(() {
+      miaoAccount.clear();
+      gFFI.recentPeersModel.dispose();
+      isTest = wasTest;
+      isMobile = wasMobile;
+    });
+  });
+
+  testWidgets('mobile account shows the online count and actual expiry',
+      (tester) async {
+    isMobile = true;
+    _loadFixture();
+    await tester.pumpWidget(
+        const MaterialApp(home: Scaffold(body: MobileAccountPage())));
+    await tester.tap(find.text('My account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Membership expiry'), findsOneWidget);
+    expect(find.textContaining('2027'), findsOneWidget);
+    expect(find.text('Online devices (excluding this device)'), findsOneWidget);
+    expect(find.text('1'), findsOneWidget);
+    expect(find.text('Demo iPhone'), findsOneWidget);
+    expect(find.text('Demo local desktop'), findsNothing);
+    expect(find.text('Offline laptop'), findsNothing);
+    expect(find.text('Duplicate iPhone'), findsNothing);
+
+    binding.api.complete('');
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load'), findsNWidgets(2));
+    expect(find.text('Demo iPhone'), findsNothing);
+
+    miaoAccount.clear();
+    gFFI.userModel.userName.value = '';
+    await tester.pumpAndSettle();
+    expect(find.text('Membership expiry'), findsNothing);
+    expect(find.text('Demo iPhone'), findsNothing);
+  });
+
+  testWidgets('desktop device groups and rows align at narrow and wide scales',
+      (tester) async {
+    isMobile = false;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const links = MethodChannel('uni_links/events');
+    const status = MethodChannel('me.aluvien.miaodesk/status-menu');
+    messenger.setMockMethodCallHandler(links, (_) async => null);
+    messenger.setMockMethodCallHandler(status, (_) async => false);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(links, null);
+      messenger.setMockMethodCallHandler(status, null);
+    });
+    _loadFixture(state: 'permanent', withComputer: true);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+    for (final (width, scale, pixelRatio) in [
+      (940.0, 1.0, 1.0),
+      (610.0, 1.7, 2.0)
+    ]) {
+      tester.view.devicePixelRatio = pixelRatio;
+      tester.view.physicalSize = Size(width, 530) * pixelRatio;
+      tester.platformDispatcher.textScaleFactorTestValue = scale;
+      await tester.pumpWidget(
+          const MaterialApp(home: Scaffold(body: DesktopHomePage())));
+      await tester.pumpAndSettle();
+      expect(find.text('Demo iPhone'), findsOneWidget);
+      expect(find.text('Demo local desktop'), findsNothing);
+      expect(find.text('Duplicate iPhone'), findsNothing);
+      expect(find.text('Offline laptop'), findsNothing);
+      final list =
+          tester.getRect(find.byKey(const ValueKey(HomeDestination.devices)));
+      final title = tester.getRect(find.text('All devices').last);
+      expect(title.left - list.left, width < 850 ? 18 : 40);
+      final details = find.byTooltip('Details');
+      expect(details, findsNWidgets(2));
+      expect(tester.getRect(details.first).right,
+          tester.getRect(details.last).right);
+      expect(tester.takeException(), isNull);
+    }
+    _loadFixture(state: 'permanent');
+    await tester.pumpAndSettle();
+    expect(find.text('Computers'), findsNothing);
+    expect(find.text('Phones and tablets'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Account'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Permanent'), findsOneWidget);
+    expect(find.text('1').last, findsOneWidget);
+    expect(find.text('iOS · 700002'), findsOneWidget);
+    miaoAccount.clear();
+    await tester.pumpAndSettle();
+    expect(find.text('Permanent'), findsNothing);
+    expect(find.text('iOS · 700002'), findsNothing);
+    binding.api.complete('');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, skip: !Platform.isMacOS);
+}

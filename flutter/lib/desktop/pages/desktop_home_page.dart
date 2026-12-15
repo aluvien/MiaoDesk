@@ -34,6 +34,7 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/apple_device_badge.dart';
+import '../../common/widgets/account_details.dart';
 import '../../common/widgets/login.dart';
 import 'workspace_directory.dart';
 import '../../models/miao_account.dart';
@@ -200,12 +201,52 @@ class _DesktopHomePageState extends State<DesktopHomePage>
       );
 
   Widget _buildDevices(BuildContext context, {required bool favoritesOnly}) {
-    final recent = gFFI.recentPeersModel;
     final favorites = gFFI.favoritePeersModel;
-    final lan = gFFI.lanPeersModel;
     final visible = gFFI.peerTabModel.isVisibleEnabled;
+    if (!favoritesOnly) {
+      return ListenableBuilder(
+        listenable: Listenable.merge([miaoAccount, gFFI.serverModel.serverId]),
+        builder: (context, _) {
+          final owner = gFFI.userModel.userName.value;
+          final peers = onlineAccountPeers(
+              miaoAccount.failed ? null : miaoAccount.directoryFor(owner),
+              owner,
+              gFFI.serverModel.serverId.text);
+          return ListView(
+            padding: const EdgeInsets.fromLTRB(22, 20, 22, 24),
+            children: [
+              if (miaoAccount.failed)
+                TextButton(
+                  onPressed: miaoAccount.busy
+                      ? null
+                      : gFFI.userModel.refreshCurrentUser,
+                  child: Text(translate('Retry')),
+                ),
+              if (peers.isNotEmpty)
+                WorkspaceDeviceSection(
+                  title: '${translate('Online devices')} (${peers.length})',
+                  rows: [
+                    for (final peer in peers)
+                      WorkspaceDeviceRow(
+                        name: peer.hostname.isEmpty ? peer.id : peer.hostname,
+                        detail: '${peer.platform} · ${peer.id}',
+                        icon: isMobileAccountPeer(peer)
+                            ? Icons.phone_android_outlined
+                            : Icons.desktop_windows_outlined,
+                        action: TextButton(
+                          onPressed: () => connect(context, peer.id),
+                          child: Text(translate('Connect')),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          );
+        },
+      );
+    }
     return AnimatedBuilder(
-      animation: Listenable.merge([recent, favorites, lan]),
+      animation: favorites,
       builder: (context, _) {
         final seen = <String>{};
         final entries = <Widget>[];
@@ -234,27 +275,8 @@ class _DesktopHomePageState extends State<DesktopHomePage>
               );
             }).toList();
 
-        if (!favoritesOnly) {
-          section('This device', [
-            WorkspaceDeviceRow(
-              name: Platform.localHostname,
-              detail: translate('This device'),
-              action: IconButton(
-                tooltip: translate('Start assistance'),
-                onPressed: () => _navigate(HomeDestination.assist),
-                icon: const Icon(Icons.chevron_right, size: 18),
-              ),
-            ),
-          ]);
-        }
         if (visible[PeerTabIndex.fav.index]) {
           section('Favorite devices', peerRows(favorites, 'Favorites'));
-        }
-        if (!favoritesOnly && visible[PeerTabIndex.recent.index]) {
-          section('Recent sessions', peerRows(recent, 'Recent sessions'));
-        }
-        if (!favoritesOnly && visible[PeerTabIndex.lan.index]) {
-          section('Discovered', peerRows(lan, 'Discovered'));
         }
         if (entries.isEmpty) {
           entries.add(Padding(

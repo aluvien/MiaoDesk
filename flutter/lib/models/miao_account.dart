@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:package_info_plus/package_info_plus.dart';
 
+import '../common/formatter/id_formatter.dart';
 import 'platform_model.dart';
 
 const _server = String.fromEnvironment('MIAODESK_SERVER');
@@ -89,16 +90,79 @@ Future<http.Response> miaoRequest(
   }
 }
 
+enum MembershipState { unknown, permanent, active, expired }
+
+class AccountMembership {
+  const AccountMembership._(this.state, [this.expiresAt]);
+
+  static const unknown = AccountMembership._(MembershipState.unknown);
+  final MembershipState state;
+  final DateTime? expiresAt;
+
+  factory AccountMembership.fromJson(Object? json) {
+    if (json is! Map) return unknown;
+    final state = json['state'];
+    if (state == 'permanent' && json['expires_at'] == null) {
+      return const AccountMembership._(MembershipState.permanent);
+    }
+    final seconds = json['expires_at'];
+    if ((state != 'active' && state != 'expired') ||
+        seconds is! int ||
+        seconds <= 0 ||
+        seconds > 8640000000000) {
+      return unknown;
+    }
+    return AccountMembership._(
+      state == 'active' ? MembershipState.active : MembershipState.expired,
+      DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true),
+    );
+  }
+}
+
 class AccountDirectory {
   final String owner;
   final int revision;
   final List<Map<String, dynamic>> devices, favorites;
+  final AccountMembership membership;
+  final String? currentDeviceId;
 
   AccountDirectory.fromJson(Map<String, dynamic> json)
       : owner = json['owner'] as String,
         revision = json['revision'] as int,
         devices = List<Map<String, dynamic>>.from(json['devices']),
-        favorites = List<Map<String, dynamic>>.from(json['favorites']);
+        favorites = List<Map<String, dynamic>>.from(json['favorites']),
+        membership = AccountMembership.fromJson(json['membership']),
+        currentDeviceId = _deviceId(json['current_device_id']);
+
+  static final _validDeviceId = RegExp(r'^[a-zA-Z0-9_-]{1,32}$');
+
+  static String? _deviceId(Object? value) {
+    if (value is! String) return null;
+    final id = trimID(value);
+    return _validDeviceId.hasMatch(id) ? id : null;
+  }
+
+  bool knowsCurrentDevice(String local) =>
+      currentDeviceId != null || _deviceId(local) != null;
+
+  List<Map<String, dynamic>> onlineDevices(String account, String local) {
+    if (account.isEmpty || account != owner || !knowsCurrentDevice(local)) {
+      return [];
+    }
+    final self = _deviceId(local);
+    final online = <String, Map<String, dynamic>>{};
+    for (final row in devices) {
+      final id = _deviceId(row['id']);
+      if (id == null ||
+          id == self ||
+          id == currentDeviceId ||
+          row['online'] != true) {
+        continue;
+      }
+      online.putIfAbsent(id, () => {...row, 'id': id});
+    }
+    return online.values.toList();
+  }
 }
 
 class MiaoAccount extends ChangeNotifier {
@@ -131,6 +195,12 @@ class MiaoAccount extends ChangeNotifier {
   bool get signedIn => _token != null;
   int get generation => _generation;
   bool ownsToken(String? token) => token != null && token == _token;
+
+  AccountDirectory? directoryFor(String owner) =>
+      signedIn && owner == _owner && directory?.owner == owner
+          ? directory
+          : null;
+
   void signIn(
       String origin, String token, String owner, VoidCallback onExpired) {
     clear();
@@ -195,7 +265,6 @@ class MiaoAccount extends ChangeNotifier {
     if (token == null || origin == null || owner != _owner) return;
     busy = true;
     conflict = false;
-    failed = false;
     notifyListeners();
     try {
       final base = await bind.mainGetApiServer();
@@ -216,8 +285,9 @@ class MiaoAccount extends ChangeNotifier {
       }
       final identity = {
         'previews': true,
-        if (!kIsWeb && (defaultTargetPlatform == TargetPlatform.macOS ||
-            defaultTargetPlatform == TargetPlatform.windows))
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.macOS ||
+                defaultTargetPlatform == TargetPlatform.windows))
           'wallpaper': await _wallpaper(),
         'uuid': await bind.mainGetUuid(),
         'deviceInfo': {
@@ -260,7 +330,9 @@ class MiaoAccount extends ChangeNotifier {
       _wallpapers.clear();
       for (final device in next.devices) {
         final image = device.remove('wallpaper');
-        if (image is String && image.length <= 43692 && device['online'] == true) {
+        if (image is String &&
+            image.length <= 43692 &&
+            device['online'] == true) {
           try {
             _wallpapers[device['id'] as String] = base64Decode(image);
           } on FormatException {
@@ -269,6 +341,7 @@ class MiaoAccount extends ChangeNotifier {
         }
       }
       directory = next;
+      failed = false;
     } catch (_) {
       if (generation == _generation) failed = true;
     } finally {

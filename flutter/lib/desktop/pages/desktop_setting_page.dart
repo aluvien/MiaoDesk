@@ -29,6 +29,7 @@ import 'package:url_launcher/url_launcher_string.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/dialog.dart';
+import '../../common/widgets/account_details.dart';
 import '../../common/widgets/login.dart';
 
 import 'package:desktop_multi_window/desktop_multi_window.dart';
@@ -2453,7 +2454,11 @@ class _AccountState extends State<_Account> {
   Widget useInfo() {
     return Obx(() => Offstage(
           offstage: gFFI.userModel.userName.value.isEmpty,
-          child: Container(
+          child: InkWell(
+            borderRadius: BorderRadius.circular(10),
+            onTap: () => showAccountDetails(
+                context, gFFI.userModel.accountLabelWithHandle),
+            child: Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
@@ -2497,7 +2502,7 @@ class _AccountState extends State<_Account> {
                 ],
               );
             }),
-          ),
+          )),
         )).marginOnly(left: 18, top: 16);
   }
 

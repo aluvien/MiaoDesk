@@ -2893,6 +2893,8 @@ pub struct LoginConfigHandler {
     pub custom_fps: Arc<Mutex<Option<usize>>>,
     #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
     pub(crate) playback_volume: session_volume::PlaybackVolume,
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    mobile_output: Arc<Mutex<Option<std::time::Instant>>>,
     pub adapter_luid: Option<i64>,
     pub mark_unsupported: Vec<CodecFormat>,
     pub selected_windows_session_id: Option<u32>,
@@ -3268,6 +3270,10 @@ impl LoginConfigHandler {
             .into();
         } else if name == "disable-audio" {
             config.disable_audio.v = !config.disable_audio.v;
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            {
+                *self.mobile_output.lock().unwrap() = None;
+            }
             option.disable_audio = (if config.disable_audio.v {
                 BoolOption::Yes
             } else {
@@ -3515,6 +3521,11 @@ impl LoginConfigHandler {
     // `get_toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn get_toggle_option(&self, name: &str) -> bool {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if name == "mobile-audio-rendered" {
+            return !self.config.disable_audio.v && self.mobile_output.lock().unwrap()
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
+        }
         #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.viewing_session && name == "view-only" {
             return true;

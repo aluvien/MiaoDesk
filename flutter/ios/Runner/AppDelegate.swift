@@ -11,8 +11,7 @@ import Security
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
     do {
-      // Mix remote audio with other apps while still respecting silent mode.
-      try AVAudioSession.sharedInstance().setCategory(.ambient)
+      try AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
     } catch {
       NSLog("Failed to configure audio mixing: %@", error.localizedDescription)
     }
@@ -74,6 +73,18 @@ import Security
         }
         exporter.export(call.arguments as? String, from: window?.rootViewController, result: result)
       }
+    }
+    if let registrar = registrar(forPlugin: "SessionAudio") {
+      FlutterMethodChannel(name: "me.aluvien.miaodesk/session-audio", binaryMessenger: registrar.messenger())
+        .setMethodCallHandler { call, result in
+          guard call.method == "outputAvailable" else {
+            result(FlutterMethodNotImplemented)
+            return
+          }
+          let session = AVAudioSession.sharedInstance()
+          result(session.category == .playback && session.outputVolume > 0 &&
+            !session.currentRoute.outputs.isEmpty)
+        }
     }
     if let registrar = registrar(forPlugin: "SessionRotation") {
       let rotation = FlutterMethodChannel(

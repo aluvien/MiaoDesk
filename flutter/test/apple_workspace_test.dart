@@ -26,7 +26,7 @@ import 'package:flutter_hbb/common/widgets/apple_device_badge.dart';
 import 'package:flutter_hbb/mobile/widgets/ios_workspace_style.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse_widgets.dart';
 import 'package:flutter_hbb/mobile/widgets/floating_mouse.dart' show FloatingMouse;
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isAndroid, isIOS;
 
 class _Labels extends Fake implements RustdeskImpl {
   final mouseEvents = <String>[];
@@ -527,8 +527,11 @@ void main() {
       miaoAccount.signIn('https://example.invalid', 'test', 'test', () {});
       miaoAccount.directory = AccountDirectory.fromJson({
         'owner': 'test', 'revision': 0, 'favorites': [],
+        'current_device_id': '100001',
         'devices': [
           {'id': '100003', 'name': name, 'os': platform, 'online': online},
+          {'id': '100003', 'name': 'Duplicate', 'online': true},
+          {'id': '100001', 'name': 'This fixture device', 'online': true},
           {'id': '100004', 'name': 'Offline peer', 'online': false}
         ]
       });
@@ -537,6 +540,10 @@ void main() {
     }
 
     await load('Computer', 'Windows', true);
+    expect(find.text(isIOS || isAndroid ? 'Online devices 1' : 'Online (1)'),
+        findsOneWidget);
+    expect(find.text('Duplicate'), findsNothing);
+    expect(find.text('This fixture device'), findsNothing);
     await tester.tap(find.text('Computer').first);
     await tester.pumpAndSettle();
     expect(find.text('Online'), findsOneWidget);

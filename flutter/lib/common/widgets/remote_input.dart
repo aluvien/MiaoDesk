@@ -117,6 +117,9 @@ class _RawTouchGestureDetectorRegionState
   int _cacheLongPressPositionTs = 0;
   double _mouseScrollIntegral = 0; // mouse scroll speed controller
   double _scale = 1;
+  Future<bool>? _mobileTouchDragStart;
+
+  bool get _mobileTouchPan => isMobile && !isWeb && !widget.isCamera && ffiModel.touchMode;
 
   // Workaround tap down event when two fingers are used to scale(mobile)
   TapDownDetails? _lastTapDownDetails;
@@ -143,10 +146,21 @@ class _RawTouchGestureDetectorRegionState
   bool get canvasLocked => isMobile && ffi.canvasModel.locked;
 
   @override
+  void dispose() {
+    if (_mobileTouchDragStart != null) onLongPressUp();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
-    return RawGestureDetector(
-      child: widget.child,
-      gestures: makeGestures(context),
+    return Listener(
+      onPointerCancel: (_) {
+        if (_mobileTouchDragStart != null) onLongPressUp();
+      },
+      child: RawGestureDetector(
+        child: widget.child,
+        gestures: makeGestures(context),
+      ),
     );
   }
 
@@ -266,7 +280,7 @@ class _RawTouchGestureDetectorRegionState
         return;
       }
       _cacheLongPressPositionTs = DateTime.now().millisecondsSinceEpoch;
-      if (ffiModel.isPeerMobile) {
+      if (ffiModel.isPeerMobile && !_mobileTouchPan) {
         await ffi.cursorModel
             .move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy);
         await inputModel.tapDown(MouseButtons.left);
@@ -280,7 +294,14 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
-    if (handleTouch && ffiModel.isPeerMobile) {
+    if (_mobileTouchDragStart != null) {
+      final start = _mobileTouchDragStart!;
+      _mobileTouchDragStart = null;
+      final started = await start;
+      if (started) await inputModel.tapUp(MouseButtons.left);
+      return;
+    }
+    if (handleTouch && ffiModel.isPeerMobile && !_mobileTouchPan) {
       await inputModel.tapUp(MouseButtons.left);
     }
   }
@@ -288,6 +309,18 @@ class _RawTouchGestureDetectorRegionState
   // for mobiles
   onLongPress() async {
     if (isNotTouchBasedDevice()) {
+      return;
+    }
+    if (_mobileTouchPan) {
+      if (!ffi.cursorModel.isInRemoteRect(_cacheLongPressPosition)) return;
+      _mobileTouchDragStart = () async {
+        if (await ffi.cursorModel.move(_cacheLongPressPosition.dx, _cacheLongPressPosition.dy)) {
+          await inputModel.tapDown(MouseButtons.left);
+          return true;
+        }
+        return false;
+      }();
+      await _mobileTouchDragStart;
       return;
     }
     if (!ffi.ffiModel.isPeerMobile) {
@@ -311,10 +344,16 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onLongPressMoveUpdate(LongPressMoveUpdateDetails d) async {
-    if (!ffiModel.isPeerMobile || isNotTouchBasedDevice()) {
+    if ((!ffiModel.isPeerMobile && !_mobileTouchPan) || isNotTouchBasedDevice()) {
       return;
     }
     if (handleTouch) {
+      if (_mobileTouchPan) {
+        final start = _mobileTouchDragStart;
+        if (start == null || !await start || _mobileTouchDragStart != start) {
+          return;
+        }
+      }
       if (!ffi.cursorModel.isInRemoteRect(d.localPosition)) {
         return;
       }
@@ -394,6 +433,7 @@ class _RawTouchGestureDetectorRegionState
     if (isNotTouchBasedDevice()) {
       return;
     }
+    if (_mobileTouchPan) return;
     if (handleTouch) {
       if (lastTapDownDetails != null) {
         await ffi.cursorModel.move(lastTapDownDetails.localPosition.dx,
@@ -440,6 +480,13 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanUpdate(DragUpdateDetails d) async {
+    if (_mobileTouchPan) {
+      if (!canvasLocked) {
+        ffi.canvasModel.panX(d.delta.dx);
+        ffi.canvasModel.panY(d.delta.dy);
+      }
+      return;
+    }
     if (isNotTouchBasedDevice()) {
       return;
     }
@@ -458,6 +505,7 @@ class _RawTouchGestureDetectorRegionState
   }
 
   onOneFingerPanEnd(DragEndDetails d) async {
+    if (_mobileTouchPan) return;
     _touchModePanStarted = false;
     if (isNotTouchBasedDevice()) {
       return;

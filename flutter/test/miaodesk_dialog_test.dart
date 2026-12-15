@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common/miaodesk_release.dart';
@@ -37,6 +40,47 @@ void main() {
     expect(find.text('Up to date'), findsNothing);
     await dialog;
   });
+
+  testWidgets('manual download opens the matching Mac installer',
+      (tester) async {
+    const channel = MethodChannel('plugins.flutter.io/url_launcher');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    String? opened;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      opened = call.arguments['url'];
+      return true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final arch = Platform.version.contains('macos_x64') ? 'x64' : 'arm64';
+    final name = 'MiaoDesk-macOS-$arch.dmg';
+    const tag = 'v0.0.1-build.12';
+    final url =
+        'https://github.com/aluvien/MiaoDesk/releases/download/$tag/$name';
+    final data = jsonEncode({
+      'tag_name': tag,
+      'draft': false,
+      'prerelease': false,
+      'assets': [
+        {
+          'name': name,
+          'state': 'uploaded',
+          'size': 123,
+          'browser_download_url': url,
+          'digest': 'sha256:${'a' * 64}'
+        }
+      ]
+    });
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final dialog = http.runWithClient(
+      () => checkMiaoDeskUpdate(tester.element(find.byType(Scaffold))),
+      () => MockClient((_) async => http.Response(data, 200)),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Manual download'));
+    await tester.pumpAndSettle();
+    expect(opened, url);
+    await dialog;
+  }, skip: !Platform.isMacOS);
 
   testWidgets('only a manual failed update check prompts for a retry',
       (tester) async {

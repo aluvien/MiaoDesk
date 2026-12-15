@@ -2,6 +2,50 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/miao_account.dart';
 
 void main() {
+  test('membership reads the sync state and real timestamp', () {
+    AccountMembership parse(Object? field) => AccountDirectory.fromJson({
+          'owner': 'demo',
+          'revision': 1,
+          'devices': [],
+          'favorites': [],
+          if (field != null) 'membership': field,
+        }).membership;
+
+    expect(parse(null).state, MembershipState.unknown);
+    expect(parse({'state': 'permanent'}).state, MembershipState.permanent);
+    expect(parse({'state': 'expired', 'expires_at': 0}).state,
+        MembershipState.unknown);
+    for (final state in [MembershipState.active, MembershipState.expired]) {
+      final result = parse({'state': state.name, 'expires_at': 1800000000});
+      expect(result.state, state);
+      expect(result.expiresAt, DateTime.utc(2027, 1, 15, 8));
+    }
+  });
+
+  test('online directory drops both self IDs, offline rows and duplicate IDs',
+      () {
+    final data = AccountDirectory.fromJson({
+      'owner': 'demo',
+      'revision': 1,
+      'current_device_id': '1000001',
+      'devices': [
+        {'id': '1000001', 'online': true},
+        {'id': '1000002', 'online': true},
+        {'id': '1000003', 'online': false, 'name': 'Stale row'},
+        {'id': '1000003', 'online': true, 'name': 'Office desktop'},
+        {'id': '1000003', 'online': true, 'name': 'Duplicate row'},
+        {'id': null, 'online': true},
+        {'id': '1000004', 'online': false},
+      ],
+      'favorites': [
+        {'id': '1000005'}
+      ],
+    });
+    final rows = data.onlineDevices('demo', '1 000 002');
+    expect(rows.single['name'], 'Office desktop');
+    expect(data.onlineDevices('another', '1 000 002'), isEmpty);
+  });
+
   test('uses configured HTTPS for the derived rendezvous API', () {
     expect(
         resolveMiaoAccountOrigin('http://example.test:21114',

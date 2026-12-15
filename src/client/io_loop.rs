@@ -137,7 +137,19 @@ impl<T: InvokeUiSession> Remote<T> {
     ) -> Self {
         #[cfg(all(feature = "flutter", any(target_os = "macos", target_os = "windows")))]
         let audio_sender = handler.lc.read().unwrap().playback_volume.clone().start();
-        #[cfg(not(all(feature = "flutter", any(target_os = "macos", target_os = "windows"))))]
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let audio_sender = {
+            let output = Arc::new(std::sync::Mutex::new(None));
+            handler.lc.write().unwrap().mobile_output = output.clone();
+            client::audio_thread(move |player, frame| {
+                player.handle_frame(frame);
+                if player.playback_status.rendered.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                    *output.lock().unwrap() = Some(std::time::Instant::now());
+                }
+            })
+        };
+        #[cfg(not(any(target_os = "ios", target_os = "android",
+            all(feature = "flutter", any(target_os = "macos", target_os = "windows")))))]
         let audio_sender = crate::client::start_audio_thread();
         Self {
             handler,

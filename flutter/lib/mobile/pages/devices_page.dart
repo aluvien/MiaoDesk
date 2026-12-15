@@ -195,20 +195,13 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   }
 
   Map<String, _DeviceEntry> _entries() {
-    final directory = miaoAccount.directory;
     final owner = gFFI.userModel.userName.value;
-    if (!miaoAccount.signedIn || directory == null || directory.owner != owner) {
-      return {};
-    }
-    final online = directory.devices
-        .where((row) => row['online'] == true)
-        .map((row) => row['id']).toSet();
-    final peers = accountPeers(directory, owner,
-        trimID(gFFI.serverModel.serverId.text));
+    final directory = miaoAccount.failed ? null : miaoAccount.directoryFor(owner);
+    final peers = onlineAccountPeers(
+        directory, owner, gFFI.serverModel.serverId.text);
     return {
       for (final peer in peers)
-        if (online.contains(peer.id))
-          peer.id: _DeviceEntry(peer..online = true, PeerTabIndex.recent),
+        peer.id: _DeviceEntry(peer, PeerTabIndex.recent),
     };
   }
 
@@ -220,6 +213,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
         gFFI.recentPeersModel,
         gFFI.favoritePeersModel,
         gFFI.lanPeersModel,
+        gFFI.serverModel.serverId,
         mobileDeviceCovers,
         miaoAccount,
       ]),

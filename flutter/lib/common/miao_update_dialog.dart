@@ -107,11 +107,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
             connection, release.download, file, release.size, release.digest,
             (bytes) {
           if (mounted &&
-              (bytes == release.size ||
-                  bytes - received >= release.size ~/ 500)) {
+              !cancelled &&
+              (received == 0 ||
+                  bytes == 0 ||
+                  bytes == release.size ||
+                  bytes - received >= (release.size ~/ 500).clamp(1, 16384))) {
             setState(() => received = bytes);
           }
-        });
+        }, assetId: release.assetId);
         if (!mounted ||
             cancelled ||
             (!_desktop && ModalRoute.of(context)?.isCurrent != true)) return;
@@ -186,6 +189,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                     : (zh
                         ? '下载失败，请检查网络和可用空间。'
                         : 'Download failed. Check your network and free space.');
+        if (e is TimeoutException && !installing) {
+          error = zh
+              ? '下载超时，请重试或手动下载。'
+              : 'Download timed out. Retry or download manually.';
+        }
         installing = false;
       });
     } finally {
@@ -199,21 +207,32 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     final zh = _zh(context);
     final r = widget.release;
     final progress = received / r.size;
+    final waiting = received == 0 && !installing && error == null;
+    final connecting = zh ? '正在连接下载服务器…' : 'Connecting to download server…';
+    final manual = TextButton(
+        onPressed: () => _open(context, r.download),
+        child: Text(zh ? '手动下载' : 'Manual download'));
     final title = 'MiaoDesk ${r.label}';
     String mb(int bytes) => (bytes / 1048576).toStringAsFixed(1);
+    final amount = received < 1048576
+        ? '${(received / 1024).toStringAsFixed(1)} KB / ${mb(r.size)} MB'
+        : '${mb(received)} / ${mb(r.size)} MB';
+    final percent = progress < .01 ? '<1%' : '${(progress * 100).floor()}%';
     final body = Column(mainAxisSize: MainAxisSize.min, children: [
       if (error == null) ...[
-        LinearProgressIndicator(value: installing ? null : progress),
+        LinearProgressIndicator(value: installing || waiting ? null : progress),
         const SizedBox(height: 12),
       ],
-      Text(error ??
-          (installing
-              ? (zh
-                  ? '正在验证安装包身份并准备安装…'
-                  : 'Checking package identity and preparing installation…')
-              : received == r.size
-                  ? (zh ? '正在校验文件…' : 'Verifying file…')
-                  : '${(progress * 100).floor()}%    ${mb(received)} / ${mb(r.size)} MB')),
+      Text(waiting
+          ? connecting
+          : error ??
+              (installing
+                  ? (zh
+                      ? '正在验证安装包身份并准备安装…'
+                      : 'Checking package identity and preparing installation…')
+                  : received == r.size
+                      ? (zh ? '正在校验文件…' : 'Verifying file…')
+                      : '$percent    $amount')),
     ]);
     void retry() {
       setState(() {
@@ -238,8 +257,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                           : 'Verified. End remote sessions before restarting.')
                       : received == r.size
                           ? (zh ? '正在校验…' : 'Verifying…')
-                          : '${mb(received)} / ${mb(r.size)} MB');
-      final percent = '${(progress * 100).floor()}%';
+                          : amount);
       return Material(
           color: Theme.of(context).colorScheme.surface,
           elevation: 8,
@@ -259,7 +277,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                       ? again
                       : ready
                           ? (zh ? '待安装' : 'Ready')
-                          : percent),
+                          : waiting
+                              ? (zh ? '连接中…' : 'Connecting…')
+                              : percent),
                 )
               : SizedBox(
                   width: 280,
@@ -294,10 +314,12 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                                 ]),
                                 if (error == null && !ready)
                                   LinearProgressIndicator(
-                                      value: installing ? null : progress,
+                                      value: installing || waiting
+                                          ? null
+                                          : progress,
                                       minHeight: 3),
                                 const SizedBox(height: 8),
-                                Text(status,
+                                Text(waiting ? connecting : status,
                                     style: error == null
                                         ? null
                                         : TextStyle(
@@ -305,13 +327,14 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                                                 .colorScheme
                                                 .error)),
                                 if (!installing)
-                                  Row(
-                                      mainAxisAlignment: MainAxisAlignment.end,
+                                  Wrap(
+                                      alignment: WrapAlignment.end,
+                                      crossAxisAlignment:
+                                          WrapCrossAlignment.center,
                                       children: [
-                                        if (!ready && error == null) ...[
+                                        if (!ready && error == null && !waiting)
                                           Text(percent),
-                                          const Spacer()
-                                        ],
+                                        if (!ready) manual,
                                         TextButton(
                                             onPressed: cancelDownload,
                                             child: Text(cancel)),
@@ -330,6 +353,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     return PopScope(
         canPop: !installing,
         child: AlertDialog(title: Text(title), content: body, actions: [
+          if (!installing && verified == null) manual,
           if (!installing)
             TextButton(
                 onPressed: () => Navigator.pop(context), child: Text(cancel)),

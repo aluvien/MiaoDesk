@@ -39,6 +39,8 @@ pub(super) struct AudioPlaybackRecovery {
 }
 
 pub(super) struct AudioPlaybackStatus {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    pub(super) rendered: AtomicBool,
     pub(super) ready: AtomicBool,
     contentions: AtomicUsize,
     contention_log_throttle: LogThrottle,
@@ -48,6 +50,8 @@ pub(super) struct AudioPlaybackStatus {
 impl Default for AudioPlaybackStatus {
     fn default() -> Self {
         Self {
+            #[cfg(any(target_os = "android", target_os = "ios"))]
+            rendered: AtomicBool::new(false),
             ready: AtomicBool::new(false),
             contentions: AtomicUsize::new(0),
             contention_log_throttle: LogThrottle::new(AUDIO_PLAYBACK_LOG_INTERVAL),
@@ -140,6 +144,10 @@ impl AudioPlaybackWriter {
         let requested_samples = output.len().min(self.buffered_input.len());
         let channel_count = self.recovery.channels;
         let available_samples = self.read_buffer(requested_samples);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if self.buffered_input[..available_samples].iter().any(|x| x.abs() > 0.0001) {
+            self.status.rendered.store(true, Ordering::Relaxed);
+        }
         let available_frames = available_samples / channel_count;
         for (frame_index, output_frame) in output.chunks_mut(channel_count).enumerate() {
             let input = if frame_index < available_frames {

@@ -5,6 +5,7 @@ import android.app.AppOpsManager
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.util.Log
 import android.util.Rational
@@ -17,6 +18,12 @@ class SessionMiniWindow(private val activity: Activity, messenger: BinaryMesseng
     init {
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
+                "outputAvailable" -> {
+                    val audio = activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                    val muted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+                        audio.isStreamMute(AudioManager.STREAM_MUSIC)
+                    result.success(!muted && audio.getStreamVolume(AudioManager.STREAM_MUSIC) > 0)
+                }
                 "available" -> result.success(available())
                 "enter" -> result.success(enter(call.arguments as? Int ?: 0))
                 else -> result.notImplemented()

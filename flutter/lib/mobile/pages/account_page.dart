@@ -6,8 +6,7 @@ import 'package:get/get.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
 import '../../common.dart';
-import '../../common/widgets/account_devices.dart';
-import '../../models/miao_account.dart';
+import '../../common/widgets/account_details.dart';
 import '../../models/platform_model.dart';
 import '../widgets/ios_workspace_style.dart';
 import 'received_files_page.dart';
@@ -246,12 +245,15 @@ class MobileAccountPage extends StatelessWidget {
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 8, 12, 18),
           child: Text(translate('Grey items are not available in this version'),
-              style: TextStyle(fontSize: 12, color: IosWorkspaceStyle.secondaryText(context))),
+              style: TextStyle(
+                  fontSize: 12,
+                  color: IosWorkspaceStyle.secondaryText(context))),
         ),
         Material(
           color: IosWorkspaceStyle.surface(context),
           borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
-          child: Column(children: [
+          child: Column(
+            children: [
               _IosAccountAction(
                 icon: Icons.system_update_alt_outlined,
                 title: isIOS
@@ -309,45 +311,6 @@ class _IosAccountIdentity extends StatelessWidget {
   const _IosAccountIdentity({required this.canScan});
 
   final bool canScan;
-
-  void _showAccount(BuildContext context, String name) {
-    showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (sheet) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          ListTile(
-            title: Text(translate('My account')),
-            subtitle: Text(name),
-          ),
-          const Divider(height: 1),
-          ListenableBuilder(
-            listenable: miaoAccount,
-            builder: (_, __) => !miaoAccount.signedIn
-                ? const SizedBox.shrink()
-                : ListTile(
-                    leading: const Icon(Icons.devices),
-                    title: Text(translate('My devices')),
-                    onTap: () {
-                      Navigator.pop(sheet);
-                      Navigator.push(
-                          context,
-                          MaterialPageRoute<void>(
-                              builder: (_) => const AccountDevices()));
-                    }),
-          ),
-          ListTile(
-            leading: const Icon(Icons.logout),
-            title: Text(translate('Logout')),
-            onTap: () {
-              Navigator.pop(sheet);
-              logOutConfirmDialog();
-            },
-          ),
-        ]),
-      ),
-    );
-  }
 
   @override
   Widget build(BuildContext context) {
@@ -407,7 +370,9 @@ class _IosAccountIdentity extends StatelessWidget {
             button: true,
             child: GestureDetector(
               behavior: HitTestBehavior.opaque,
-              onTap: signedIn ? () => _showAccount(context, name) : loginDialog,
+              onTap: signedIn
+                  ? () => showAccountDetails(context, name, mobile: true)
+                  : loginDialog,
               child:
                   Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 if (avatar != null) avatar,
@@ -492,7 +457,8 @@ class _IosAccountAction extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final disabledColor = onTap == null ? Theme.of(context).disabledColor : null;
+    final disabledColor =
+        onTap == null ? Theme.of(context).disabledColor : null;
     return Semantics(
       container: true,
       enabled: onTap != null,
@@ -607,8 +573,12 @@ class _AccountIdentityCard extends StatelessWidget {
                           padding: EdgeInsets.zero,
                           minimumSize: const Size(48, 40),
                           alignment: Alignment.centerLeft),
-                      onPressed: signedIn ? logOutConfirmDialog : loginDialog,
-                      child: Text(translate(signedIn ? 'Logout' : 'Login')),
+                      onPressed: signedIn
+                          ? () => showAccountDetails(context,
+                              iosAccountLabel(user.displayNameOrUserName),
+                              mobile: true)
+                          : loginDialog,
+                      child: Text(translate(signedIn ? 'My account' : 'Login')),
                     ),
                   ],
                 ),

@@ -1490,6 +1490,8 @@ class FfiModel with ChangeNotifier {
       final optLocal = bind.mainGetLocalOption(key: kOptionTouchMode);
       if (optLocal != '') {
         _touchMode = optLocal == 'Y';
+      } else if (isMobile && !isWeb) {
+        _touchMode = true;
       } else if (parent.target?._iosSessionEvents != null) {
         // The first RGBA event needs the display dimensions from this event.
         _touchMode = bind.sessionGetToggleOptionSync(
