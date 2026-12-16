@@ -91,6 +91,16 @@ Future<http.Response> miaoRequest(
   }
 }
 
+bool miaoSessionExpired(http.Response response) {
+  if (response.statusCode != 401) return false;
+  try {
+    final body = jsonDecode(utf8.decode(response.bodyBytes));
+    return body is Map && body['error'] == 'Unauthenticated';
+  } on FormatException {
+    return false;
+  }
+}
+
 enum MembershipState { unknown, permanent, active, expired }
 
 class AccountMembership {
@@ -244,7 +254,7 @@ class MiaoAccount extends ChangeNotifier {
         {if (revision != null) 'revision': revision},
         token: _token);
     if (generation != _generation) throw const FormatException();
-    if (response.statusCode == 401 && signedIn) {
+    if (miaoSessionExpired(response) && signedIn) {
       final expired = _onExpired;
       clear();
       expired?.call();
@@ -359,7 +369,7 @@ class MiaoAccount extends ChangeNotifier {
         response = await send(false);
       }
       if (generation != _generation) return false;
-      if (response.statusCode == 401) {
+      if (miaoSessionExpired(response)) {
         final onExpired = _onExpired;
         clear();
         onExpired?.call();

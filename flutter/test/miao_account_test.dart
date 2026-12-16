@@ -1,7 +1,17 @@
+import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/miao_account.dart';
 
 void main() {
+  test('only a confirmed expired or revoked session clears saved login', () {
+    bool expired(int code, String message) =>
+        miaoSessionExpired(http.Response(message, code));
+    expect(expired(401, '{"error":"Unauthenticated"}'), isTrue);
+    expect(expired(401, '{"error":"Device mismatch"}'), isFalse);
+    expect(expired(401, '<html>gateway</html>'), isFalse);
+    expect(expired(503, '{"error":"Unauthenticated"}'), isFalse);
+  });
+
   test('membership reads the sync state and real timestamp', () {
     AccountMembership parse(Object? field) => AccountDirectory.fromJson({
           'owner': 'demo',

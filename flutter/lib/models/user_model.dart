@@ -74,19 +74,28 @@ class UserModel {
           final uuid = await bind.mainGetUuid();
           final token = await desktopSession(origin, uuid, read: true);
           if (token == null || generation != miaoAccount.generation) return;
+          var id = await bind.mainGetMyId();
+          // The service can report a placeholder while starting after an update.
+          for (var attempt = 0; id.isEmpty || id == '0'; attempt++) {
+            if (attempt == 5 || generation != miaoAccount.generation) return;
+            await Future<void>.delayed(const Duration(seconds: 1));
+            id = await bind.mainGetMyId();
+          }
+          if (generation != miaoAccount.generation || isLogin ||
+              origin != miaoAccountOrigin(await bind.mainGetApiServer())) return;
           final response = await miaoRequest(
               origin,
               '/api/currentUser',
               {
                 'uuid': uuid,
-                'id': await bind.mainGetMyId(),
+                'id': id,
                 'deviceInfo': jsonDecode(bind.mainGetLoginDeviceInfo()),
               },
               token: token);
           if (origin != miaoAccountOrigin(await bind.mainGetApiServer()) ||
               generation != miaoAccount.generation ||
               isLogin) return;
-          if (response.statusCode == 401) {
+          if (miaoSessionExpired(response)) {
             await desktopSession(origin, uuid);
           } else if (response.statusCode == 200) {
             final user = jsonDecode(utf8.decode(response.bodyBytes));
