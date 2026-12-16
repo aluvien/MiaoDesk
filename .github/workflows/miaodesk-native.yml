@@ -24,7 +24,10 @@ jobs:
           submodules: recursive
           persist-credentials: false
       - name: Apply MiaoDesk ID policy
-        run: git -C libs/hbb_common apply ../../res/miaodesk-nine-digit.patch
+        shell: bash
+        run: |
+          sed -i 's/\r$//' res/miaodesk-nine-digit.patch libs/hbb_common/src/config.rs
+          git -C libs/hbb_common apply ../../res/miaodesk-nine-digit.patch
       - uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
         with:
           toolchain: '1.81'
