@@ -27,5 +27,7 @@ Source: "..\LICENCE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\NOTICE.md"; DestDir: "{app}"; Flags: ignoreversion
 [Icons]
 Name: "{autoprograms}\MiaoDesk"; Filename: "{app}\MiaoDesk.exe"
+Name: "{autoprograms}\MiaoDesk - Prepare virtual display"; Filename: "{app}\MiaoDeskDisplay.exe"; Parameters: "--prepare"
 [Run]
+Filename: "{app}\MiaoDeskDisplay.exe"; Parameters: "--prepare"; Description: "Prepare virtual display for headless sessions (requires administrator approval)"; Flags: shellexec nowait postinstall skipifsilent unchecked
 Filename: "{app}\MiaoDesk.exe"; Description: "MiaoDesk"; Flags: nowait postinstall skipifsilent

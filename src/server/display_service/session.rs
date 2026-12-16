@@ -59,6 +59,9 @@ fn create() -> ResultType<Option<Screen>> {
     }
     let mut name = [0u16; 32];
     let code = unsafe { miao_start_display(name.as_mut_ptr()) };
+    if code == -1 {
+        return Ok(None);
+    }
     if code != 0 {
         unsafe { miao_release_display() };
         bail!(

@@ -288,11 +288,74 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
 
   static const root = 'Operations';
   static const _quickGap = 9.0;
+  Timer? _rotationTimer;
+  Timer? _resizeTimeout;
+  (int, int)? _pendingSize;
+  bool _followPhone = true;
+  bool? _lastPortrait;
+
+  void _queueRotation() {
+    _rotationTimer?.cancel();
+    _rotationTimer = Timer(const Duration(milliseconds: 350), () {
+      if (!mounted || _inMiniWindow || !_followPhone || !control ||
+          !model.pi.isSet.value || model.waitForFirstImage.value ||
+          !displayAllowed || gFFI.closed) return;
+      final pi = model.pi;
+      final screen = pi.tryGetDisplayIfNotAllDisplay();
+      final modes = pi.currentResolutions;
+      final view = View.of(context).physicalSize;
+      if (screen == null || modes == null || view.isEmpty ||
+          pi.platformAdditions['miaodesk_virtual_display'] != screen.name) return;
+      final portrait = view.height > view.width;
+      if (portrait == _lastPortrait || _pendingSize != null) return;
+      _lastPortrait = portrait;
+      final target = sessionRotationTarget(
+          display: screen.name,
+          virtualDisplay: pi.platformAdditions['miaodesk_virtual_display'],
+          current: sessionDisplayResolution(screen),
+          portrait: portrait,
+          available: modes.map((r) => (r.width, r.height)));
+      if (target != null) _requestSize(target);
+    });
+  }
+
+  void _requestSize((int, int) size) {
+    _resizeTimeout?.cancel();
+    setState(() => _pendingSize = size);
+    _resizeTimeout = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      setState(() => _pendingSize = null);
+      gFFI.canvasModel.updateViewStyle();
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+          content: Text(_chinese ? '分辨率切换未确认，请检查远端屏幕。' :
+              'Display change not confirmed. Check the remote screen.')));
+    });
+    bind.sessionChangeResolution(sessionId: sid, display: model.pi.currentDisplay,
+        width: size.$1, height: size.$2);
+  }
+
+  void _displayChanged() {
+    final screen = model.pi.tryGetDisplayIfNotAllDisplay();
+    if (_pendingSize == null || screen == null ||
+        sessionDisplayResolution(screen) != _pendingSize) return;
+    _resizeTimeout?.cancel();
+    final confirmed = _pendingSize;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || _pendingSize != confirmed) return;
+      gFFI.canvasModel.updateViewStyle();
+      setState(() => _pendingSize = null);
+      _queueRotation();
+    });
+    WidgetsBinding.instance.scheduleFrame();
+  }
+
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    model.addListener(_displayChanged);
+    _queueRotation();
     if (isAndroid) {
       _window.setMethodCallHandler(_windowChanged);
       _checkMiniWindow();
@@ -301,6 +364,9 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
     quickDisplay = bind.mainGetLocalOption(key: 'ios-quick-display') == 'Y';
     _toolbarReadiness = everAll([model.pi.isSet, model.waitForFirstImage], (_) {
       if (!model.pi.isSet.value || model.waitForFirstImage.value) {
+        _lastPortrait = null;
+        _pendingSize = null;
+        _resizeTimeout?.cancel();
         // The keyboard remounts on page one after a reconnect.
         modifiers.clear();
         secondary = false;
@@ -318,6 +384,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
       } else if (panel == 'Advanced settings') {
         _readAdvanced();
       }
+      _queueRotation();
       _scheduleHide();
     });
     _scheduleHide();
@@ -326,6 +393,9 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    model.removeListener(_displayChanged);
+    _rotationTimer?.cancel();
+    _resizeTimeout?.cancel();
     if (isAndroid) _window.setMethodCallHandler(null);
     _audioPoll?.cancel();
     _toolbarReadiness.dispose();
@@ -393,6 +463,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
 
   @override
   void didChangeMetrics() {
+    _queueRotation();
     // iOS can report a transient keyboard inset while receiving the first frame.
     if (!isIOS || !mounted || widget.ime || remote._showEdit ||
         !model.pi.isSet.value || View.of(context).viewInsets.bottom != 0) return;
@@ -814,7 +885,8 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                 ? Rect.fromLTRB(0, top, size.width - padding.horizontal,
                     math.max(top + 1, bottom + lift - origin))
                 : null,
-            child: widget.child,
+            child: AbsorbPointer(
+                absorbing: _pendingSize != null, child: widget.child),
           );
         }),
       ),
@@ -1744,6 +1816,16 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                       : null,
                   label: Text(sessionMonitorLabel(pi, i)),
                   reason: i == pi.currentDisplay ? null : restriction),
+            if (screen != null && screen.name.isNotEmpty &&
+                pi.platformAdditions['miaodesk_virtual_display'] == screen.name &&
+                reason == null)
+              row('', Icons.screen_rotation_outlined,
+                  label: Text(_chinese ? '跟随手机旋转' : 'Follow phone rotation'),
+                  enabled: _followPhone, change: (v) {
+                setState(() => _followPhone = v);
+                _lastPortrait = null;
+                _queueRotation();
+              }),
             if (current != null)
               row('Resolution', null,
                   value: '${current.$1} × ${current.$2}',
@@ -1797,11 +1879,10 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     pi.currentDisplay != display ||
                     pi.currentResolutions != resolutions ||
                     resolutionReason != null) return;
-                bind.sessionChangeResolution(
-                    sessionId: sid,
-                    display: display,
-                    width: size.$1,
-                    height: size.$2);
+                _rotationTimer?.cancel();
+                final view = View.of(context).physicalSize;
+                _lastPortrait = view.height > view.width;
+                _requestSize(size);
               }),
           ])
         ];

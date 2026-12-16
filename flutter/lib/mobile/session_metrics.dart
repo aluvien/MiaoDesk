@@ -14,3 +14,18 @@ String sessionMegabytesPerMinute(String? speed) {
   if (megabytes > 0 && megabytes < 0.1) return '< 0.1';
   return megabytes.toStringAsFixed(1);
 }
+
+(int, int)? sessionRotationTarget({
+  required String display,
+  required Object? virtualDisplay,
+  required (int, int) current,
+  required bool portrait,
+  required Iterable<(int, int)> available,
+}) {
+  if (display.isEmpty || display != virtualDisplay) return null;
+  final (width, height) = current;
+  if (width <= 0 || height <= 0 || width == height ||
+      (height > width) == portrait) return null;
+  final rotated = (height, width);
+  return available.contains(rotated) ? rotated : null;
+}
