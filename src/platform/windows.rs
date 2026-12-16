@@ -3148,12 +3148,26 @@ fn str_to_device_name(name: &str) -> [u16; 32] {
     result
 }
 
+extern "C" {
+    fn miao_mode(name: *const u16, width: u32, height: u32, test: bool) -> i32;
+}
+
 pub fn resolutions(name: &str) -> Vec<Resolution> {
     unsafe {
         let mut dm: DEVMODEW = std::mem::zeroed();
         let mut v = vec![];
         let mut num = 0;
         let device_name = str_to_device_name(name);
+        if miaodesk_user_install_dir().is_some() && miao_mode(device_name.as_ptr(), 1920, 1080, true) >= 0 {
+            for (w, h) in [(1920, 1080), (2560, 1440), (3840, 2160), (1280, 720)] {
+                for (width, height) in [(w, h), (h, w)] {
+                    if miao_mode(device_name.as_ptr(), width, height, true) == 1 {
+                        v.push(Resolution { width: width as _, height: height as _, ..Default::default() });
+                    }
+                }
+            }
+            return v;
+        }
         loop {
             if EnumDisplaySettingsW(device_name.as_ptr(), num, &mut dm) == 0 {
                 break;
@@ -3201,6 +3215,13 @@ pub(super) fn change_resolution_directly(
     unsafe {
         let mut dm: DEVMODEW = std::mem::zeroed();
         dm.dmSize = std::mem::size_of::<DEVMODEW>() as _;
+        if miaodesk_user_install_dir().is_some() {
+            match miao_mode(device_name.as_ptr(), width as _, height as _, false) {
+                1 => return Ok(()),
+                0 => bail!("Virtual display mode unavailable"),
+                _ => {}
+            }
+        }
         dm.dmPelsWidth = width as _;
         dm.dmPelsHeight = height as _;
         dm.dmFields = DM_PELSHEIGHT | DM_PELSWIDTH;

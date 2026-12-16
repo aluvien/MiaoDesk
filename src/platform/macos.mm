@@ -319,6 +319,9 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
         return ret;
     }
     int numModes = CFArrayGetCount(allModes);
+    // Avoid an 8K backing store for a 4K session.
+    const bool nativePixels = CGDisplayVendorNumber(display) == 0x4d44 &&
+        CGDisplayModelNumber(display) == 0x1501 && (width > 1920 || height > 1920);
     CGDisplayModeRef preferredHiDPIMode = NULL;
     CGDisplayModeRef fallbackMode = NULL;
     for (int i = 0; i < numModes; i++) {
@@ -329,6 +332,7 @@ extern "C" bool MacSetMode(CGDirectDisplayID display, uint32_t width, uint32_t h
             bitDepth(currentMode) == bitDepth(mode)) {
 
             if (isHiDPIMode(mode)) {
+                if (nativePixels) continue;
                 preferredHiDPIMode = mode;
                 break;
             } else {

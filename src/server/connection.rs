@@ -470,6 +470,8 @@ pub struct Connection<'a> {
     start_cm_ipc_para: Option<StartCmIpcPara>,
     auto_disconnect_timer: Option<(Instant, u64)>,
     authed_conn_id: Option<self::raii::AuthedConnID>,
+    #[cfg(any(windows, target_os = "macos"))]
+    display_lease: Option<display_service::session::Lease>,
     file_remove_log_control: FileRemoveLogControl,
     last_supported_encoding: Option<SupportedEncoding>,
     services_subed: bool,
@@ -707,6 +709,8 @@ impl Connection<'_> {
             }),
             auto_disconnect_timer: None,
             authed_conn_id: None,
+            #[cfg(any(windows, target_os = "macos"))]
+            display_lease: None,
             file_remove_log_control: FileRemoveLogControl::new(id),
             last_supported_encoding: None,
             services_subed: false,
@@ -2296,6 +2300,21 @@ impl Connection<'_> {
 
             try_activate_screen();
 
+            #[cfg(any(windows, target_os = "macos"))]
+            if self.display_lease.is_none() {
+                match tokio::task::spawn_blocking(display_service::session::acquire).await {
+                    Ok(Ok(lease)) => self.display_lease = lease,
+                    Ok(Err(e)) => {
+                        self.send_login_error_before_close(e).await;
+                        return false;
+                    }
+                    Err(e) => {
+                        log::error!("Virtual display task failed: {e}");
+                        self.send_login_error_before_close("无法初始化显示器，请接入显示器后重试。").await;
+                        return false;
+                    }
+                }
+            }
             let displays_on_login = match select_screen_msg {
                 Some(msg_out) => {
                     super::display_service::update_get_sync_displays_on_login_with_msg(
@@ -2318,6 +2337,12 @@ impl Connection<'_> {
                     }
                     // A separate primary lookup here could race with display hot-plug.
                     self.display_idx = primary_display_idx;
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if let Some(index) = self.display_lease.as_ref().and_then(|l| l.index(&displays)) {
+                        self.display_idx = index;
+                        platform_additions.insert("miaodesk_virtual_display".into(), json!(displays[index].name));
+                        pi.platform_additions = serde_json::Value::Object(platform_additions).to_string();
+                    }
                     pi.displays = displays;
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7473,7 +7498,11 @@ mod raii {
                 #[cfg(not(any(target_os = "android", target_os = "ios")))]
                 display_service::restore_resolutions();
                 #[cfg(windows)]
-                let _ = virtual_display_manager::reset_all();
+                if crate::platform::miaodesk_user_install_dir().is_none() {
+                    let _ = virtual_display_manager::reset_all();
+                } else {
+                    let _ = crate::privacy_mode::turn_off_privacy(0, None);
+                }
                 #[cfg(target_os = "linux")]
                 if self.1 == AuthConnType::Remote || self.1 == AuthConnType::ViewCamera {
                     wayland::try_close_portal_session();
