@@ -1,0 +1,38 @@
+--- a/src/config.rs
++++ b/src/config.rs
+@@ -1206,27 +1206,5 @@
+
+     fn get_auto_id() -> Option<String> {
+-        #[cfg(any(target_os = "android", target_os = "ios"))]
+-        {
+-            return Some(
+-                rand::thread_rng()
+-                    .gen_range(1_000_000_000..2_000_000_000)
+-                    .to_string(),
+-            );
+-        }
+-
+-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+-        {
+-            let mut id = 0u32;
+-            if let Ok(Some(ma)) = mac_address::get_mac_address() {
+-                for x in &ma.bytes()[2..] {
+-                    id = (id << 8) | (*x as u32);
+-                }
+-                id &= 0x1FFFFFFF;
+-                log::info!("Generated id {}", id);
+-                Some(id.to_string())
+-            } else {
+-                None
+-            }
+-        }
++        Some(rand::thread_rng().gen_range(600_000_000..1_000_000_000).to_string())
+     }
+
+@@ -1453,5 +1431,5 @@
+         let id = Self::get_id();
+         let mut rng = rand::thread_rng();
+-        let new_id = rng.gen_range(1_000_000_000..2_000_000_000).to_string();
++        let new_id = rng.gen_range(600_000_000..1_000_000_000).to_string();
+         Config::set_id(&new_id);
+         log::info!("id updated from {} to {}", id, new_id);

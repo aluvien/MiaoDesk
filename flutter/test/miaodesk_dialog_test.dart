@@ -41,6 +41,39 @@ void main() {
     await dialog;
   });
 
+  testWidgets('desktop update indicator checks in the background and honors opt-out',
+      (tester) async {
+    var enabled = false;
+    var requests = 0;
+    final arch = Platform.version.contains('macos_x64') ? 'x64' : 'arm64';
+    final name = 'MiaoDesk-macOS-$arch.dmg';
+    const tag = 'v0.0.1-build.12';
+    final icon = find.byIcon(Icons.arrow_circle_up_outlined);
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(
+          body: MiaoUpdateIndicator(enabled: () => enabled))));
+      await tester.pumpAndSettle();
+      expect(requests, 0);
+      expect(icon, findsNothing);
+      enabled = true;
+      await tester.pump(const Duration(hours: 4));
+      await tester.pumpAndSettle();
+      expect(icon, findsOneWidget);
+      expect(find.byType(Dialog), findsNothing);
+      await tester.pump(const Duration(hours: 4));
+      await tester.pumpAndSettle();
+      expect(icon, findsNothing);
+      expect(requests, 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((_) async => http.Response(jsonEncode({
+        'draft': false, 'prerelease': false,
+        'tag_name': ++requests == 1 ? tag : 'v0.0.1-build.4',
+        'assets': [{'name':name, 'state':'uploaded', 'size':123,
+          'browser_download_url':'https://github.com/aluvien/MiaoDesk/releases/download/$tag/$name',
+          'digest':'sha256:${'a' * 64}'}],
+      }), 200)));
+  }, skip: !Platform.isMacOS);
+
   testWidgets('manual download opens the matching Mac installer',
       (tester) async {
     const channel = MethodChannel('plugins.flutter.io/url_launcher');

@@ -46,3 +46,7 @@ Any remote user can obtain the [corresponding source](https://github.com/aluvien
 ### 应用内更新签名
 
 Windows 发布时使用离线 RSA 3072 位密钥，对 ASCII 文本 `版本号:小写SHA256`（例如四段版本号 `0.0.1.10`，不含换行）进行 SHA-256 / PKCS#1 v1.5 签名。将标准 Base64 签名以 `<!-- miaodesk-win-rsa-sha256:签名 -->` 加入对应 GitHub Release 正文。客户端使用内置公钥验签。独立发行版须替换为自己的公钥，并保持后续版本签名连续。Mac 要求与当前应用相同的 Apple 签名团队和应用标识，Android 要求相同包名、相同签名和更高版本号。不得把签名私钥提交到仓库。
+
+### Device ID policy for native builds
+
+After initializing submodules, apply the client patch once before compiling any native library. Run `git -C libs/hbb_common apply ../../res/miaodesk-nine-digit.patch` from the project root. The patch only changes automatic number generation and collision retries. Existing registered IDs remain valid.

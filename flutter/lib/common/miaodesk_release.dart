@@ -553,3 +553,76 @@ Future<void> showMiaoDeskAbout(BuildContext context) async {
     ),
   );
 }
+
+class MiaoUpdateIndicator extends StatefulWidget {
+  const MiaoUpdateIndicator({super.key, required this.enabled});
+  final bool Function() enabled;
+
+  @override
+  State<MiaoUpdateIndicator> createState() => _MiaoUpdateIndicatorState();
+}
+
+class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
+    with WidgetsBindingObserver {
+  Timer? _timer;
+  MiaoRelease? _available;
+  bool _checking = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _timer = Timer.periodic(const Duration(hours: 4), (_) => _check());
+    _check();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    if (!widget.enabled()) {
+      if (_available != null) setState(() => _available = null);
+      return;
+    }
+    if (_checking) return;
+    _checking = true;
+    final result = await _checkDesktopRelease();
+    _checking = false;
+    if (!mounted || result == null) return;
+    setState(() => _available = widget.enabled() ? result.update : null);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final release = _available;
+    if (release == null || !widget.enabled()) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(color: const Color(0xffededed)),
+        ),
+        child: SizedBox.square(
+          dimension: 37,
+          child: IconButton(
+            padding: EdgeInsets.zero,
+            tooltip: '${_zh(context) ? "下载更新" : "Download update"} · ${release.label}',
+            onPressed: () => _installUpdate(context, release),
+            icon: const Icon(Icons.arrow_circle_up_outlined,
+                size: 22, color: Color(0xff21bd46)),
+          ),
+        ),
+      ),
+    );
+  }
+}

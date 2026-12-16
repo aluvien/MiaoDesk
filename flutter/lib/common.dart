@@ -4148,6 +4148,8 @@ void earlyAssert() {
 void checkUpdate() {
   if (!isWeb && (isIOS || isAndroid || isWindows || isMacOS) &&
       !bind.isCustomClient()) {
+    // The desktop workspace owns its non-modal update indicator.
+    if ((isWindows || isMacOS) && !bind.isIncomingOnly() && !bind.isOutgoingOnly()) return;
     if (!isIOS && mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)) {
       Timer(const Duration(seconds: 3), () {
         final context = globalKey.currentState?.overlay?.context;

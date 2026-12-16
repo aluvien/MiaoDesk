@@ -34,11 +34,11 @@ import 'package:window_manager/window_manager.dart';
 import 'package:window_size/window_size.dart' as window_size;
 
 import '../../common/widgets/apple_device_badge.dart';
-import '../../common/widgets/account_details.dart';
 import '../../common/widgets/login.dart';
 import 'workspace_directory.dart';
 import '../../models/miao_account.dart';
 import '../widgets/favorite_device_dialog.dart';
+import '../widgets/miao_profile_menu.dart';
 import '../widgets/miaodesk_dialog.dart';
 import 'mac_workspace_style.dart';
 import 'desktop_message_center.dart';

@@ -69,7 +69,7 @@ class _AccountBinding extends Fake implements RustdeskImpl {
   String mainResolveAvatarUrl({required String avatar, dynamic hint}) => '';
 }
 
-void _loadFixture({String state = 'active', bool withComputer = false}) {
+void _loadFixture({String state = 'active', bool withComputer = false, bool withPhone = true}) {
   gFFI.userModel.userName.value = 'fixture-account';
   gFFI.userModel.displayName.value = 'Demo account';
   miaoAccount.signIn(
@@ -84,8 +84,8 @@ void _loadFixture({String state = 'active', bool withComputer = false}) {
     },
     'devices': [
       {'id': '700001', 'name': 'Demo local desktop', 'online': true},
-      {'id': '700002', 'name': 'Demo iPhone', 'os': 'iOS', 'online': true},
-      {'id': '700002', 'name': 'Duplicate iPhone', 'os': 'iOS', 'online': true},
+      if (withPhone) {'id': '700002', 'name': 'Demo iPhone', 'os': 'iOS', 'online': true},
+      if (withPhone) {'id': '700002', 'name': 'Duplicate iPhone', 'os': 'iOS', 'online': true},
       {
         'id': '700003',
         'name': 'Offline laptop',
@@ -178,6 +178,8 @@ void main() {
           const MaterialApp(home: Scaffold(body: DesktopHomePage())));
       await tester.pumpAndSettle();
       expect(find.text('Demo iPhone'), findsOneWidget);
+      expect(tester.getCenter(find.byTooltip('Refresh')).dy,
+          closeTo(tester.getCenter(find.text('Computers')).dy, 1));
       expect(find.text('Demo local desktop'), findsNothing);
       expect(find.text('Duplicate iPhone'), findsNothing);
       expect(find.text('Offline laptop'), findsNothing);
@@ -191,21 +193,34 @@ void main() {
           tester.getRect(details.last).right);
       expect(tester.takeException(), isNull);
     }
+    for (final computer in [true, false]) {
+      _loadFixture(withPhone: false, withComputer: computer);
+      await tester.pumpAndSettle();
+      expect(find.text('Phones and tablets'), findsNothing);
+      expect(find.byTooltip('Refresh'), findsOneWidget);
+      expect(find.text('Computers'), computer ? findsOneWidget : findsNothing);
+      if (computer) {
+        expect(tester.getCenter(find.byTooltip('Refresh')).dy,
+            closeTo(tester.getCenter(find.text('Computers')).dy, 1));
+      }
+    }
     _loadFixture(state: 'permanent');
     await tester.pumpAndSettle();
     expect(find.text('Computers'), findsNothing);
     expect(find.text('Phones and tablets'), findsOneWidget);
 
+    expect(tester.getCenter(find.byTooltip('Refresh')).dy,
+        closeTo(tester.getCenter(find.text('Phones and tablets')).dy, 1));
     await tester.tap(find.byTooltip('Account'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.text('Permanent'), findsOneWidget);
-    expect(find.text('1').last, findsOneWidget);
-    expect(find.text('iOS · 700002'), findsOneWidget);
+    expect(find.textContaining('Online devices (excluding this device)  1'), findsOneWidget);
+    expect(find.text('Demo account'), findsOneWidget);
     miaoAccount.clear();
     await tester.pumpAndSettle();
     expect(find.text('Permanent'), findsNothing);
-    expect(find.text('iOS · 700002'), findsNothing);
+    expect(find.text('Demo account'), findsNothing);
     binding.api.complete('');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();

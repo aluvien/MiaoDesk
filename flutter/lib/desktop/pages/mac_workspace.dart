@@ -234,6 +234,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                 () => _go(HomeDestination.manage),
                                 size: 16),
                         ]))),
+                        MiaoUpdateIndicator(
+                            enabled: () => mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)),
                         _tools(),
                         if (isWindows && !kUseCompatibleUiMode) ...[
                           const SizedBox(width: 12),
@@ -389,13 +391,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                         isLabelVisible: _inbox.unread > 0,
                         child: macTool(Icons.notifications_none_rounded,
                             'Message center', () => DesktopMessageCenter.open(context, _inbox),
-                            size: 21))),
+                            size: 20))),
                 const SizedBox(width: 6),
                 Obx(() {
                   final signedIn = gFFI.userModel.isLogin;
                   return SizedBox.square(
                       dimension: 32,
-                      child: IconButton(
+                      child: Builder(builder: (anchor) => IconButton(
                           padding: EdgeInsets.zero,
                           splashRadius: 15,
                           tooltip: translate('Account'),
@@ -406,20 +408,28 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     if (!mounted) return;
                                     final user = gFFI.userModel;
                                     if (user.isLogin) {
-                                      showAccountDetails(
-                                        context,
-                                        maskedAccount(user.displayNameOrUserName),
-                                        onLogout: () => workspaceSensitiveAction(
-                                            logOutConfirmDialog),
-                                      );
+                                      showMiaoProfileMenu(anchor,
+                                          onLogout: () => workspaceSensitiveAction(
+                                              logOutConfirmDialog));
                                     } else {
                                       _popover(2);
                                     }
                                   }),
-                          icon: signedIn
-                              ? _avatar(11)
-                              : const Icon(Icons.account_circle_outlined,
-                                  size: 20, color: Color(0xff656565))));
+                          icon: Stack(clipBehavior: Clip.none, children: [
+                            const Icon(Icons.account_circle_outlined,
+                                size: 20, color: Color(0xff656565)),
+                            if (signedIn)
+                              Positioned(
+                                  bottom: -1,
+                                  right: -1,
+                                  child: Container(
+                                      width: 8,
+                                      height: 8,
+                                      decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          border: Border.all(color: Colors.white, width: 1.3),
+                                          color: const Color(0xff28b86a)))),
+                          ]))));
                 }),
                 const SizedBox(width: 6),
                 macTool(Icons.menu_rounded, 'More', () => _popover(3),
@@ -612,6 +622,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   : miaoAccount.failed
                       ? (zh ? '同步失败，请刷新' : 'Sync failed. Refresh to retry.')
                       : '',
+              maxLines: 2, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12, color: Colors.black54))),
       macTool(Icons.refresh_rounded, 'Refresh',
           syncing ? null : () {
@@ -660,8 +671,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     final peers = _onlineDevices();
     final computer = peers.where((p) => !isMobileAccountPeer(p)).toList();
     final phone = peers.where(isMobileAccountPeer).toList();
-    Widget group(String title, int count, bool expanded, VoidCallback tap) =>
-        InkWell(
+    Widget group(String title, int count, bool expanded, VoidCallback tap,
+            {required bool first}) =>
+        Row(children: [
+          Expanded(flex: 3, child: InkWell(
             onTap: tap,
             child: SizedBox(
                 height: 45,
@@ -681,9 +694,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   Text(' $count',
                       style:
                           const TextStyle(color: Colors.black54, fontSize: 14)),
-                ])));
+                ])))),
+          if (first) Expanded(flex: 2, child: refresh),
+        ]);
     return [
-      refresh,
+      if (peers.isEmpty) refresh,
       if (guide) ...[
         macPanel(
             Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
@@ -710,13 +725,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       ],
       if (computer.isNotEmpty) ...[
         group('Computers', computer.length, computers,
-            () => setState(() => computers = !computers)),
+            () => setState(() => computers = !computers), first: true),
         if (computers)
           for (final peer in computer) _device(peer),
       ],
       if (phone.isNotEmpty) ...[
         group('Phones and tablets', phone.length, phones,
-            () => setState(() => phones = !phones)),
+            () => setState(() => phones = !phones), first: computer.isEmpty),
         if (phones)
           for (final peer in phone) _device(peer),
       ],

@@ -7,6 +7,7 @@ void main() {
     test('groups typed IDs from the right', () {
       expect(formatID('53464938'), '53 464 938');
       expect(formatID('123456789'), '123 456 789');
+      expect(trimID(formatID('1123456789')), '1123456789');
       expect(formatID('1234'), '1 234');
     });
 
