@@ -255,6 +255,17 @@ class RustDeskMultiWindowManager {
     }
     final msg = jsonEncode(params);
 
+    // A Mac window closed before its first Flutter build never sent "hide".
+    if (isMacOS && type == WindowType.RemoteDesktop && windows.isNotEmpty) {
+      final previous = windows.toList();
+      final live = await DesktopMultiWindow.getAllSubWindowIds();
+      for (final id in previous.where((id) => !live.contains(id))) {
+        windows.remove(id);
+        _activeWindows.remove(id);
+        _inactiveWindows.remove(id);
+      }
+    }
+
     // separate window for file transfer is not supported
     bool openInTabs = type != WindowType.RemoteDesktop ||
         mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);

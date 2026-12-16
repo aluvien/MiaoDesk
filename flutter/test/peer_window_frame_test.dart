@@ -5,7 +5,7 @@ import 'package:flutter_hbb/generated_bridge.dart';
 import 'package:flutter_hbb/models/platform_model.dart';
 import 'package:flutter_hbb/models/state_model.dart';
 import 'package:flutter_hbb/utils/multi_window_manager.dart';
-import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_test/flutter_test.dart' hide isMacOS;
 
 const _peerId = '123456789';
 const _peerKey = '$_peerId/${kWindowPrefix}RemoteDesktop';
@@ -45,6 +45,19 @@ class _Binding extends Fake implements RustdeskImpl {
       dynamic hint}) {
     peerFrames['$id/$k'] = v;
   }
+
+  @override
+  String mainGetLocalOption({required String key, dynamic hint}) => 'Y';
+
+  @override
+  String mainGetPeerOptionSync(
+          {required String id, required String key, dynamic hint}) => '';
+
+  @override
+  String mainGetAppNameSync({dynamic hint}) => 'MiaoDesk';
+
+  @override
+  String mainGetPeerSync({required String id, dynamic hint}) => '{"info":{}}';
 
   @override
   bool isIncomingOnly({dynamic hint}) => false;
@@ -94,4 +107,28 @@ void main() {
     expect(saved.isMaximized, isFalse);
     expect(saved.isFullscreen, isTrue);
   });
+
+  testWidgets('reconnect replaces a Mac window closed before its first frame',
+      (tester) async {
+    platformFFI.setBindingForTesting(_Binding({}, {}));
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('mixin.one/flutter_multi_window');
+    const events = MethodChannel('mixin.one/flutter_multi_window_channel');
+    messenger.setMockMethodCallHandler(events, (call) async {
+      throw PlatformException(code: '-1', message: 'Window already closed');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(events, null));
+    var nextId = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'createWindow') return ++nextId;
+      if (call.method == 'getAllSubWindowIds') return <int>[];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    final first = await rustDeskWinManager.newRemoteDesktop(_peerId);
+    final retry = await rustDeskWinManager.newRemoteDesktop(_peerId);
+    expect(retry.windowId, isNot(first.windowId));
+    expect(rustDeskWinManager.getActiveWindows(), {retry.windowId});
+  }, skip: !isMacOS);
 }

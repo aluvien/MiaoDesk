@@ -395,6 +395,9 @@ class _DesktopTabState extends State<DesktopTab>
     super.initState();
     DesktopMultiWindow.addListener(this);
     windowManager.addListener(this);
+    if (isMacOS && tabType == DesktopTabType.remoteScreen) {
+      WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+    }
 
     Future.delayed(Duration(milliseconds: 500), () {
       if (isMainWindow) {

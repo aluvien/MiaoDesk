@@ -11,6 +11,7 @@ import 'package:flutter_hbb/common/widgets/overlay.dart';
 import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
 import 'desktop/pages/desktop_setting_page.dart';
 import 'desktop/pages/desktop_home_page.dart';
+import 'desktop/pages/macos_session_window.dart';
 import 'desktop/pages/desktop_message_center.dart';
 import 'package:flutter_hbb/desktop/pages/install_page.dart';
 import 'package:flutter_hbb/desktop/pages/server_page.dart';
@@ -227,8 +228,12 @@ void runMultiWindow(
 ) async {
   await initEnv(appType);
   final title = getWindowName();
-  // set prevent close to true, we handle close event manually
-  WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  // A Mac remote window must remain natively closable until DesktopTab
+  // has installed the listener that handles the red close button.
+  final macRemote = isMacOS && appType == kAppTypeDesktopRemote;
+  if (!macRemote) {
+    WindowController.fromWindowId(kWindowId!).setPreventClose(true);
+  }
   if (isMacOS) {
     disableWindowMovable(kWindowId);
   }
@@ -318,7 +323,12 @@ void runMultiWindow(
       exit(0);
   }
   // show window from hidden status
-  WindowController.fromWindowId(kWindowId!).show();
+  final window = WindowController.fromWindowId(kWindowId!);
+  if (macRemote) {
+    await showMacOSRemoteWindow(window);
+  } else {
+    window.show();
+  }
 }
 
 void runConnectionManagerScreen() async {

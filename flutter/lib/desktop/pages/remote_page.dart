@@ -25,6 +25,7 @@ import '../widgets/session_quality_panel.dart';
 import '../widgets/kb_layout_type_chooser.dart';
 import '../widgets/tabbar_widget.dart';
 import 'macos_full_screen_focus_recovery.dart';
+import 'macos_session_window.dart';
 
 import 'package:flutter_hbb/native/custom_cursor.dart'
     if (dart.library.html) 'package:flutter_hbb/web/custom_cursor.dart';
@@ -584,9 +585,12 @@ class _RemotePageState extends State<RemotePage>
     stateGlobal.isFocused.value = true;
     _restoreVisibleMacOSWindow();
 
-    // Normal macOS windows wait for PointerEnter or PointerDown. A focused
-    // fullscreen Space queues delayed recovery; if this window blurs again, the
-    // pending recovery is cancelled before native input can reactivate.
+    // Returning to a window with a stationary pointer emits no PointerEnter.
+    if (isMacOS && !stateGlobal.fullscreen.value &&
+        !_ffi.inputModel.relativeMouseMode.value && _macOSLocalFocusLost) {
+      unawaited(_restoreMacOSCanvasFocus());
+    }
+    // Blurring a fullscreen Space cancels its pending focus recovery.
     // Regression: switch directly between fullscreen remote Spaces without
     // moving or clicking; only the newly focused session may receive input.
     if (isMacOS &&
@@ -621,6 +625,22 @@ class _RemotePageState extends State<RemotePage>
       }
       _ffi.inputModel.onWindowFocus();
     }
+    _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
+  }
+
+  Future<void> _restoreMacOSCanvasFocus() async {
+    final point = await kMacOSPermChannel
+        .invokeListMethod<double>('focusedSessionPointer');
+    if (!mounted || point == null || !_isMacOSKeyboardContextActive ||
+        !_macOSLocalFocusLost || _macOSInputSuppressed ||
+        _blockableOverlayState.middleBlocked.value ||
+        _ffi.dialogManager.hasOpenDialogs || stateGlobal.fullscreen.value ||
+        _ffi.inputModel.relativeMouseMode.value) return;
+    if (!macOSPointerTargetsCanvas(context, Offset(point[0], point[1]), enterView)) {
+      return;
+    }
+    _cursorOverImage.value = true;
+    _macOSLocalFocusLost = false;
     _syncMacOSKeyboardGrab(reassert: true, allowInactiveLifecycle: true);
   }
 

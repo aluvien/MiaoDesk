@@ -334,6 +334,19 @@ class MainFlutterWindow: NSWindow {
                 case "enableSessionHover":
                     registrar.view?.window?.acceptsMouseMovedEvents = true
                     result(nil)
+                case "focusedSessionPointer":
+                    guard let view = registrar.view, let window = view.window,
+                          window !== self, NSApp.isActive, !NSApp.isHidden,
+                          window.isKeyWindow, window.isVisible, !window.isMiniaturized else {
+                        result(nil)
+                        return
+                    }
+                    let point = view.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                    guard view.bounds.contains(point) else {
+                        result(nil)
+                        return
+                    }
+                    result([point.x, view.isFlipped ? point.y : view.bounds.maxY - point.y])
                 case "resumeVisibleSession":
                     if let window = registrar.view?.window,
                        NSApp.isActive, !NSApp.isHidden,
