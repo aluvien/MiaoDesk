@@ -1,3 +1,4 @@
+import '../../common/widgets/member_avatar.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 
@@ -184,8 +185,8 @@ class MiaoProfileMenu extends StatelessWidget {
                 ),
               ),
             ),
-            buildAvatarWidget(avatar: avatar, size: 62, fallback: fallback) ??
-                fallback,
+            MemberAvatar(size: 62, editable: true, fallback:
+                buildAvatarWidget(avatar: avatar, size: 62, fallback: fallback) ?? fallback),
             const SizedBox(height: 10),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               Flexible(

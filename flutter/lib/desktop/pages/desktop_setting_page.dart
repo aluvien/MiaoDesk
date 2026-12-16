@@ -1,3 +1,4 @@
+import '../../common/widgets/member_avatar.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -2510,10 +2511,8 @@ class _AccountState extends State<_Account> {
     // Resolve relative avatar path at display time
     final avatar =
         bind.mainResolveAvatarUrl(avatar: gFFI.userModel.avatar.value);
-    return buildAvatarWidget(
-      avatar: avatar,
-      size: 44,
-    );
+    return MemberAvatar(size: 44, editable: true, fallback:
+        buildAvatarWidget(avatar: avatar, size: 44) ?? const Icon(Icons.account_circle_outlined, size: 44));
   }
 }
 

@@ -17,11 +17,11 @@ List<Peer> accountPeers(AccountDirectory? data, String owner, String local,
   ];
 }
 
-List<Peer> onlineAccountPeers(
+List<Peer> savedAccountPeers(
     AccountDirectory? data, String owner, String local) {
   return [
-    for (final device in data?.onlineDevices(owner, local) ?? const [])
-      _accountPeer(device, device)..online = true,
+    for (final device in data?.savedDevices(owner, local) ?? const [])
+      _accountPeer(device, device)..online = device['online'] == true,
   ];
 }
 

@@ -1,3 +1,4 @@
+import 'common/widgets/ime_enter_guard.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
@@ -1115,6 +1116,7 @@ class CustomAlertDialog extends StatelessWidget {
             onSubmit != null &&
             (key.logicalKey == LogicalKeyboardKey.enter ||
                 key.logicalKey == LogicalKeyboardKey.numpadEnter)) {
+          if (ImeEnterGuard.blocksAction) return KeyEventResult.skipRemainingHandlers;
           if (key is RawKeyDownEvent) onSubmit?.call();
           return KeyEventResult.handled;
         } else if (key.logicalKey == LogicalKeyboardKey.tab) {
@@ -1136,7 +1138,8 @@ class CustomAlertDialog extends StatelessWidget {
           title: title,
           content: ConstrainedBox(
             constraints: contentBoxConstraints,
-            child: content,
+            child: (isMacOS || isWindows) && onSubmit != null
+                ? ImeEnterGuard(child: content) : content,
           ),
           actions: actions,
           titlePadding: titlePadding ?? MyTheme.dialogTitlePadding(),

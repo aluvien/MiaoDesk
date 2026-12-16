@@ -1,3 +1,6 @@
+import '../../common/widgets/ime_enter_guard.dart';
+import '../../common/widgets/member_avatar.dart';
+import '../../common/widgets/saved_devices.dart';
 import 'dart:async';
 import 'dart:io';
 import 'dart:convert';
@@ -208,35 +211,31 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         listenable: Listenable.merge([miaoAccount, gFFI.serverModel.serverId]),
         builder: (context, _) {
           final owner = gFFI.userModel.userName.value;
-          final peers = onlineAccountPeers(
+          final peers = savedAccountPeers(
               miaoAccount.failed ? null : miaoAccount.directoryFor(owner),
               owner,
               gFFI.serverModel.serverId.text);
           return ListView(
             padding: const EdgeInsets.fromLTRB(22, 20, 22, 24),
             children: [
-              if (miaoAccount.failed)
-                TextButton(
-                  onPressed: miaoAccount.busy
-                      ? null
-                      : gFFI.userModel.refreshCurrentUser,
-                  child: Text(translate('Retry')),
-                ),
+              if (peers.isEmpty) const SavedDevicesPlaceholder(),
               if (peers.isNotEmpty)
                 WorkspaceDeviceSection(
-                  title: '${translate('Online devices')} (${peers.length})',
+                  title: '${translate('My devices')} (${peers.length})',
                   rows: [
                     for (final peer in peers)
                       WorkspaceDeviceRow(
                         name: peer.hostname.isEmpty ? peer.id : peer.hostname,
-                        detail: '${peer.platform} · ${peer.id}',
+                        detail: '${peer.platform} · ${peer.id} · ${devicePresence(context, peer.id, peer.online)}',
                         icon: isMobileAccountPeer(peer)
                             ? Icons.phone_android_outlined
                             : Icons.desktop_windows_outlined,
-                        action: TextButton(
-                          onPressed: () => connect(context, peer.id),
+                        action: Row(mainAxisSize: MainAxisSize.min, children: [
+                          RemoveSavedDevice(peer.id, closeDetails: false),
+                          TextButton(
+                          onPressed: peer.online ? () => connect(context, peer.id) : null,
                           child: Text(translate('Connect')),
-                        ),
+                        )]),
                       ),
                   ],
                 ),

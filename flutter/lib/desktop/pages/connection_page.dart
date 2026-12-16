@@ -1,3 +1,4 @@
+import '../../common/widgets/ime_enter_guard.dart';
 // main window right pane
 
 import 'dart:async';
@@ -437,7 +438,7 @@ class _ConnectionPageState extends State<ConnectionPage>
                   ) {
                     updateTextAndPreserveSelection(
                         fieldTextEditingController, _idController.text);
-                    return Obx(() => TextField(
+                    return Obx(() => ImeEnterGuard(child: TextField(
                           autocorrect: false,
                           enableSuggestions: false,
                           keyboardType: TextInputType.visiblePassword,
@@ -465,10 +466,10 @@ class _ConnectionPageState extends State<ConnectionPage>
                           onChanged: (v) {
                             _idController.id = v;
                           },
-                          onSubmitted: (_) {
-                            onConnect();
+                          onEditingComplete: () {
+                            if (!ImeEnterGuard.blocksAction) onConnect();
                           },
-                        ).workaroundFreezeLinuxMint());
+                        ).workaroundFreezeLinuxMint()));
                   },
                   onSelected: (option) {
                     setState(() {

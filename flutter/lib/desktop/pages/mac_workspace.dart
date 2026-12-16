@@ -113,7 +113,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       phones = true,
       computers = true,
       reveal = false;
-  late bool guide = bind.mainGetLocalOption(key: 'mac-dismiss-guide') != 'Y';
+  bool offlineExpanded = true;
   final target = TextEditingController();
   final _panel = GlobalKey();
   final _inbox = WebsiteInbox();
@@ -416,8 +416,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     }
                                   }),
                           icon: Stack(clipBehavior: Clip.none, children: [
-                            const Icon(Icons.account_circle_outlined,
-                                size: 20, color: Color(0xff656565)),
+                            const MemberAvatar(size: 20, fallback: Icon(Icons.account_circle_outlined,
+                                size: 20, color: Color(0xff656565))),
                             if (signedIn)
                               Positioned(
                                   bottom: -1,
@@ -516,7 +516,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     stateGlobal.updateUrl.value),
                               ] else if (index == 2) ...[
                                 Obx(() => Row(children:[
-                                  user.isLogin ? _avatar(20) : const CircleAvatar(radius:20,
+                                  user.isLogin ? MemberAvatar(size: 40, editable: true, fallback: _avatar(20)) : const CircleAvatar(radius:20,
                                     backgroundColor:Color(0xffe6effe),child:Icon(Icons.person_outline_rounded,color:macBlue,size:24)),
                                   const SizedBox(width:12),
                                   if(user.isLogin) ...[
@@ -599,9 +599,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       trimID(gFFI.serverModel.serverId.text),
       favorites: favorites);
 
-  List<Peer> _onlineDevices() {
+  List<Peer> _savedDevices() {
     final owner = gFFI.userModel.userName.value;
-    return onlineAccountPeers(
+    return savedAccountPeers(
         miaoAccount.failed ? null : miaoAccount.directoryFor(owner),
         owner,
         gFFI.serverModel.serverId.text);
@@ -668,9 +668,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       macLabel('No favorite devices', color: Colors.black45))),
       ];
     }
-    final peers = _onlineDevices();
-    final computer = peers.where((p) => !isMobileAccountPeer(p)).toList();
-    final phone = peers.where(isMobileAccountPeer).toList();
+    final peers = _savedDevices();
+    final computer = peers.where((p) => p.online && !isMobileAccountPeer(p)).toList();
+    final phone = peers.where((p) => p.online && isMobileAccountPeer(p)).toList();
+    final offline = peers.where((p) => !p.online).toList();
     Widget group(String title, int count, bool expanded, VoidCallback tap,
             {required bool first}) =>
         Row(children: [
@@ -698,31 +699,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
           if (first) Expanded(flex: 2, child: refresh),
         ]);
     return [
-      if (peers.isEmpty) refresh,
-      if (guide) ...[
-        macPanel(
-            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              const Icon(Icons.info, color: macBlue, size: 17),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                    macLabel('Add your other devices', weight: FontWeight.w600),
-                    const SizedBox(height: 4),
-                    macLabel(
-                        'Install MiaoDesk on another device and connect using its device ID.',
-                        size: 13,
-                        color: Colors.black54),
-                  ])),
-              macTool(Icons.close, 'Close', () {
-                setState(() => guide = false);
-                bind.mainSetLocalOption(key: 'mac-dismiss-guide', value: 'Y');
-              }, size: 16),
-            ]),
-            padding: const EdgeInsets.all(14)),
-        const SizedBox(height: 16)
-      ],
+      if (peers.isEmpty) const SavedDevicesPlaceholder(),
       if (computer.isNotEmpty) ...[
         group('Computers', computer.length, computers,
             () => setState(() => computers = !computers), first: true),
@@ -734,6 +711,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             () => setState(() => phones = !phones), first: computer.isEmpty),
         if (phones)
           for (final peer in phone) _device(peer),
+      ],
+      if (offline.isNotEmpty) ...[
+        group('Offline', offline.length, offlineExpanded,
+            () => setState(() => offlineExpanded = !offlineExpanded),
+            first: computer.isEmpty && phone.isEmpty),
+        if (offlineExpanded)
+          for (final peer in offline) _device(peer),
       ],
     ];
   }
@@ -774,6 +758,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           borderRadius: BorderRadius.circular(3)),
                       child: macLabel('This device', size: 11, color: macBlue)),
               ])),
+              if (!favorite && peer != null)
+                Expanded(child: Text(devicePresence(context, peer.id, peer.online),
+                    overflow: TextOverflow.ellipsis, maxLines: 1,
+                    style: TextStyle(fontSize: 12, color: peer.online ? const Color(0xff198754) : Colors.black54))),
               if (favorite && peer != null) ...[
                 ConstrainedBox(
                     constraints: const BoxConstraints(minWidth: 72, minHeight: 22),
@@ -821,7 +809,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           ]),
                           builder: (_, __) {
                             final current = generation == miaoAccount.generation
-                                ? _onlineDevices().where((p) => p.id == peer.id).firstOrNull
+                                ? _savedDevices().where((p) => p.id == peer.id).firstOrNull
                                 : null;
                             return MiaoDesktopDialog(
                                 title: current == null
@@ -832,12 +820,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     : SelectableText([
                                         if (current.platform.isNotEmpty) current.platform,
                                         current.id,
+                                        devicePresence(context, current.id, current.online),
                                       ].join(' · ')),
                                 actions: [
+                                  if (current != null) RemoveSavedDevice(current.id),
                                   MiaoDesktopDialogButton(
                                       label: translate('Close'),
                                       onPressed: () => Navigator.pop(dialog)),
-                                  if (current != null)
+                                  if (current != null && current.online)
                                     MiaoDesktopDialogButton(
                                         label: translate('Connect'),
                                         primary: true,
@@ -1126,9 +1116,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               SizedBox(
                   width: 182,
                   height: 31,
-                  child: TextField(
+                  child: ImeEnterGuard(child: TextField(
                       controller: target,
-                      onSubmitted: (id) => _connect(id),
+                      onEditingComplete: () {
+                        if (!ImeEnterGuard.blocksAction) _connect(target.text);
+                      },
                       style: const TextStyle(fontSize: 13),
                       decoration: InputDecoration(
                           hintText: translate('Enter partner device ID'),
@@ -1149,7 +1141,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                               shape: RoundedRectangleBorder(
                                   borderRadius: BorderRadius.circular(9)),
                               onSelected: (id) => target.text = formatID(id),
-                              itemBuilder: (_) => partners.map(_partnerItem).toList())))),
+                              itemBuilder: (_) => partners.map(_partnerItem).toList()))))),
               const SizedBox(width: 36),
               ValueListenableBuilder<TextEditingValue>(
                   valueListenable: target,

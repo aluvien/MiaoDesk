@@ -1,3 +1,4 @@
+import '../../common/widgets/ime_enter_guard.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -44,6 +45,7 @@ class DesktopAccountDialog extends StatelessWidget {
             FocusManager.instance.primaryFocus?.context
                     ?.findAncestorWidgetOfExactType<EditableText>() !=
                 null) {
+          if (ImeEnterGuard.blocksAction) return KeyEventResult.skipRemainingHandlers;
           final handle = fieldEnter;
           if (handle != null) return handle(event);
           if (event is KeyDownEvent) onSubmit?.call();
@@ -79,7 +81,7 @@ class DesktopAccountDialog extends StatelessWidget {
                   IconButton.styleFrom(iconSize: 16, padding: EdgeInsets.zero),
             ),
           ),
-          child: content,
+          child: ImeEnterGuard(child: content),
         ),
         actions: [
           MiaoDesktopDialogButton(

@@ -41,6 +41,9 @@ void main() {
         {'id': '1000005'}
       ],
     });
+    expect(data.savedDevices('demo', '1 000 002').map((d) => d['id']),
+        ['1000003', '1000004']);
+    expect(data.savedDevices('another', '1 000 002'), isEmpty);
     final rows = data.onlineDevices('demo', '1 000 002');
     expect(rows.single['name'], 'Office desktop');
     expect(data.onlineDevices('another', '1 000 002'), isEmpty);

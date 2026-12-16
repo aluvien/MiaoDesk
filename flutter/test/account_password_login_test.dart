@@ -152,6 +152,51 @@ void main() {
     });
   }
 
+  testWidgets('Enter confirms composition before moving to password', (tester) async {
+    binding.hidePasswordLogin = '';
+    await openLogin(tester);
+    final fields = find.byType(TextField);
+    await tester.showKeyboard(fields.first);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'demo', selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange(start: 0, end: 4)));
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.enter);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'demo', selection: TextSelection.collapsed(offset: 4)));
+    await tester.testTextInput.receiveAction(TextInputAction.next);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(tester.widget<TextField>(fields.first).focusNode!.hasFocus, isTrue);
+    expect(find.text('Password missed'), findsNothing);
+    await tester.enterText(fields.first, 'demo');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    expect(tester.widget<TextField>(fields.last).focusNode!.hasFocus, isTrue);
+    expect(find.text('Password missed'), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+  }, skip: !compact);
+
+  testWidgets('remote prompt ignores the IME commit but accepts the next Enter',
+      (tester) async {
+    var submissions = 0;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: CustomAlertDialog(
+      content: const TextField(autofocus: true),
+      onSubmit: () => submissions++,
+    ))));
+    await tester.pumpAndSettle();
+    await tester.showKeyboard(find.byType(TextField));
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'code', selection: TextSelection.collapsed(offset: 4),
+        composing: TextRange(start: 0, end: 4)));
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'code', selection: TextSelection.collapsed(offset: 4)));
+    await tester.sendKeyEvent(LogicalKeyboardKey.numpadEnter);
+    expect(submissions, 0);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(submissions, 1);
+  }, skip: !compact);
+
   testWidgets('Desktop login keeps keyboard validation in the compact overlay',
       (tester) async {
     binding.hidePasswordLogin = '';

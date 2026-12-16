@@ -536,7 +536,7 @@ void main() {
         ]
       });
       await tester.pumpAndSettle();
-      expect(find.text('Offline peer'), findsNothing);
+      expect(find.text('Offline peer'), findsOneWidget);
     }
 
     await load('Computer', 'Windows', true);

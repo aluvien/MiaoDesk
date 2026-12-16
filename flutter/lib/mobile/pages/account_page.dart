@@ -1,3 +1,4 @@
+import '../../common/widgets/member_avatar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_hbb/common/miaodesk_release.dart';
 import 'package:flutter_hbb/common/widgets/login.dart';
@@ -375,7 +376,7 @@ class _IosAccountIdentity extends StatelessWidget {
                   : loginDialog,
               child:
                   Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                if (avatar != null) avatar,
+                if (avatar != null) MemberAvatar(size: 70, editable: signedIn, fallback: avatar),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Padding(
@@ -540,7 +541,7 @@ class _AccountIdentityCard extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           child: Row(
             children: [
-              avatar ?? const SizedBox.shrink(),
+              MemberAvatar(size: 64, editable: signedIn, fallback: avatar ?? const SizedBox.shrink()),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(

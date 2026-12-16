@@ -182,13 +182,13 @@ void main() {
           closeTo(tester.getCenter(find.text('Computers')).dy, 1));
       expect(find.text('Demo local desktop'), findsNothing);
       expect(find.text('Duplicate iPhone'), findsNothing);
-      expect(find.text('Offline laptop'), findsNothing);
+      expect(find.text('Offline laptop'), findsOneWidget);
       final list =
           tester.getRect(find.byKey(const ValueKey(HomeDestination.devices)));
       final title = tester.getRect(find.text('All devices').last);
       expect(title.left - list.left, width < 850 ? 18 : 40);
       final details = find.byTooltip('Details');
-      expect(details, findsNWidgets(2));
+      expect(details, findsNWidgets(3));
       expect(tester.getRect(details.first).right,
           tester.getRect(details.last).right);
       expect(tester.takeException(), isNull);

@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import 'package:image/image.dart' show JpegDecoder;
 import 'package:package_info_plus/package_info_plus.dart';
 
 import '../common/formatter/id_formatter.dart';
@@ -125,6 +126,21 @@ class AccountDirectory {
   final List<Map<String, dynamic>> devices, favorites;
   final AccountMembership membership;
   final String? currentDeviceId;
+  final Uint8List? avatar;
+
+  static Uint8List? _avatar(Object? value) {
+    if (value is! String || value.isEmpty || value.length > 43692) return null;
+    try {
+      final bytes = base64Decode(value);
+      if (bytes.length > 32768) return null;
+      final decoder = JpegDecoder();
+      final info = decoder.startDecode(bytes);
+      if (info == null || info.width > 512 || info.height > 512) return null;
+      return decoder.decodeFrame(0) == null ? null : bytes;
+    } catch (_) {
+      return null;
+    }
+  }
 
   AccountDirectory.fromJson(Map<String, dynamic> json)
       : owner = json['owner'] as String,
@@ -132,6 +148,7 @@ class AccountDirectory {
         devices = List<Map<String, dynamic>>.from(json['devices']),
         favorites = List<Map<String, dynamic>>.from(json['favorites']),
         membership = AccountMembership.fromJson(json['membership']),
+        avatar = _avatar(json['avatar_jpeg']),
         currentDeviceId = _deviceId(json['current_device_id']);
 
   static final _validDeviceId = RegExp(r'^[a-zA-Z0-9_-]{1,32}$');
@@ -145,23 +162,29 @@ class AccountDirectory {
   bool knowsCurrentDevice(String local) =>
       currentDeviceId != null || _deviceId(local) != null;
 
-  List<Map<String, dynamic>> onlineDevices(String account, String local) {
+  List<Map<String, dynamic>> onlineDevices(String account, String local) =>
+      savedDevices(account, local).where((row) => row['online'] == true).toList();
+
+  List<Map<String, dynamic>> savedDevices(String account, String local) {
     if (account.isEmpty || account != owner || !knowsCurrentDevice(local)) {
       return [];
     }
     final self = _deviceId(local);
-    final online = <String, Map<String, dynamic>>{};
+    final saved = <String, Map<String, dynamic>>{};
     for (final row in devices) {
       final id = _deviceId(row['id']);
       if (id == null ||
           id == self ||
-          id == currentDeviceId ||
-          row['online'] != true) {
-        continue;
+          id == currentDeviceId) continue;
+      final old = saved[id];
+      if (old == null || (old['online'] != true && row['online'] == true)) {
+        saved[id] = {...row, 'id': id};
       }
-      online.putIfAbsent(id, () => {...row, 'id': id});
     }
-    return online.values.toList();
+    return [
+      ...saved.values.where((row) => row['online'] == true),
+      ...saved.values.where((row) => row['online'] != true),
+    ];
   }
 }
 
@@ -256,25 +279,42 @@ class MiaoAccount extends ChangeNotifier {
   }
 
   Future<void> sync(String owner, {String? id, String? alias}) async {
-    if (owner.isEmpty || busy) return;
+    await _sync(owner, id: id, alias: alias);
+  }
+
+  Future<bool> removeDevice(String key) async {
+    if (key.isEmpty || directory?.devices.any((d) =>
+        d['device_key'] == key && d['id'] != directory?.currentDeviceId) != true) return false;
+    return _sync(inboxOwner, change: {'op': 'remove_device', 'device_key': key});
+  }
+
+  Future<bool> setAvatar(Uint8List? jpeg) async {
+    if (jpeg != null && (jpeg.isEmpty || jpeg.length > 32768)) return false;
+    return _sync(inboxOwner, change: {'op': 'set_avatar',
+      'avatar_jpeg': jpeg == null ? null : base64Encode(jpeg)});
+  }
+
+  Future<bool> _sync(String owner, {String? id, String? alias,
+      Map<String, dynamic>? change}) async {
+    if (owner.isEmpty || busy) return false;
     final snapshot = directory;
-    if (id != null && (snapshot == null || snapshot.owner != owner)) return;
+    if (id != null && (snapshot == null || snapshot.owner != owner)) return false;
     final generation = _generation;
     final token = _token;
     final origin = _origin;
-    if (token == null || origin == null || owner != _owner) return;
+    if (token == null || origin == null || owner != _owner) return false;
     busy = true;
     conflict = false;
     notifyListeners();
     try {
       final base = await bind.mainGetApiServer();
-      if (generation != _generation) return;
+      if (generation != _generation) return false;
       if (base.isEmpty) throw const FormatException();
       if (miaoAccountOrigin(base) != origin) {
         final onExpired = _onExpired;
         clear();
         onExpired?.call();
-        return;
+        return false;
       }
       String? version;
       try {
@@ -285,7 +325,9 @@ class MiaoAccount extends ChangeNotifier {
       }
       final identity = {
         'previews': true,
-        if (!kIsWeb &&
+        'include_saved': true,
+        if (change != null) ...change,
+        if (change == null && !kIsWeb &&
             (defaultTargetPlatform == TargetPlatform.macOS ||
                 defaultTargetPlatform == TargetPlatform.windows))
           'wallpaper': await _wallpaper(),
@@ -295,7 +337,7 @@ class MiaoAccount extends ChangeNotifier {
           if (version != null) 'version': version,
         },
       };
-      if (generation != _generation) return;
+      if (generation != _generation) return false;
       Future<http.Response> send(bool write) => miaoRequest(
           origin,
           '/api/miaodesk/sync',
@@ -316,17 +358,22 @@ class MiaoAccount extends ChangeNotifier {
         conflict = true;
         response = await send(false);
       }
-      if (generation != _generation) return;
+      if (generation != _generation) return false;
       if (response.statusCode == 401) {
         final onExpired = _onExpired;
         clear();
         onExpired?.call();
-        return;
+        return false;
       }
       if (response.statusCode != 200) throw const FormatException();
-      final next = AccountDirectory.fromJson(
-          jsonDecode(utf8.decode(response.bodyBytes)));
+      final body = jsonDecode(utf8.decode(response.bodyBytes)) as Map<String, dynamic>;
+      final next = AccountDirectory.fromJson(body);
       if (next.owner != owner) throw const FormatException();
+      if (change?['op'] == 'set_avatar' &&
+          (body['avatar_updated'] != true || !body.containsKey('avatar_jpeg') ||
+           (change!['avatar_jpeg'] == null ? body['avatar_jpeg'] != null : next.avatar == null))) return false;
+      if (change?['op'] == 'remove_device' &&
+          next.devices.any((d) => d['device_key'] == change!['device_key'])) return false;
       _wallpapers.clear();
       for (final device in next.devices) {
         final image = device.remove('wallpaper');
@@ -342,8 +389,10 @@ class MiaoAccount extends ChangeNotifier {
       }
       directory = next;
       failed = false;
+      return true;
     } catch (_) {
-      if (generation == _generation) failed = true;
+      if (generation == _generation && change == null) failed = true;
+      return false;
     } finally {
       if (generation == _generation) {
         busy = false;

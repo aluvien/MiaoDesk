@@ -1,3 +1,4 @@
+import '../../common/widgets/ime_enter_guard.dart';
 import 'package:flutter/material.dart';
 
 import '../../common.dart' show translate;
@@ -159,9 +160,9 @@ class _CustomVerificationCodeDialogState
         textInputAction: first ? TextInputAction.next : TextInputAction.done,
         onEditingComplete: first
             ? () {
-                if (_valid) _confirmFocus.requestFocus();
+                if (!ImeEnterGuard.blocksAction && _valid) _confirmFocus.requestFocus();
               }
-            : _save,
+            : () { if (!ImeEnterGuard.blocksAction) _save(); },
         onChanged: (_) => setState(() {
               if (first) _confirm.clear();
               _failed = false;
@@ -172,7 +173,7 @@ class _CustomVerificationCodeDialogState
             : controller.text.isEmpty
                 ? null
                 : translate('Confirmation'),
-        child: field);
+        child: ImeEnterGuard(child: field));
   }
 
   @override

@@ -1,3 +1,4 @@
+import 'ime_enter_guard.dart';
 import '../../models/miao_account.dart';
 import 'dart:async';
 import 'dart:convert';
@@ -984,7 +985,7 @@ Future<bool?> _openLoginDialog() async {
             autocorrect: false,
             enableSuggestions: false,
             textInputAction: TextInputAction.next,
-            onEditingComplete: nextField,
+            onEditingComplete: () { if (!ImeEnterGuard.blocksAction) nextField(); },
             onChanged: (_) {
               if (usernameMsg != null || passwordMsg != null)
                 setState(() {
@@ -1003,7 +1004,7 @@ Future<bool?> _openLoginDialog() async {
             obscureText: obscure,
             enableSuggestions: false,
             autocorrect: false,
-            onEditingComplete: onLogin,
+            onEditingComplete: () { if (!ImeEnterGuard.blocksAction) onLogin(); },
             onChanged: (_) {
               if (passwordMsg != null) setState(() => passwordMsg = null);
             },

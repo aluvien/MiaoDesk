@@ -1,3 +1,4 @@
+import '../../common/widgets/saved_devices.dart';
 import 'dart:async';
 
 import 'package:flutter/cupertino.dart' show showCupertinoDialog;
@@ -168,6 +169,37 @@ class MobileDevicesPage extends StatefulWidget {
 class _MobileDevicesPageState extends State<MobileDevicesPage>
     with WidgetsBindingObserver {
   final _collapsedGroups = <String>{};
+  String _filter = 'All devices';
+
+  Future<void> _filterDevices() async {
+    final generation = miaoAccount.generation;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      builder: (sheet) => SafeArea(child: Column(mainAxisSize: MainAxisSize.min,
+        children: [
+          for (final option in ['All devices', 'Online', 'Offline'])
+            ListTile(
+              title: Text(translate(option)),
+              trailing: _filter == option ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(sheet, option),
+            ),
+        ])),
+    );
+    if (mounted && selected != null && generation == miaoAccount.generation) {
+      setState(() {
+        _filter = selected;
+        _collapsedGroups.clear();
+      });
+    }
+  }
+
+  Widget _emptyDevices(List<_DeviceEntry> entries) {
+    if (entries.isEmpty) return const SavedDevicesPlaceholder();
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    return Center(child: TextButton(
+        onPressed: () => setState(() => _filter = 'All devices'),
+        child: Text(zh ? '没有符合条件的设备，查看全部设备' : 'No matches. Show all devices')));
+  }
 
   @override
   void initState() {
@@ -197,7 +229,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   Map<String, _DeviceEntry> _entries() {
     final owner = gFFI.userModel.userName.value;
     final directory = miaoAccount.failed ? null : miaoAccount.directoryFor(owner);
-    final peers = onlineAccountPeers(
+    final peers = savedAccountPeers(
         directory, owner, gFFI.serverModel.serverId.text);
     return {
       for (final peer in peers)
@@ -230,7 +262,9 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
               : entry.peer.offline
                   ? 'Offline'
                   : 'Other devices';
-          groups[section]!.add(entry);
+          if (_filter == 'All devices' || _filter == section) {
+            groups[section]!.add(entry);
+          }
         }
         if (isIOS || isAndroid) return _buildIosPage(context, entries, groups);
         return ColoredBox(
@@ -252,13 +286,13 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
                                 fontWeight: FontWeight.bold)),
                   ),
                   TextButton.icon(
-                    onPressed: () => openMobilePeerList(context),
+                    onPressed: _filterDevices,
                     icon: const Icon(Icons.tune_rounded, size: 18),
-                    label: Text(translate('All devices')),
+                    label: Text(translate(_filter)),
                   ),
                 ]),
                 const SizedBox(height: 14),
-                if (entries.isEmpty) _EmptyDevices(onAssist: widget.onAssist),
+                if (groups.values.every((group) => group.isEmpty)) _emptyDevices(entries),
                 for (final group in groups.entries)
                   if (group.value.isNotEmpty) ...[
                     _SectionHeader(
@@ -292,14 +326,14 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
               IosWorkspaceStyle.gutter, 0, IosWorkspaceStyle.gutter, 28),
           children: [
             IosWorkspaceHeader(
-              translate('Controllable devices'),
+              translate('My devices'),
               trailing: IosDeviceFilterButton(
-                label: translate('All devices'),
-                onTap: () => openMobilePeerList(context),
+                label: translate(_filter),
+                onTap: _filterDevices,
               ),
             ),
             const SizedBox(height: 13),
-            if (entries.isEmpty) _EmptyDevices(onAssist: widget.onAssist),
+            if (groups.values.every((group) => group.isEmpty)) _emptyDevices(entries),
             for (final group in groups.entries)
               if (group.value.isNotEmpty) ...[
                 InkWell(
@@ -446,6 +480,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
               onTap: () => _showMore(context),
             )),
           ]),
+          RemoveSavedDevice(peer.id),
         ],
       ),
     );
@@ -505,6 +540,9 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
         padding: const EdgeInsets.fromLTRB(
             IosWorkspaceStyle.gutter, 19, IosWorkspaceStyle.gutter, 32),
         children: [
+          if (!peer.online)
+            Text(devicePresence(context, peer.id, false), textAlign: TextAlign.center),
+          if (peer.online)
           ClipRRect(
             borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
             child: Column(children: [
@@ -599,6 +637,8 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
               ),
             ]),
           ),
+          const SizedBox(height: 12),
+          RemoveSavedDevice(peer.id),
         ],
       ),
     );
@@ -711,6 +751,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
       {bool isFileTransfer = false,
       bool isViewCamera = false,
       bool isTerminal = false}) {
+    if (savedDevice(entry.peer.id)?['online'] != true) return;
     connectInPeerTab(context, entry.peer, entry.tab,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
@@ -762,11 +803,10 @@ class _IosDeviceCard extends StatelessWidget {
                     height: double.infinity,
                     child: Stack(fit: StackFit.expand, children: [
                       _DevicePreview(peer: peer, contain: true),
-                      if (peer.online)
-                        const Positioned(
+                      Positioned(
                             left: 4,
                             top: 4,
-                            child: _IosStatusBadge(online: true)),
+                            child: _IosStatusBadge(online: peer.online)),
                     ]),
                   ),
                   const SizedBox(width: 18),
@@ -782,7 +822,11 @@ class _IosDeviceCard extends StatelessWidget {
                             style: theme.textTheme.titleSmall?.copyWith(
                                 fontSize: 16, fontWeight: FontWeight.w500, color: peer.online ? null : IosWorkspaceStyle.secondaryText(context))),
                         const SizedBox(height: 5),
-                        AppleDeviceBadge(platform: peer.platform, online: peer.online),
+                        Row(children: [
+                          AppleDeviceBadge(platform: peer.platform, online: peer.online),
+                          if (!peer.online) Expanded(child: Text('  ${devicePresence(context, peer.id, false)}',
+                            maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall)),
+                        ]),
                       ],
                     ),
                   ),
@@ -1018,30 +1062,6 @@ class _ConnectionStatus extends StatelessWidget {
       ],
     );
   }
-}
-
-class _EmptyDevices extends StatelessWidget {
-  const _EmptyDevices({required this.onAssist});
-
-  final VoidCallback onAssist;
-
-  @override
-  Widget build(BuildContext context) => Container(
-        padding: const EdgeInsets.symmetric(vertical: 28, horizontal: 20),
-        decoration: BoxDecoration(
-          color: _cardColor(context),
-          borderRadius: BorderRadius.circular(16),
-        ),
-        child: Column(children: [
-          Icon(Icons.devices_other_outlined,
-              size: 36, color: Theme.of(context).colorScheme.outline),
-          const SizedBox(height: 10),
-          Text(translate('empty_recent_tip'), textAlign: TextAlign.center),
-          const SizedBox(height: 8),
-          TextButton(
-              onPressed: onAssist, child: Text(translate('Start assistance'))),
-        ]),
-      );
 }
 
 class _ActionTile extends StatelessWidget {
