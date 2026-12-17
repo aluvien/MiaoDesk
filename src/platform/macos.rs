@@ -882,13 +882,25 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     Ok(Some(task))
 }
 
-// Do not enqueue the disconnect shortcut behind the remote input queue or
-// leave its modifier flags on the key-up event of the next login session.
 pub fn post_disconnect_lock() -> Result<(), ()> {
     use core_graphics::{
         event::{CGEvent, CGEventFlags, CGEventTapLocation},
         event_source::{CGEventSource, CGEventSourceStateID},
     };
+
+    if is_process_trusted(false) {
+        match request_native_session_lock() {
+            Ok(()) => {
+                log::debug!("Requested macOS session lock through login.framework");
+                return Ok(());
+            }
+            Err(err) => {
+                log::debug!("macOS session lock unavailable, using the keyboard shortcut: {err}");
+            }
+        }
+    }
+
+    // Keep the shortcut outside the input queue and clear modifiers on key-up.
     const ANSI_Q: u16 = 0x0c;
     let source = CGEventSource::new(CGEventSourceStateID::Private)?;
     let down = CGEvent::new_keyboard_event(source.clone(), ANSI_Q, true)?;
@@ -897,6 +909,21 @@ pub fn post_disconnect_lock() -> Result<(), ()> {
     up.set_flags(CGEventFlags::empty());
     down.post(CGEventTapLocation::HID);
     up.post(CGEventTapLocation::HID);
+    Ok(())
+}
+
+fn request_native_session_lock() -> Result<(), hbb_common::dlopen::Error> {
+    use hbb_common::dlopen::symbor::Library;
+
+    // The Lock Screen command has no public API. Resolve it at runtime so a
+    // missing framework or symbol leaves the existing shortcut available.
+    let login = Library::open(
+        "/System/Library/PrivateFrameworks/login.framework/Versions/Current/login",
+    )?;
+    unsafe {
+        let lock = login.symbol::<unsafe extern "C" fn()>("SACLockScreenImmediate")?;
+        lock();
+    }
     Ok(())
 }
 
