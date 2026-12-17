@@ -79,7 +79,8 @@ class SavedDevicesPlaceholder extends StatelessWidget {
 }
 
 class RemoveSavedDevice extends StatelessWidget {
-  const RemoveSavedDevice(this.id, {super.key, this.closeDetails = true});
+  const RemoveSavedDevice(this.id, {super.key, this.closeDetails = true, this.menu});
+  final Widget Function(String label, VoidCallback? confirm)? menu;
   final String id;
   final bool closeDetails;
 
@@ -87,14 +88,12 @@ class RemoveSavedDevice extends StatelessWidget {
   Widget build(BuildContext context) {
     final row = savedDevice(id);
     final key = row?['device_key'];
-    if (key is! String || key.isEmpty) return const SizedBox.shrink();
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     final label = zh ? '移除设备' : 'Remove device';
-    return TextButton(
-        style: TextButton.styleFrom(
-            foregroundColor: Colors.red,
-            textStyle: const TextStyle(fontSize: 13)),
-        onPressed: miaoAccount.busy
+    if (key is! String || key.isEmpty) {
+      return menu?.call(label, null) ?? const SizedBox.shrink();
+    }
+    final VoidCallback? confirm = miaoAccount.busy
             ? null
             : () async {
                 final generation = miaoAccount.generation;
@@ -153,7 +152,13 @@ class RemoveSavedDevice extends StatelessWidget {
                                     child: Text(translate('Close')))
                               ]));
                 }
-              },
+              };
+    if (menu != null) return menu!(label, confirm);
+    return TextButton(
+        style: TextButton.styleFrom(
+            foregroundColor: Colors.red,
+            textStyle: const TextStyle(fontSize: 13)),
+        onPressed: confirm,
         child: Text(label));
   }
 }

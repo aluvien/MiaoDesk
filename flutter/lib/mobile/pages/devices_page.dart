@@ -21,6 +21,7 @@ import '../device_cover.dart';
 import '../favorite_devices.dart';
 import '../widgets/add_favorite_device_dialog.dart';
 import '../widgets/ios_workspace_style.dart';
+import '../widgets/device_information.dart';
 
 Future<void> _addFavorite(BuildContext context) async {
   final localId = await bind.mainGetMyId();
@@ -382,12 +383,12 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   }
 
   void _openDetails(_DeviceEntry entry) {
-    final generation = miaoAccount.generation;
+    final device = SavedDeviceRef(entry.peer.id);
     Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => ListenableBuilder(
             listenable: miaoAccount,
             builder: (context, _) {
-              final current = generation == miaoAccount.generation
+              final current = device.current != null
                   ? _entries()[entry.peer.id]
                   : null;
               if (current == null) {
@@ -399,6 +400,8 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
             })));
   }
 }
+
+enum _DeviceMenu { details, remove }
 
 class _MobileDeviceDetailsPage extends StatelessWidget {
   const _MobileDeviceDetailsPage({required this.entry});
@@ -529,19 +532,25 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
               ],
             ),
           ),
-          IconButton(
-            tooltip: translate('More'),
-            icon: const Icon(Icons.more_vert_rounded),
-            onPressed: () => _showMore(context, includeCamera: false),
-          ),
+          _deviceMenu(context),
         ]),
       ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(
             IosWorkspaceStyle.gutter, 19, IosWorkspaceStyle.gutter, 32),
         children: [
-          if (!peer.online)
+          if (!peer.online) ...[
+            if (miaoAccount.wallpaperFor(peer.id) != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
+                  child: AspectRatio(aspectRatio: 16 / 9,
+                      child: _DevicePreview(peer: peer, contain: true)),
+                ),
+              ),
             Text(devicePresence(context, peer.id, false), textAlign: TextAlign.center),
+          ],
           if (peer.online)
           ClipRRect(
             borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
@@ -616,43 +625,93 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                         ),
                       ),
                     ],
-                    if (!isViewCameraMenuHidden()) ...[
-                      VerticalDivider(
-                          width: 1,
-                          indent: 12,
-                          endIndent: 12,
-                          color: IosWorkspaceStyle.divider(context)),
-                      Expanded(
-                        child: _IosActionTile(
-                          icon: Icons.videocam_outlined,
-                          label: translate('View camera'),
-                          onTap: isHandheldPeer(peer)
-                              ? null
-                              : () => _connect(context, isViewCamera: true),
-                        ),
+                    VerticalDivider(width: 1, indent: 12, endIndent: 12,
+                        color: IosWorkspaceStyle.divider(context)),
+                    Expanded(
+                      child: _IosActionTile(
+                        icon: Icons.grid_view_rounded,
+                        label: translate('More'),
+                        onTap: () => _showMore(context),
                       ),
-                    ],
+                    ),
                   ]),
                 ),
               ),
             ]),
           ),
-          const SizedBox(height: 12),
-          RemoveSavedDevice(peer.id),
         ],
       ),
     );
   }
 
-  void _showMore(BuildContext context, {bool includeCamera = true}) {
+  Widget _deviceMenu(BuildContext context) {
+    final device = SavedDeviceRef(entry.peer.id);
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    return RemoveSavedDevice(entry.peer.id, menu: (label, confirm) =>
+      PopupMenuButton<_DeviceMenu>(
+        tooltip: translate('More'),
+        icon: const Icon(Icons.more_vert_rounded),
+        position: PopupMenuPosition.under,
+        color: IosWorkspaceStyle.surface(context),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        onSelected: (action) {
+          if (!context.mounted || device.current == null) return;
+          if (action == _DeviceMenu.details) {
+            openDeviceInformation(context, device);
+          } else if (!miaoAccount.busy) {
+            confirm?.call();
+          }
+        },
+        itemBuilder: (ctx) => [
+          PopupMenuItem(
+            value: _DeviceMenu.details,
+            child: Row(children: [
+              const Icon(Icons.info_outline_rounded, size: 20),
+              const SizedBox(width: 12),
+              Flexible(child: Text(zh ? '设备详情' : 'Device details')),
+            ]),
+          ),
+          if (device.hasKey) ...[
+            const PopupMenuDivider(),
+            PopupMenuItem(
+              value: _DeviceMenu.remove,
+              enabled: confirm != null,
+              child: Row(children: [
+                Icon(Icons.delete_outline_rounded, size: 20,
+                    color: Theme.of(ctx).colorScheme.error),
+                const SizedBox(width: 12),
+                Flexible(child: Text(label, style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error))),
+              ]),
+            ),
+          ],
+        ],
+      ));
+  }
+
+  void _showMore(BuildContext context) {
+    final device = SavedDeviceRef(entry.peer.id);
+    final mobile = isMobile && !isWeb;
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
     showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: mobile,
+      showDragHandle: mobile ? true : null,
       builder: (sheetContext) => AnimatedBuilder(
         animation: Listenable.merge([
+          if (mobile) miaoAccount,
           mobileDeviceCovers,
           if (isIOS) legacyIosCovers,
         ]),
         builder: (sheetBuildContext, _) {
+          if (mobile && device.current == null) {
+            return SafeArea(child: ListTile(title: Text(translate('Device not found'))));
+          }
+          final online = !mobile || device.current?['online'] == true;
+          void run(VoidCallback action) {
+            Navigator.pop(sheetContext);
+            if (context.mounted && device.current?['online'] == true) action();
+          }
           final enabled = mobileDeviceCovers.isEnabled(entry.peer.id);
           final cover = mobileDeviceCovers.coverFor(entry.peer.id) ??
               (isIOS ? legacyIosCovers.coverFor(entry.peer.id) : null);
@@ -663,6 +722,43 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
           return SafeArea(
             child: SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
+                if (mobile) ...[
+                  Text(zh ? '更多工具' : 'More tools',
+                      style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 10),
+                  ListTile(
+                    leading: const Icon(Icons.info_outline_rounded),
+                    title: Text(zh ? '设备信息' : 'Device information'),
+                    trailing: const Icon(Icons.chevron_right_rounded),
+                    onTap: () {
+                      Navigator.pop(sheetContext);
+                      if (context.mounted) openDeviceInformation(context, device);
+                    },
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.drive_file_move_outline),
+                    title: Text(translate('File transfer')),
+                    enabled: online,
+                    onTap: !online ? null
+                        : () => run(() => _connect(context, isFileTransfer: true)),
+                  ),
+                  ListTile(
+                    leading: const Icon(Icons.smart_display_outlined),
+                    title: Text(translate('Viewing mode')),
+                    enabled: online,
+                    onTap: !online ? null : () => run(() =>
+                        connectInPeerTab(context, entry.peer, entry.tab,
+                            loginMethod: iosViewingSession)),
+                  ),
+                  if (!isTerminalMenuHidden() && !isHandheldPeer(entry.peer))
+                    ListTile(
+                      leading: const Icon(Icons.terminal_rounded),
+                      title: Text(translate('Terminal')),
+                      enabled: online,
+                      onTap: !online ? null
+                          : () => run(() => _connect(context, isTerminal: true)),
+                    ),
+                ],
                 ListTile(
                   leading: const Icon(Icons.copy_outlined),
                   title: Text(translate('Copy device ID')),
@@ -673,14 +769,13 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                     Navigator.pop(sheetContext);
                   },
                 ),
-                if (includeCamera && !isViewCameraMenuHidden())
+                if (!isViewCameraMenuHidden() && (!mobile || !isHandheldPeer(entry.peer)))
                   ListTile(
                     leading: const Icon(Icons.videocam_outlined),
                     title: Text(translate('View camera')),
-                    onTap: () {
-                      Navigator.pop(sheetContext);
-                      _connect(context, isViewCamera: true);
-                    },
+                    enabled: online,
+                    onTap: !online ? null
+                        : () => run(() => _connect(context, isViewCamera: true)),
                   ),
                 if (!isIOS && (canEnable || enabled))
                   SwitchListTile(

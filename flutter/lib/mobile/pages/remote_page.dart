@@ -32,6 +32,7 @@ import '../session_keyboard.dart';
 import '../session_metrics.dart';
 import '../session_relay.dart';
 import '../widgets/dialog.dart';
+import '../widgets/device_information.dart';
 import '../widgets/custom_scale_widget.dart';
 import '../widgets/privacy_screen_editor.dart';
 import '../widgets/session_operations_panel.dart';

@@ -529,7 +529,14 @@ void main() {
         'owner': 'test', 'revision': 0, 'favorites': [],
         'current_device_id': '100001',
         'devices': [
-          {'id': '100003', 'name': name, 'os': platform, 'online': online},
+          {
+            'id': '100003', 'name': name, 'os': platform, 'online': online,
+            'device_key': '1234567890abcdef1234567890abcdef',
+            'hardware': {
+              'cpu': 'Fixture processor', 'gpu': 'Fixture graphics',
+              'nic': 'Ethernet', 'os_version': '10.0.22000', 'memory_mb': 24576,
+            },
+          },
           {'id': '100003', 'name': 'Duplicate', 'online': true},
           {'id': '100001', 'name': 'This fixture device', 'online': true},
           {'id': '100004', 'name': 'Offline peer', 'online': false}
@@ -553,10 +560,34 @@ void main() {
     expect(tester.getTopLeft(badge).dy,
         greaterThanOrEqualTo(tester.getBottomLeft(find.text('Computer')).dy));
     expect(find.byTooltip('More'), findsOneWidget);
-    expect(find.text('More'), findsNothing);
-    final camera = find.ancestor(
-        of: find.text('View camera'), matching: find.byType(InkWell));
-    expect(tester.widget<InkWell>(camera.first).onTap, isNotNull);
+    expect(find.text('Remove device'), findsNothing);
+    expect(find.text('More'), findsOneWidget);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove device'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Sign this account out on 100003'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.text('Remove device'), findsNothing);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Device details'));
+    await tester.pumpAndSettle();
+    for (final label in ['Name', 'Fixture processor', 'Ethernet', '24576 MB',
+        'Windows · 10.0.22000', 'Fixture graphics']) {
+      expect(find.text(label), findsOneWidget);
+    }
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('View camera'), findsOneWidget);
+    await tester.tap(find.text('Device information'));
+    await tester.pumpAndSettle();
+    expect(find.text('Fixture processor'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
     final terminal = find.ancestor(
         of: find.text('Terminal'), matching: find.byType(InkWell));
     expect(tester.widget<InkWell>(terminal.first).onTap, isNotNull);

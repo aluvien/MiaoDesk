@@ -145,6 +145,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   static final _overlayTheme = ThemeData.dark(useMaterial3: true).copyWith(
       dividerColor: Colors.white12, splashFactory: NoSplash.splashFactory);
 
+  late final SavedDeviceRef _sessionDevice;
   _RemotePageState get remote => widget.remote;
   FfiModel get model => gFFI.ffiModel;
   String get id => remote.widget.id;
@@ -353,6 +354,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
+    _sessionDevice = SavedDeviceRef(id);
     WidgetsBinding.instance.addObserver(this);
     model.addListener(_displayChanged);
     _queueRotation();
@@ -560,7 +562,7 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
         'Resolution' => 'Screen',
         'Advanced settings' || 'Custom Image Quality' => 'Picture quality',
         'Network status' || 'Auto-hide toolbar' || 'Control guide' ||
-        'More options' => 'More',
+        'More options' || 'Device information' => 'More',
         _ => root,
       });
     } else {
@@ -1055,7 +1057,8 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                               size: 19),
                           tooltip: translate('Back'),
                           onPressed: _back)),
-                  Text(translate(panel!),
+                  Text(panel == 'Device information' && _chinese
+                      ? '设备信息' : translate(panel!),
                       style: const TextStyle(
                           fontSize: 14, fontWeight: FontWeight.w600)),
                 ])),
@@ -2146,9 +2149,17 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                     reason: isAndroid ? 'Not available' : null, showReason: true)
             ])
         ];
+      case 'Device information':
+        return [
+          DeviceInformation(device: _sessionDevice,
+              sessionName: model.pi.hostname, sessionPlatform: model.pi.platform),
+        ];
       case 'More':
         return [
           card([
+            row('Device information', Icons.info_outline_rounded,
+                label: Text(_chinese ? '设备信息' : 'Device information'),
+                tap: () => open('Device information')),
             AnimatedBuilder(
                 animation: gFFI.qualityMonitorModel,
                 builder: (_, __) => row('Network status', Icons.language,

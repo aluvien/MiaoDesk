@@ -9,6 +9,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import '../common/formatter/id_formatter.dart';
 import 'platform_model.dart';
+import 'ios_account_wallpapers.dart';
 
 const _server = String.fromEnvironment('MIAODESK_SERVER');
 
@@ -202,7 +203,10 @@ class MiaoAccount extends ChangeNotifier {
   AccountDirectory? directory;
   final _wallpapers = <String, Uint8List>{};
 
-  Uint8List? wallpaperFor(String id) => _wallpapers[id];
+  IosAccountWallpapers? _iosWallpapers;
+
+  Uint8List? wallpaperFor(String id) =>
+      _iosWallpapers?.wallpaperFor(trimID(id)) ?? _wallpapers[id];
 
   Future<String?> _wallpaper() async {
     try {
@@ -237,6 +241,9 @@ class MiaoAccount extends ChangeNotifier {
   void signIn(
       String origin, String token, String owner, VoidCallback onExpired) {
     clear();
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+      _iosWallpapers = IosAccountWallpapers(origin, owner, token);
+    }
     _origin = origin;
     _token = token;
     _owner = owner;
@@ -280,6 +287,8 @@ class MiaoAccount extends ChangeNotifier {
     _token = null;
     _origin = null;
     _owner = null;
+    unawaited(_iosWallpapers?.clear());
+    _iosWallpapers = null;
     _wallpapers.clear();
     directory = null;
     conflict = false;
@@ -384,10 +393,15 @@ class MiaoAccount extends ChangeNotifier {
            (change!['avatar_jpeg'] == null ? body['avatar_jpeg'] != null : next.avatar == null))) return false;
       if (change?['op'] == 'remove_device' &&
           next.devices.any((d) => d['device_key'] == change!['device_key'])) return false;
+      final ios = _iosWallpapers;
+      if (ios != null) {
+        await ios.sync(next.savedDevices(owner, ''));
+        if (generation != _generation) return false;
+      }
       _wallpapers.clear();
       for (final device in next.devices) {
         final image = device.remove('wallpaper');
-        if (image is String &&
+        if (ios == null && image is String &&
             image.length <= 43692 &&
             device['online'] == true) {
           try {
