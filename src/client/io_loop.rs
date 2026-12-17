@@ -113,7 +113,7 @@ struct ParsedPeerInfo {
     platform: String,
     #[cfg(target_os = "ios")]
     wallpaper_thumbnail: bool,
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android"))]
     screen_cover: bool,
     shared_screen: bool,
     is_installed: bool,
@@ -844,13 +844,19 @@ impl<T: InvokeUiSession> Remote<T> {
             }
             Data::Message(msg) => {
                 // Older peers silently fall back to their default blackout mode.
-                #[cfg(target_os = "ios")]
                 if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
                     if let Some(misc::Union::TogglePrivacyMode(t)) = misc.union.as_ref() {
-                        if crate::privacy_mode::is_screen(&t.impl_key)
-                            && (!self.peer_info.screen_cover
-                                || (t.on && self.handler.lc.read().unwrap().viewing_session))
+                        #[allow(unused_mut)]
+                        let mut unsupported = t.impl_key == crate::privacy_mode::SHARED_SCREEN
+                            && !self.peer_info.shared_screen;
+                        #[cfg(any(target_os = "ios", target_os = "android"))]
                         {
+                            unsupported |= (t.impl_key == crate::privacy_mode::MAC_SCREEN
+                                && !self.peer_info.screen_cover)
+                                || (crate::privacy_mode::is_screen(&t.impl_key) && t.on
+                                    && self.handler.lc.read().unwrap().viewing_session);
+                        }
+                        if unsupported {
                             self.handler.msgbox("custom-error", "Privacy mode", "Unsupported", "");
                             return true;
                         }
@@ -2714,28 +2720,32 @@ impl<T: InvokeUiSession> Remote<T> {
     fn set_peer_info(&mut self, pi: &PeerInfo) {
         self.last_auto_fps = None;
         self.peer_info.platform = pi.platform.clone();
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         {
             self.peer_info.screen_cover = false;
         }
+
+        self.peer_info.shared_screen = false;
 
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {
             self.peer_info.support_terminal = features.terminal;
         }
 
-        self.peer_info.shared_screen = false;
         if let Ok(platform_additions) =
             serde_json::from_str::<HashMap<String, serde_json::Value>>(&pi.platform_additions)
         {
             self.peer_info.shared_screen = platform_additions
                 .get(crate::privacy_mode::SHARED_SCREEN)
                 .and_then(serde_json::Value::as_bool) == Some(true);
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             {
                 self.peer_info.screen_cover = platform_additions
                     .get(crate::privacy_mode::MAC_SCREEN)
                     .and_then(serde_json::Value::as_bool) == Some(true);
+            }
+            #[cfg(target_os = "ios")]
+            {
                 self.peer_info.wallpaper_thumbnail = platform_additions
                     .get("wallpaper_thumbnail")
                     .and_then(serde_json::Value::as_bool)
@@ -2834,11 +2844,11 @@ impl<T: InvokeUiSession> Remote<T> {
 
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         if crate::privacy_mode::is_screen(&impl_key) {
             // A cover acknowledgement belongs only to this connection. Never persist
             // it as a generic auto-blackout request for an older peer.
-            self.handler.update_screen_cover(on);
+            self.handler.update_screen_cover(&impl_key, on);
             return;
         }
         let mut config = self.handler.load_config();

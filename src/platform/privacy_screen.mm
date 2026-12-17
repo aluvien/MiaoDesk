@@ -86,6 +86,26 @@ static NSImage *coverImage(const uint8_t *data, size_t len) {
     return result;
 }
 
+static void setCoverImage(NSPanel *panel, NSImage *image) {
+    NSView *v = panel.contentView;
+    for (NSView *view in [v.subviews copy]) [view removeFromSuperview];
+    if (image) {
+        NSImageView *iv = [[NSImageView alloc] initWithFrame:v.bounds];
+        iv.image = image;
+        iv.imageScaling = NSImageScaleProportionallyUpOrDown;
+        [v addSubview:iv];
+    } else {
+        NSTextField *label = [NSTextField labelWithString:@"MiaoDesk · 妙连\n远程控制中"];
+        label.alignment = NSTextAlignmentCenter;
+        label.textColor = NSColor.whiteColor;
+        label.font = [NSFont systemFontOfSize:22 weight:NSFontWeightMedium];
+        [label sizeToFit];
+        [label setFrameOrigin:NSMakePoint(NSMidX(v.bounds)-NSWidth(label.frame)/2,
+                                           NSMidY(v.bounds)-NSHeight(label.frame)/2)];
+        [v addSubview:label];
+    }
+}
+
 static bool present(NSMutableDictionary *covers, NSImage *image) API_AVAILABLE(macos(12.3)) {
     dispatch_sync(dispatch_get_main_queue(), ^{
         for (NSScreen *screen in NSScreen.screens) {
@@ -103,22 +123,7 @@ static bool present(NSMutableDictionary *covers, NSImage *image) API_AVAILABLE(m
             panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
                 NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary;
             panel.level = kCGScreenSaverWindowLevel;
-            NSView *v = panel.contentView;
-            if (image) {
-                NSImageView *iv = [[NSImageView alloc] initWithFrame:v.bounds];
-                iv.image = image;
-                iv.imageScaling = NSImageScaleProportionallyUpOrDown;
-                [v addSubview:iv];
-            } else {
-                NSTextField *label = [NSTextField labelWithString:@"MiaoDesk · 妙连\n远程控制中"];
-                label.alignment = NSTextAlignmentCenter;
-                label.textColor = NSColor.whiteColor;
-                label.font = [NSFont systemFontOfSize:22 weight:NSFontWeightMedium];
-                [label sizeToFit];
-                [label setFrameOrigin:NSMakePoint(NSMidX(v.bounds)-NSWidth(label.frame)/2,
-                                                   NSMidY(v.bounds)-NSHeight(label.frame)/2)];
-                [v addSubview:label];
-            }
+            setCoverImage(panel, image);
             c.panel = panel;
             covers[screen.deviceDescription[@"NSScreenNumber"]] = c;
             [panel orderFrontRegardless];
@@ -193,9 +198,19 @@ extern "C" bool MiaoCoverHealthy() {
 extern "C" bool MiaoCoverStart(const uint8_t *data, size_t len) {
     @autoreleasepool {
         if (@available(macOS 12.3, *)) {
-            if (!MiaoCoverSupported() || NSThread.isMainThread || enabled) return false;
+            if (!MiaoCoverSupported() || NSThread.isMainThread) return false;
             NSImage *image = len ? coverImage(data,len) : nil;
             if (len && !image) return false;
+            if (enabled) {
+                if (!MiaoCoverHealthy()) return false;
+                dispatch_sync(dispatch_get_main_queue(), ^{
+                    for (MiaoCover *c in active.allValues) {
+                        setCoverImage(c.panel, image);
+                        [c.panel display];
+                    }
+                });
+                return MiaoCoverHealthy();
+            }
             NSMutableDictionary *covers = [NSMutableDictionary dictionary];
             if (!present(covers,image)) { closeCovers(covers); return false; }
             @synchronized(MiaoCover.class) { active = covers; enabled = true; }

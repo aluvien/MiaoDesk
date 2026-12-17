@@ -443,9 +443,13 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
       } else if (name == 'update_privacy_mode') {
-        if (isIOS && evt.containsKey('cover')) {
+        if ((isIOS || isAndroid) && evt.containsKey('cover')) {
           PrivacyModeState.find(peerId).value =
-              evt['cover'] == 'on' ? 'miaodesk_mac_screen_v1' : '';
+              evt['cover'] != 'on'
+                  ? ''
+                  : evt['cover_key'] == kSharedScreen
+                      ? kSharedScreen
+                      : 'miaodesk_mac_screen_v1';
           notifyListeners();
         } else {
           updatePrivacyMode(evt, sessionId, peerId);

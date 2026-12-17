@@ -36,8 +36,8 @@ const String kPrivacyModeImplExcludeFromCapture =
 
 const String kPeerPlatformWindows = "Windows";
 const String kPeerPlatformLinux = "Linux";
-const kSharedScreen = 'miaodesk_shared_screen_v1';
 const String kPeerPlatformMacOS = "Mac OS";
+const kSharedScreen = 'miaodesk_shared_screen_v1';
 const String kPeerPlatformAndroid = "Android";
 const String kPeerPlatformWebDesktop = "WebDesktop";
 

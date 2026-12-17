@@ -10,6 +10,9 @@ import 'privacy_screen_image.dart';
 
 const macScreenKey = 'miaodesk_mac_screen_v1';
 
+bool isPrivacyScreenKey(String key) =>
+    key == macScreenKey || key == kSharedScreen;
+
 class PrivacyScreen {
   const PrivacyScreen(this.image, {this.enabled = false});
 
@@ -17,12 +20,10 @@ class PrivacyScreen {
   final Uint8List? image;
   final bool enabled;
 
-  String get request => requestFor(shared: false);
+  String get request => requestFor(macScreenKey);
 
-  String requestFor({required bool shared}) {
-    final key = shared ? kSharedScreen : macScreenKey;
-    return image == null ? key : '$key:${base64Encode(image!)}';
-  }
+  String requestFor(String key) =>
+      image == null ? key : '$key:${base64Encode(image!)}';
 
   static Future<File> _file(String scope, Directory? directory) async {
     final root = directory ?? await getApplicationSupportDirectory();

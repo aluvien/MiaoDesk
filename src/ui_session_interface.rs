@@ -403,9 +403,10 @@ impl<T: InvokeUiSession> Session<T> {
 
     pub fn toggle_privacy_mode(&self, impl_key: String, on: bool) {
         let mut misc = Misc::new();
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android"))]
         let (impl_key, screen_image) = if let Some((key, data)) = impl_key
-            .split_once(':').filter(|(key, _)| crate::privacy_mode::is_screen(key))
+            .split_once(':')
+            .filter(|(key, _)| crate::privacy_mode::is_screen(key))
         {
             let Ok(bytes) = crate::decode64(data) else {
                 self.msgbox("custom-error", "Privacy mode", "Invalid image", "");
@@ -416,7 +417,7 @@ impl<T: InvokeUiSession> Session<T> {
             (impl_key, Vec::new())
         };
         misc.set_toggle_privacy_mode(TogglePrivacyMode {
-            #[cfg(target_os = "ios")]
+            #[cfg(any(target_os = "ios", target_os = "android"))]
             screen_image: screen_image.into(),
             impl_key,
             on,
@@ -1729,8 +1730,8 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_wallpaper_thumbnail(&self, jpeg: &[u8]);
     fn on_connected(&self, conn_type: ConnType);
     fn update_privacy_mode(&self);
-    #[cfg(target_os = "ios")]
-    fn update_screen_cover(&self, on: bool);
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    fn update_screen_cover(&self, key: &str, on: bool);
     fn set_permission(&self, name: &str, value: bool);
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);

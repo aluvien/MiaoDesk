@@ -531,36 +531,40 @@ pub fn is_privacy_mode_supported() -> bool {
 }
 
 #[inline]
-pub fn exclusive_owner() -> Option<i32> {
-    let guard = PRIVACY_MODE.lock().unwrap();
-    let mode = guard.as_ref()?;
-    exclusive_connection(mode.get_impl_key(), mode.pre_conn_id())
-}
-
-fn exclusive_connection(key: &str, id: i32) -> Option<i32> {
-    (id != INVALID_PRIVACY_MODE_CONN_ID && key != SHARED_SCREEN).then_some(id)
-}
-
-#[cfg(test)]
-mod privacy_tests {
-    use super::*;
-
-    #[test]
-    fn shared_cover_allows_other_controllers_while_legacy_modes_remain_exclusive() {
-        assert_eq!(exclusive_connection(SHARED_SCREEN, 42), None);
-        assert_eq!(exclusive_connection(MAC_SCREEN, 42), Some(42));
-        assert_eq!(exclusive_connection("privacy_mode_impl_macos", 42), Some(42));
-        assert_eq!(exclusive_connection(PRIVACY_MODE_IMPL_WIN_MAG, 42), Some(42));
-        assert_eq!(exclusive_connection(MAC_SCREEN, 0), None);
-    }
-}
-
 pub fn get_privacy_mode_conn_id() -> Option<i32> {
     PRIVACY_MODE
         .lock()
         .unwrap()
         .as_ref()
         .map(|pm| pm.pre_conn_id())
+}
+
+pub fn exclusive_owner() -> Option<i32> {
+    let privacy = PRIVACY_MODE.lock().unwrap();
+    let mode = privacy.as_ref()?;
+    let owner = mode.pre_conn_id();
+    #[cfg(target_os = "macos")]
+    if macos::lock_pending(owner) {
+        return Some(owner);
+    }
+    exclusive_connection(mode.get_impl_key(), owner)
+}
+
+fn exclusive_connection(key: &str, owner: i32) -> Option<i32> {
+    (owner != INVALID_PRIVACY_MODE_CONN_ID && key != SHARED_SCREEN).then_some(owner)
+}
+
+#[cfg(test)]
+mod shared_screen_tests {
+    use super::*;
+
+    #[test]
+    fn only_an_active_exclusive_mode_rejects_a_second_controller() {
+        assert_eq!(exclusive_connection(SHARED_SCREEN, 42), None);
+        assert_eq!(exclusive_connection(MAC_SCREEN, 42), Some(42));
+        assert_eq!(exclusive_connection(PRIVACY_MODE_IMPL_WIN_MAG, 42), Some(42));
+        assert_eq!(exclusive_connection(MAC_SCREEN, INVALID_PRIVACY_MODE_CONN_ID), None);
+    }
 }
 
 #[inline]

@@ -1,5 +1,6 @@
 use super::{PrivacyMode, PrivacyModeState};
 use hbb_common::{anyhow::anyhow, ResultType};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 extern "C" {
     fn MacSetPrivacyMode(on: bool) -> bool;
@@ -41,7 +42,10 @@ impl PrivacyMode for PrivacyModeImpl {
                 return;
             }
             unsafe { MiaoCoverStop() };
-            COVER_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+            COVER_ACTIVE.store(false, Ordering::Release);
+            SHARED_LOCK_REQUESTED.store(false, Ordering::Relaxed);
+            LOCK_GENERATION.fetch_add(1, Ordering::AcqRel);
+            PENDING_LOCK.store(0, Ordering::Release);
         } else {
             unsafe { MacSetPrivacyMode(false) };
         }
@@ -98,6 +102,88 @@ impl Drop for PrivacyModeImpl {
     }
 }
 
+pub async fn lock_on_disconnect(conn_id: i32) {
+    lock_on_disconnect_inner(conn_id, false).await;
+}
+
+async fn lock_on_disconnect_inner(conn_id: i32, reserved: bool) {
+    use hbb_common::tokio::{task, time};
+    use std::time::Duration;
+
+    // Keep the image panel up until macOS confirms the lock.
+    let covered = {
+        let mode = super::PRIVACY_MODE.lock().unwrap();
+        let owns_screen = mode.as_ref().is_some_and(|current| {
+            current.pre_conn_id() == conn_id && super::is_screen(current.get_impl_key())
+        });
+        if reserved && (!owns_screen || !lock_pending(conn_id)) {
+            return;
+        }
+        if owns_screen && !reserved {
+            if lock_pending(conn_id) {
+                return;
+            }
+            PENDING_LOCK.store(conn_id, Ordering::Release);
+        }
+        owns_screen
+    };
+    let generation = LOCK_GENERATION.load(Ordering::Acquire);
+    if !covered {
+        turn_off_before_lock(conn_id);
+    }
+    if crate::platform::post_disconnect_lock().is_err() {
+        hbb_common::throttled_log!(Duration::from_secs(60), warn,
+            "Cannot create the macOS lock shortcut, using the input queue");
+        crate::server::input_service::lock_screen().await;
+    }
+    if covered {
+        let confirmed = time::timeout(Duration::from_secs(2), async {
+            loop {
+                time::sleep(Duration::from_millis(250)).await;
+                if task::spawn_blocking(crate::platform::is_locked).await? {
+                    return Ok::<_, task::JoinError>(());
+                }
+            }
+        }).await;
+        if matches!(confirmed, Ok(Ok(()))) {
+            finish_confirmed_lock(conn_id, generation);
+        } else {
+            hbb_common::log::warn!("macOS lock was not confirmed; retaining privacy cover");
+            hbb_common::tokio::spawn(async move {
+                loop {
+                    time::sleep(Duration::from_secs(1)).await;
+                    if LOCK_GENERATION.load(Ordering::Acquire) != generation {
+                        break;
+                    }
+                    match task::spawn_blocking(crate::platform::is_locked).await {
+                        Ok(true) => {
+                            finish_confirmed_lock(conn_id, generation);
+                            break;
+                        }
+                        Ok(false) => {}
+                        Err(e) => {
+                            hbb_common::log::error!("Failed to check macOS lock state: {}", e);
+                            break;
+                        }
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn finish_confirmed_lock(conn_id: i32, generation: u64) {
+    let mut mode = super::PRIVACY_MODE.lock().unwrap();
+    if LOCK_GENERATION.load(Ordering::Acquire) != generation || !lock_pending(conn_id) {
+        return;
+    }
+    if let Some(current) = mode.as_mut() {
+        if current.pre_conn_id() == conn_id && super::is_screen(current.get_impl_key()) {
+            current.clear();
+        }
+    }
+}
+
 /// Most closes lock before the connection loop turns privacy mode off, and a lock shortcut
 /// injected while the tap and the blackout are torn down can be lost (#15875).
 pub fn turn_off_before_lock(conn_id: i32) {
@@ -113,7 +199,7 @@ pub fn screen_supported() -> bool {
 }
 
 fn cover_frame(display: u32, buf: &mut Vec<u8>, w: usize, h: usize) -> Option<bool> {
-    if !COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+    if !COVER_ACTIVE.load(Ordering::Acquire) {
         return None;
     }
     let len = w.checked_mul(h)?.checked_mul(4)?;
@@ -125,9 +211,17 @@ fn cover_frame(display: u32, buf: &mut Vec<u8>, w: usize, h: usize) -> Option<bo
     }
 }
 
-static COVER_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static COVER_ACTIVE: AtomicBool = AtomicBool::new(false);
+static PENDING_LOCK: AtomicI32 = AtomicI32::new(0);
+static LOCK_GENERATION: AtomicU64 = AtomicU64::new(0);
+// Read and written only while holding PRIVACY_MODE.
+static SHARED_LOCK_REQUESTED: AtomicBool = AtomicBool::new(false);
 
-pub async fn start_screen(conn_id: i32, image: Vec<u8>, shared: bool) -> ResultType<()> {
+pub fn lock_pending(conn_id: i32) -> bool {
+    conn_id != 0 && PENDING_LOCK.load(Ordering::Acquire) == conn_id
+}
+
+pub async fn start_screen(conn_id: i32, image: Vec<u8>, key: &'static str) -> ResultType<()> {
     // ScreenCaptureKit startup waits for a frame. If the connection future is
     // cancelled during that wait, the worker must undo a late success.
     struct Pending(Option<i32>);
@@ -139,22 +233,24 @@ pub async fn start_screen(conn_id: i32, image: Vec<u8>, shared: bool) -> ResultT
         }
     }
     let mut pending = hbb_common::tokio::task::spawn_blocking(move || {
-        start_screen_sync(conn_id, &image, shared).map(|_| Pending(Some(conn_id)))
+        start_screen_sync(conn_id, &image, key).map(|_| Pending(Some(conn_id)))
     })
     .await??;
     pending.0 = None;
     Ok(())
 }
 
-fn start_screen_sync(conn_id: i32, image: &[u8], shared: bool) -> ResultType<()> {
-    let key = if shared { super::SHARED_SCREEN } else { super::MAC_SCREEN };
+fn start_screen_sync(conn_id: i32, image: &[u8], key: &str) -> ResultType<()> {
     if !screen_supported() || image.len() > 5 * 1024 * 1024 {
         return Err(anyhow!("Privacy screen unavailable or image too large"));
     }
     let mut mode = super::PRIVACY_MODE.lock().unwrap();
     if let Some(old) = mode.as_ref() {
         if old.check_on_conn_id(conn_id)? {
-            if old.get_impl_key() == key && unsafe { MiaoCoverHealthy() } {
+            if old.get_impl_key() == key && !lock_pending(conn_id) {
+                if !unsafe { MiaoCoverStart(image.as_ptr(), image.len()) } {
+                    return Err(anyhow!("Could not replace privacy screen"));
+                }
                 return Ok(());
             }
             return Err(anyhow!("Turn off privacy mode first"));
@@ -168,72 +264,120 @@ fn start_screen_sync(conn_id: i32, image: &[u8], shared: bool) -> ResultType<()>
         impl_key: key.to_owned(),
         conn_id,
     }));
-    COVER_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+    COVER_ACTIVE.store(true, Ordering::Release);
     Ok(())
 }
 
-// Keep the original authority to stop a cover. Joining a session grants no
-// permission to remove it. Only authenticated desktop sessions extend its life.
-pub fn shared_with_another(conn_id: i32) -> bool {
+pub fn failed_screen(conn_id: i32) -> Option<(i32, &'static str)> {
+    if !COVER_ACTIVE.load(Ordering::Acquire) {
+        return None;
+    }
     let mode = super::PRIVACY_MODE.lock().unwrap();
-    mode.as_ref().is_some_and(|m| m.get_impl_key() == super::SHARED_SCREEN
-        && m.pre_conn_id() != 0 && another_remote(conn_id))
+    let current = mode.as_ref()?;
+    let owner = current.pre_conn_id();
+    let key = match current.get_impl_key() {
+        super::SHARED_SCREEN if owner == conn_id || !has_remote(owner) => super::SHARED_SCREEN,
+        super::MAC_SCREEN if owner == conn_id => super::MAC_SCREEN,
+        _ => return None,
+    };
+    (!unsafe { MiaoCoverHealthy() }).then_some((owner, key))
 }
 
-fn another_remote(conn_id: i32) -> bool {
+pub fn owns_screen(conn_id: i32) -> bool {
+    let mode = super::PRIVACY_MODE.lock().unwrap();
+    mode.as_ref().is_some_and(|current| {
+        current.pre_conn_id() == conn_id && super::is_screen(current.get_impl_key())
+    })
+}
+
+pub async fn disconnect_shared(conn_id: i32, lock_requested: bool) -> bool {
     use crate::server::{AuthConnType, AUTHED_CONNS};
-    let conns = AUTHED_CONNS.lock().unwrap();
-    keep_screen(conn_id, conns.iter().filter(|c| c.conn_type == AuthConnType::Remote)
-        .map(|c| c.conn_id))
+    let owner_to_lock = {
+        let mut mode = super::PRIVACY_MODE.lock().unwrap();
+        let Some(current) = mode.as_mut().filter(|current| {
+            current.get_impl_key() == super::SHARED_SCREEN && current.pre_conn_id() != 0
+        }) else {
+            return false;
+        };
+        if lock_requested {
+            SHARED_LOCK_REQUESTED.store(true, Ordering::Relaxed);
+        }
+        let mut conns = AUTHED_CONNS.lock().unwrap();
+        // Make the last departing controller unambiguous even if two close together.
+        conns.retain(|connection| connection.conn_id != conn_id);
+        let last = !conns.iter().any(|connection| connection.conn_type == AuthConnType::Remote);
+        drop(conns);
+        if last {
+            finish_shared_disconnect(current.as_mut())
+        } else {
+            None
+        }
+    };
+    if let Some(owner) = owner_to_lock {
+        lock_on_disconnect_inner(owner, true).await;
+    }
+    true
 }
 
-fn keep_screen(leaving: i32, mut remotes: impl Iterator<Item = i32>) -> bool {
-    remotes.any(|id| id != leaving)
-}
-
-#[test]
-fn shared_screen_stays_until_last_remote_leaves() {
-    assert!(keep_screen(1, vec![1, 2].into_iter()));
-    assert!(keep_screen(2, vec![1, 2].into_iter()));
-    assert!(!keep_screen(2, std::iter::once(2)));
-    assert!(!keep_screen(0, std::iter::empty()));
+fn finish_shared_disconnect(current: &mut dyn PrivacyMode) -> Option<i32> {
+    let owner = current.pre_conn_id();
+    if lock_pending(owner) {
+        return None;
+    }
+    if SHARED_LOCK_REQUESTED.load(Ordering::Relaxed) {
+        PENDING_LOCK.store(owner, Ordering::Release);
+        return Some(owner);
+    }
+    current.clear();
+    None
 }
 
 pub fn release_idle_screen() {
-    let mut mode = super::PRIVACY_MODE.lock().unwrap();
-    if let Some(m) = mode.as_mut() {
-        if m.get_impl_key() == super::SHARED_SCREEN && m.pre_conn_id() != 0 && !another_remote(0) {
-            m.clear();
+    let owner_to_lock = {
+        let mut mode = super::PRIVACY_MODE.lock().unwrap();
+        let Some(current) = mode.as_mut().filter(|current| {
+            current.get_impl_key() == super::SHARED_SCREEN && current.pre_conn_id() != 0
+        }) else {
+            return;
+        };
+        if has_other_remote(0) {
+            return;
+        }
+        finish_shared_disconnect(current.as_mut())
+    };
+    if let Some(owner) = owner_to_lock {
+        match hbb_common::tokio::runtime::Handle::try_current() {
+            Ok(runtime) => { runtime.spawn(lock_on_disconnect_inner(owner, true)); }
+            Err(error) => hbb_common::log::warn!("Cannot finish deferred macOS lock: {}", error),
         }
     }
 }
 
-pub fn clear_failed_screen(conn_id: i32) -> Option<String> {
-    if !COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
-        return None;
-    }
-    let mut mode = super::PRIVACY_MODE.lock().unwrap();
-    let m = mode.as_mut()?;
-    let key = m.get_impl_key();
-    if !super::is_screen(key) || (key != super::SHARED_SCREEN && m.pre_conn_id() != conn_id) {
-        return None;
-    }
-    if unsafe { MiaoCoverHealthy() } {
-        return None;
-    }
-    let key = key.to_owned();
-    m.clear();
-    Some(key)
+fn has_remote(conn_id: i32) -> bool {
+    use crate::server::{AuthConnType, AUTHED_CONNS};
+    AUTHED_CONNS.lock().unwrap().iter().any(|connection| {
+        connection.conn_type == AuthConnType::Remote && connection.conn_id == conn_id
+    })
+}
+
+fn has_other_remote(conn_id: i32) -> bool {
+    use crate::server::{AuthConnType, AUTHED_CONNS};
+    AUTHED_CONNS.lock().unwrap().iter().any(|connection| {
+        connection.conn_type == AuthConnType::Remote && connection.conn_id != conn_id
+    })
 }
 
 pub fn release_screen(conn_id: i32) {
-    if COVER_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
-        let mut mode = super::PRIVACY_MODE.lock().unwrap();
-        if let Some(current) = mode.as_mut() {
-            if current.pre_conn_id() == conn_id && (current.get_impl_key() == super::MAC_SCREEN
-                || (current.get_impl_key() == super::SHARED_SCREEN && !another_remote(conn_id))) {
-                current.clear();
-            }
+    if !COVER_ACTIVE.load(Ordering::Acquire) {
+        return;
+    }
+    let mut mode = super::PRIVACY_MODE.lock().unwrap();
+    if let Some(current) = mode.as_mut() {
+        if current.pre_conn_id() == conn_id && super::is_screen(current.get_impl_key())
+            && !lock_pending(conn_id)
+            && (current.get_impl_key() != super::SHARED_SCREEN || !has_other_remote(conn_id))
+        {
+            current.clear();
         }
     }
 }

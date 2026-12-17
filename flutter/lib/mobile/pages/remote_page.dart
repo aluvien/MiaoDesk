@@ -251,9 +251,18 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   PrivacyScreen _screen = const PrivacyScreen(null);
   bool _screenSaving = false;
 
+  bool get _canShareScreen =>
+      gFFI.ffiModel.pi.platformAdditions[kSharedScreen] == true;
+
+  String get _screenKey => _canShareScreen ? kSharedScreen : macScreenKey;
+
+  bool get _screenSessionActive =>
+      mounted && !gFFI.closed && gFFI.id == widget.id &&
+      (isIOS ? _iosSessionStarted : isAndroid);
+
   String? get _screenReason {
     final model = gFFI.ffiModel;
-    if (!isIOS || model.pi.platform != kPeerPlatformMacOS ||
+    if (!_screenSessionActive || model.pi.platform != kPeerPlatformMacOS ||
         model.pi.platformAdditions[macScreenKey] != true ||
         !model.pi.features.privacyMode) return 'Unsupported on this device';
     if (_watching || model.viewOnly) return 'Session is view only';
@@ -266,10 +275,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   Future<void> _restoreScreen() async {
     final scope = mobileDeviceCovers.scopeFor(widget.id);
     final state = PrivacyModeState.find(widget.id);
-    if (state.value == macScreenKey) state.value = '';
+    if (isPrivacyScreenKey(state.value)) state.value = '';
     try {
       final saved = await PrivacyScreen.read(scope);
-      if (!mounted || !_iosSessionStarted || gFFI.closed ||
+      if (!_screenSessionActive ||
           gFFI.ffiModel.waitForFirstImage.value ||
           scope != mobileDeviceCovers.scopeFor(widget.id)) return;
       setState(() => _screen = saved);
@@ -281,30 +290,40 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
 
   Future<void> _requestScreen(PrivacyScreen screen) async {
     final reason = _screenReason;
-    if (reason != null || PrivacyModeState.find(widget.id).isNotEmpty) {
-      showToast('${translate("Privacy screen")} · ${translate(reason ?? "Failed")}');
+    final active = PrivacyModeState.find(widget.id).value;
+    if (reason == null && active.isNotEmpty &&
+        (!isPrivacyScreenKey(active) ||
+         gFFI.ffiModel.pi.platformAdditions['miaodesk_cover_replace'] != true)) {
+      showToast(Localizations.localeOf(context).languageCode == 'zh'
+          ? '已保存，当前保护保持不变，下次连接生效。'
+          : 'Saved for the next connection. Current protection is unchanged.');
+      return;
+    }
+    if (reason != null) {
+      showToast('${translate("Privacy screen")} · ${translate(reason)}');
       return;
     }
     await bind.sessionTogglePrivacyMode(
         sessionId: sessionId,
-        implKey: screen.requestFor(
-            shared: gFFI.ffiModel.pi.platformAdditions[kSharedScreen] == true),
+        implKey: screen.requestFor(isPrivacyScreenKey(active) ? active : _screenKey),
         on: true);
   }
 
   Future<void> _saveScreen(PrivacyScreen screen) async {
-    if (_screenSaving || !mounted || !_iosSessionStarted) return;
+    if (_screenSaving || !_screenSessionActive) return;
     _screenSaving = true;
     final scope = mobileDeviceCovers.scopeFor(widget.id);
     try {
       final active = PrivacyModeState.find(widget.id).value;
-      if (!screen.enabled && (active == macScreenKey ||
+      if (!screen.enabled && (isPrivacyScreenKey(active) ||
           (active.isEmpty && _screen.enabled && _screenReason == null))) {
         await bind.sessionTogglePrivacyMode(
-            sessionId: sessionId, implKey: macScreenKey, on: false);
+            sessionId: sessionId,
+            implKey: isPrivacyScreenKey(active) ? active : _screenKey,
+            on: false);
       }
       await screen.save(scope);
-      if (!mounted || !_iosSessionStarted || gFFI.closed ||
+      if (!_screenSessionActive ||
           scope != mobileDeviceCovers.scopeFor(widget.id)) return;
       setState(() => _screen = screen);
       if (screen.enabled) await _requestScreen(screen);
@@ -318,7 +337,7 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   void _registerFirstImageActions() {
     gFFI.imageModel.addCallbackOnFirstImage((String peerId) {
       if (!mounted || (isIOS && !_iosSessionStarted)) return;
-      if (isIOS && peerId == widget.id && !gFFI.ffiModel.isRefreshing) {
+      if (_screenSessionActive && peerId == widget.id && !gFFI.ffiModel.isRefreshing) {
         unawaited(_restoreScreen());
       }
       gFFI.recordingModel

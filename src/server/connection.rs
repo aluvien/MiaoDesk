@@ -280,11 +280,38 @@ struct InputMouse {
     show_cursor: bool,
 }
 
+// Keep releases in the same ordered input queue as the original key-down.
+// A permission change can otherwise discard the corresponding key-up.
+#[cfg(target_os = "macos")]
+fn track_mac_modifier(held: &mut Vec<KeyEvent>, evt: &KeyEvent, press: bool) {
+    let mapped = match evt.mode.enum_value() {
+        Ok(KeyboardMode::Map) => Some(evt.chr()),
+        Ok(KeyboardMode::Translate) => match evt.union {
+            Some(key_event::Union::Chr(code)) => Some(code & 0xffff),
+            _ => None,
+        },
+        _ => None,
+    };
+    if !crate::is_modifier(evt)
+        && !mapped.is_some_and(|code| crate::keyboard::is_modifier(&crate::keyboard::keycode_to_rdev_key(code)))
+    {
+        return;
+    }
+    held.retain(|key| key.union != evt.union || key.mode != evt.mode);
+    if evt.down && !press {
+        held.push(KeyEvent {
+            mode: evt.mode,
+            union: evt.union.clone(),
+            ..Default::default()
+        });
+    }
+}
+
 enum MessageInput {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(target_os = "macos")]
-    ReleaseMouse(i32),
+    ReleaseMacInput(i32),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Key((KeyEvent, bool)),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -878,7 +905,7 @@ impl Connection<'_> {
                             if &name == "keyboard" {
                                 #[cfg(target_os = "macos")]
                                 if !enabled && conn.keyboard {
-                                    conn.release_mac_buttons();
+                                    conn.release_mac_input();
                                 }
                                 conn.keyboard = enabled;
                                 conn.send_permission(Permission::Keyboard, enabled).await;
@@ -1269,11 +1296,19 @@ impl Connection<'_> {
                     conn.portable_check();
                     #[cfg(target_os = "macos")]
                     if conn.is_authed_remote_conn() {
-                        if let Some(key) = privacy_mode::macos::clear_failed_screen(conn.inner.id) {
+                        if let Some((owner, key)) = privacy_mode::macos::failed_screen(conn.inner.id) {
+                            // End all desktop sessions if the physical cover is no longer healthy.
+                            if key == privacy_mode::SHARED_SCREEN {
+                                privacy_mode::close_other_remote_connections_for_privacy(owner);
+                            }
+                            privacy_mode::macos::lock_on_disconnect(owner).await;
                             conn.send(crate::common::make_privacy_mode_msg(
                                 back_notification::PrivacyModeState::PrvOffUnknown,
-                                key,
+                                key.into(),
                             )).await;
+                            conn.send_close_reason_no_retry("Privacy screen failed").await;
+                            conn.on_close("privacy screen failed", false).await;
+                            break;
                         }
                     }
                     #[cfg(windows)]
@@ -1335,7 +1370,8 @@ impl Connection<'_> {
             conn.try_empty_file_clipboard();
         }
 
-        if let Some(video_privacy_conn_id) = privacy_mode::exclusive_owner() {
+        #[cfg(not(target_os = "macos"))]
+        if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
             if video_privacy_conn_id == id {
                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
             }
@@ -1356,6 +1392,12 @@ impl Connection<'_> {
             try_stop_record_cursor_pos();
         }
         conn.on_close("End", true).await;
+        #[cfg(target_os = "macos")]
+        if privacy_mode::exclusive_owner() == Some(id)
+            && !privacy_mode::macos::lock_pending(id)
+        {
+            let _ = Self::turn_off_privacy_to_msg(id, String::new());
+        }
         log::info!("#{} connection loop exited", id);
         let close_timeout = if conn.sent_final_message {
             peer_close_timeout(conn.stream, is_kcp, manual_disconnect, conn.authorized)
@@ -1375,11 +1417,18 @@ impl Connection<'_> {
         }
         #[cfg(target_os = "macos")]
         reset_input_ondisconn();
+        #[cfg(target_os = "macos")]
+        let mut held_modifiers = Vec::new();
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
                     #[cfg(target_os = "macos")]
-                    MessageInput::ReleaseMouse(conn) => release_mac_mouse(conn),
+                    MessageInput::ReleaseMacInput(conn) => {
+                        release_mac_mouse(conn);
+                        for up in held_modifiers.drain(..) {
+                            handle_key(&up);
+                        }
+                    }
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
                             &mouse_input.msg,
@@ -1391,6 +1440,8 @@ impl Connection<'_> {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        #[cfg(target_os = "macos")]
+                        track_mac_modifier(&mut held_modifiers, &msg, press);
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
@@ -2057,7 +2108,6 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
-        // An exclusive session can start while the connecting user is authenticating.
         if auth_conn_type == AuthConnType::Remote && !self.check_privacy_mode_on().await {
             return false;
         }
@@ -2127,6 +2177,7 @@ impl Connection<'_> {
             if privacy_mode::macos::screen_supported() {
                 platform_additions.insert(privacy_mode::MAC_SCREEN.into(), json!(true));
                 platform_additions.insert(privacy_mode::SHARED_SCREEN.into(), json!(true));
+                platform_additions.insert("miaodesk_cover_replace".into(), json!(true));
             }
             platform_additions.insert(
                 "supported_privacy_mode_impl".into(),
@@ -2699,11 +2750,11 @@ impl Connection<'_> {
     }
 
     #[cfg(target_os = "macos")]
-    fn release_mac_buttons(&self) {
-        // Drain already accepted input before releasing this session's buttons.
+    fn release_mac_input(&self) {
+        // Drain already accepted input before releasing this session's buttons and modifiers.
         if self
             .tx_input
-            .send(MessageInput::ReleaseMouse(self.inner.id()))
+            .send(MessageInput::ReleaseMacInput(self.inner.id()))
             .is_err()
         {
             log::debug!("Mouse input thread already closed");
@@ -5120,16 +5171,25 @@ impl Connection<'_> {
                 (State::PrvOnFailedDenied, String::new())
             } else {
                 #[cfg(target_os = "macos")]
-                match privacy_mode::macos::start_screen(
-                    self.inner.id, t.screen_image.into(), t.impl_key == privacy_mode::SHARED_SCREEN,
-                ).await {
-                    Ok(()) => {
-                        if t.impl_key == privacy_mode::MAC_SCREEN {
-                            privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
+                {
+                    let key = if t.impl_key == privacy_mode::SHARED_SCREEN {
+                        privacy_mode::SHARED_SCREEN
+                    } else {
+                        privacy_mode::MAC_SCREEN
+                    };
+                    match privacy_mode::macos::start_screen(self.inner.id, t.screen_image.into(), key).await {
+                        Ok(()) => {
+                            if key == privacy_mode::MAC_SCREEN {
+                                privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
+                            }
+                            (State::PrvOnSucceeded, String::new())
                         }
-                        (State::PrvOnSucceeded, String::new())
+                        // Keep the acknowledged mode if the existing cover could not be replaced.
+                        Err(err) if privacy_mode::macos::owns_screen(self.inner.id) => {
+                            (State::PrvOffFailed, err.to_string())
+                        }
+                        Err(err) => (State::PrvOnFailed, err.to_string()),
                     }
-                    Err(err) => (State::PrvOnFailed, err.to_string()),
                 }
                 #[cfg(not(target_os = "macos"))]
                 (State::PrvNotSupported, String::new())
@@ -5376,7 +5436,7 @@ impl Connection<'_> {
             if q != BoolOption::NotSet {
                 #[cfg(target_os = "macos")]
                 if q == BoolOption::Yes && !self.disable_keyboard {
-                    self.release_mac_buttons();
+                    self.release_mac_input();
                 }
                 self.disable_keyboard = q == BoolOption::Yes;
                 if let Some(s) = self.server.upgrade() {
@@ -5718,17 +5778,38 @@ impl Connection<'_> {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
-        if lock
+        #[cfg(target_os = "macos")]
+        let owns_cover = privacy_mode::macos::owns_screen(self.inner.id());
+        #[cfg(target_os = "macos")]
+        let lock_controlled_session = self.keyboard || owns_cover;
+        #[cfg(target_os = "macos")]
+        let lock = lock || owns_cover;
+        #[cfg(not(target_os = "macos"))]
+        let lock_controlled_session = self.keyboard;
+        let lock_requested = lock
             && self.lock_after_session_end
-            && self.keyboard
-            && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+            && lock_controlled_session
+            && {
+                #[cfg(target_os = "macos")]
+                {
+                    owns_cover
+                        || !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+                }
+            };
+        #[cfg(target_os = "macos")]
         {
-            #[cfg(target_os = "macos")]
-            if !privacy_mode::macos::shared_with_another(self.inner.id()) {
-                privacy_mode::macos::turn_off_before_lock(self.inner.id());
-                lock_screen().await;
+            let handled = self.is_authed_remote_conn()
+                && privacy_mode::macos::disconnect_shared(self.inner.id(), lock_requested).await;
+            if !handled && lock_requested {
+                privacy_mode::macos::lock_on_disconnect(self.inner.id()).await;
             }
-            #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
+        if lock_requested {
             lock_screen().await;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7172,7 +7253,7 @@ impl Drop for Connection<'_> {
     fn drop(&mut self) {
         #[cfg(target_os = "macos")]
         {
-            self.release_mac_buttons();
+            self.release_mac_input();
             privacy_mode::macos::release_screen(self.inner.id());
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7646,6 +7727,24 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_permission_loss_releases_only_held_modifiers() {
+        let mut held = Vec::new();
+        let mut key = KeyEvent::new();
+        key.set_control_key(ControlKey::Meta);
+        key.down = true;
+        track_mac_modifier(&mut held, &key, false);
+        track_mac_modifier(&mut held, &key, false);
+        assert_eq!(held.len(), 1);
+        assert!(!held[0].down && !held[0].press);
+        key.down = false;
+        track_mac_modifier(&mut held, &key, false);
+        key.down = true;
+        track_mac_modifier(&mut held, &key, true);
+        assert!(held.is_empty());
+    }
 
     // The registry is process-global and the harness runs tests in parallel threads, so every
     // test that admits connections holds this first; a poisoned lock is still a lock.

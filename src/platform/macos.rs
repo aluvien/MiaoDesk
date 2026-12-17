@@ -882,6 +882,24 @@ pub fn run_as_user(arg: Vec<&str>) -> ResultType<Option<std::process::Child>> {
     Ok(Some(task))
 }
 
+// Do not enqueue the disconnect shortcut behind the remote input queue or
+// leave its modifier flags on the key-up event of the next login session.
+pub fn post_disconnect_lock() -> Result<(), ()> {
+    use core_graphics::{
+        event::{CGEvent, CGEventFlags, CGEventTapLocation},
+        event_source::{CGEventSource, CGEventSourceStateID},
+    };
+    const ANSI_Q: u16 = 0x0c;
+    let source = CGEventSource::new(CGEventSourceStateID::Private)?;
+    let down = CGEvent::new_keyboard_event(source.clone(), ANSI_Q, true)?;
+    let up = CGEvent::new_keyboard_event(source, ANSI_Q, false)?;
+    down.set_flags(CGEventFlags::CGEventFlagCommand | CGEventFlags::CGEventFlagControl);
+    up.set_flags(CGEventFlags::empty());
+    down.post(CGEventTapLocation::HID);
+    up.post(CGEventTapLocation::HID);
+    Ok(())
+}
+
 pub fn lock_screen() {
     std::process::Command::new(
         "/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession",
