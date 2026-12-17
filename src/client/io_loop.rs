@@ -115,6 +115,7 @@ struct ParsedPeerInfo {
     wallpaper_thumbnail: bool,
     #[cfg(target_os = "ios")]
     screen_cover: bool,
+    shared_screen: bool,
     is_installed: bool,
     idd_impl: String,
     support_view_camera: bool,
@@ -846,7 +847,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 #[cfg(target_os = "ios")]
                 if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
                     if let Some(misc::Union::TogglePrivacyMode(t)) = misc.union.as_ref() {
-                        if t.impl_key == crate::privacy_mode::MAC_SCREEN
+                        if crate::privacy_mode::is_screen(&t.impl_key)
                             && (!self.peer_info.screen_cover
                                 || (t.on && self.handler.lc.read().unwrap().viewing_session))
                         {
@@ -1588,6 +1589,9 @@ impl<T: InvokeUiSession> Remote<T> {
             && lc.get_toggle_option("privacy-mode")
         {
             let impl_key = lc.get_option("privacy-mode-impl-key");
+            if impl_key == crate::privacy_mode::SHARED_SCREEN && !self.peer_info.shared_screen {
+                return;
+            }
             if impl_key == crate::privacy_mode::PRIVACY_MODE_IMPL_WIN_VIRTUAL_DISPLAY
                 && !self.peer_info.is_support_virtual_display()
             {
@@ -2720,9 +2724,13 @@ impl<T: InvokeUiSession> Remote<T> {
             self.peer_info.support_terminal = features.terminal;
         }
 
+        self.peer_info.shared_screen = false;
         if let Ok(platform_additions) =
             serde_json::from_str::<HashMap<String, serde_json::Value>>(&pi.platform_additions)
         {
+            self.peer_info.shared_screen = platform_additions
+                .get(crate::privacy_mode::SHARED_SCREEN)
+                .and_then(serde_json::Value::as_bool) == Some(true);
             #[cfg(target_os = "ios")]
             {
                 self.peer_info.screen_cover = platform_additions
@@ -2827,7 +2835,7 @@ impl<T: InvokeUiSession> Remote<T> {
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
         #[cfg(target_os = "ios")]
-        if impl_key == crate::privacy_mode::MAC_SCREEN {
+        if crate::privacy_mode::is_screen(&impl_key) {
             // A cover acknowledgement belongs only to this connection. Never persist
             // it as a generic auto-blackout request for an older peer.
             self.handler.update_screen_cover(on);

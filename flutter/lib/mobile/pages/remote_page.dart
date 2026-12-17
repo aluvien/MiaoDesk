@@ -285,7 +285,10 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
       return;
     }
     await bind.sessionTogglePrivacyMode(
-        sessionId: sessionId, implKey: screen.request, on: true);
+        sessionId: sessionId,
+        implKey: screen.requestFor(
+            shared: gFFI.ffiModel.pi.platformAdditions[kSharedScreen] == true),
+        on: true);
   }
 
   Future<void> _saveScreen(PrivacyScreen screen) async {

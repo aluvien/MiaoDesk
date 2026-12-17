@@ -1443,6 +1443,40 @@ List<TToggleMenu> toolbarPrivacyMode(
     return [];
   }
 
+  if (pi.platform == kPeerPlatformMacOS &&
+      pi.platformAdditions[kSharedScreen] == true) {
+    final lang = bind.mainGetLocalOption(key: kCommConfKeyLang);
+    final zh = (lang.isEmpty || lang == 'default' ? localeName : lang)
+        .startsWith('zh');
+    TToggleMenu mode(String key, String title) {
+      final active = privacyModeState.value == key;
+      return TToggleMenu(
+          child: Text(title),
+          value: active,
+          onChanged: ffiModel.viewOnly ||
+                  (!active && (!hasPrivacyModePermission ||
+                      !ffiModel.keyboard || privacyModeState.isNotEmpty))
+              ? null
+              : (value) {
+                  if (value == null || ffiModel.viewOnly ||
+                      (value && (privacyModeState.isNotEmpty ||
+                          !ffiModel.keyboard || ffiModel.permissions['privacy_mode'] == false)) ||
+                      (!value && privacyModeState.value != key)) return;
+                  togglePrivacyModeTime = DateTime.now();
+                  bind.sessionTogglePrivacyMode(
+                      sessionId: sessionId, implKey: key, on: value);
+                });
+    }
+
+    return [
+      // iOS has a separate screen picker with a saved per-device image.
+      if (!isIOS)
+        mode(kSharedScreen, zh ? '防窥屏保（允许协作）' : 'Privacy screen (shared)'),
+      mode(privacyModeImpls.first[0] as String,
+          zh ? '独占模式（断开其他人）' : 'Exclusive (disconnect others)'),
+    ];
+  }
+
   if (privacyModeImpls.length == 1) {
     final implKey = (privacyModeImpls[0] as List<dynamic>)[0] as String;
     return [

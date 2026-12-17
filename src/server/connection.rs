@@ -1268,12 +1268,13 @@ impl Connection<'_> {
                     #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(target_os = "macos")]
-                    if privacy_mode::macos::screen_failed(conn.inner.id) {
-                        Self::turn_off_privacy_to_msg(conn.inner.id, privacy_mode::MAC_SCREEN.into());
-                        conn.send(crate::common::make_privacy_mode_msg(
-                            back_notification::PrivacyModeState::PrvOffUnknown,
-                            privacy_mode::MAC_SCREEN.into(),
-                        )).await;
+                    if conn.is_authed_remote_conn() {
+                        if let Some(key) = privacy_mode::macos::clear_failed_screen(conn.inner.id) {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOffUnknown,
+                                key,
+                            )).await;
+                        }
                     }
                     #[cfg(windows)]
                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {
@@ -1334,7 +1335,7 @@ impl Connection<'_> {
             conn.try_empty_file_clipboard();
         }
 
-        if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {
+        if let Some(video_privacy_conn_id) = privacy_mode::exclusive_owner() {
             if video_privacy_conn_id == id {
                 let _ = Self::turn_off_privacy_to_msg(id, String::new());
             }
@@ -1528,7 +1529,7 @@ impl Connection<'_> {
     }
 
     async fn check_privacy_mode_on(&mut self) -> bool {
-        if privacy_mode::is_in_privacy_mode() {
+        if privacy_mode::exclusive_owner().is_some() {
             self.send_login_error_before_close("Someone turns on privacy mode, exit")
                 .await;
             false
@@ -2056,6 +2057,10 @@ impl Connection<'_> {
             self.tx_from_authed.clone(),
             self.lr.clone(),
         ));
+        // An exclusive session can start while the connecting user is authenticating.
+        if auth_conn_type == AuthConnType::Remote && !self.check_privacy_mode_on().await {
+            return false;
+        }
         self.session_last_recv_time = SESSIONS
             .lock()
             .unwrap()
@@ -2121,6 +2126,7 @@ impl Connection<'_> {
         {
             if privacy_mode::macos::screen_supported() {
                 platform_additions.insert(privacy_mode::MAC_SCREEN.into(), json!(true));
+                platform_additions.insert(privacy_mode::SHARED_SCREEN.into(), json!(true));
             }
             platform_additions.insert(
                 "supported_privacy_mode_impl".into(),
@@ -5108,15 +5114,19 @@ impl Connection<'_> {
     }
 
     async fn toggle_privacy_mode(&mut self, t: TogglePrivacyMode) {
-        if t.on && t.impl_key == privacy_mode::MAC_SCREEN {
+        if t.on && privacy_mode::is_screen(&t.impl_key) {
             use back_notification::PrivacyModeState as State;
             let (state, detail) = if !self.is_authed_remote_conn() || !self.privacy_mode || !self.peer_keyboard_enabled() {
                 (State::PrvOnFailedDenied, String::new())
             } else {
                 #[cfg(target_os = "macos")]
-                match privacy_mode::macos::start_screen(self.inner.id, t.screen_image.into()).await {
+                match privacy_mode::macos::start_screen(
+                    self.inner.id, t.screen_image.into(), t.impl_key == privacy_mode::SHARED_SCREEN,
+                ).await {
                     Ok(()) => {
-                        privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
+                        if t.impl_key == privacy_mode::MAC_SCREEN {
+                            privacy_mode::close_other_remote_connections_for_privacy(self.inner.id);
+                        }
                         (State::PrvOnSucceeded, String::new())
                     }
                     Err(err) => (State::PrvOnFailed, err.to_string()),
@@ -5714,8 +5724,11 @@ impl Connection<'_> {
             && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
         {
             #[cfg(target_os = "macos")]
-            privacy_mode::macos::turn_off_before_lock(self.inner.id());
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            if !privacy_mode::macos::shared_with_another(self.inner.id()) {
+                privacy_mode::macos::turn_off_before_lock(self.inner.id());
+                lock_screen().await;
+            }
+            #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
             lock_screen().await;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -7491,6 +7504,8 @@ mod raii {
                 .filter(|c| c.conn_type == AuthConnType::Remote)
                 .count();
             if remote_count == 0 {
+                #[cfg(target_os = "macos")]
+                crate::privacy_mode::macos::release_idle_screen();
                 #[cfg(any(target_os = "windows", target_os = "linux"))]
                 {
                     *WALLPAPER_REMOVER.lock().unwrap() = None;

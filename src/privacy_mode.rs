@@ -33,6 +33,12 @@ pub use win_virtual_display::{check_privacy_mode, restore_reg_connectivity};
 
 pub const INVALID_PRIVACY_MODE_CONN_ID: i32 = 0;
 pub const MAC_SCREEN: &str = "miaodesk_mac_screen_v1";
+pub const SHARED_SCREEN: &str = "miaodesk_shared_screen_v1";
+
+pub fn is_screen(key: &str) -> bool {
+    matches!(key, MAC_SCREEN | SHARED_SCREEN)
+}
+
 pub const OCCUPIED: &'static str = "Privacy occupied by another one.";
 pub const TURN_OFF_OTHER_ID: &'static str =
     "Failed to turn off privacy mode that belongs to someone else.";
@@ -525,6 +531,30 @@ pub fn is_privacy_mode_supported() -> bool {
 }
 
 #[inline]
+pub fn exclusive_owner() -> Option<i32> {
+    let guard = PRIVACY_MODE.lock().unwrap();
+    let mode = guard.as_ref()?;
+    exclusive_connection(mode.get_impl_key(), mode.pre_conn_id())
+}
+
+fn exclusive_connection(key: &str, id: i32) -> Option<i32> {
+    (id != INVALID_PRIVACY_MODE_CONN_ID && key != SHARED_SCREEN).then_some(id)
+}
+
+#[cfg(test)]
+mod privacy_tests {
+    use super::*;
+
+    #[test]
+    fn shared_cover_allows_other_controllers_while_legacy_modes_remain_exclusive() {
+        assert_eq!(exclusive_connection(SHARED_SCREEN, 42), None);
+        assert_eq!(exclusive_connection(MAC_SCREEN, 42), Some(42));
+        assert_eq!(exclusive_connection("privacy_mode_impl_macos", 42), Some(42));
+        assert_eq!(exclusive_connection(PRIVACY_MODE_IMPL_WIN_MAG, 42), Some(42));
+        assert_eq!(exclusive_connection(MAC_SCREEN, 0), None);
+    }
+}
+
 pub fn get_privacy_mode_conn_id() -> Option<i32> {
     PRIVACY_MODE
         .lock()

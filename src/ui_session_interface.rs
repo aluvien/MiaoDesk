@@ -404,12 +404,14 @@ impl<T: InvokeUiSession> Session<T> {
     pub fn toggle_privacy_mode(&self, impl_key: String, on: bool) {
         let mut misc = Misc::new();
         #[cfg(target_os = "ios")]
-        let (impl_key, screen_image) = if let Some(data) = impl_key.strip_prefix("miaodesk_mac_screen_v1:") {
+        let (impl_key, screen_image) = if let Some((key, data)) = impl_key
+            .split_once(':').filter(|(key, _)| crate::privacy_mode::is_screen(key))
+        {
             let Ok(bytes) = crate::decode64(data) else {
                 self.msgbox("custom-error", "Privacy mode", "Invalid image", "");
                 return;
             };
-            (crate::privacy_mode::MAC_SCREEN.to_owned(), bytes)
+            (key.to_owned(), bytes)
         } else {
             (impl_key, Vec::new())
         };

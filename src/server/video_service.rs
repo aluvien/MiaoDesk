@@ -1253,7 +1253,9 @@ fn check_privacy_mode_changed(
 ) -> ResultType<()> {
     let privacy_mode_id_2 = get_privacy_mode_conn_id().unwrap_or(INVALID_PRIVACY_MODE_CONN_ID);
     if ci.privacy_mode_id != privacy_mode_id_2 {
-        if privacy_mode_id_2 != INVALID_PRIVACY_MODE_CONN_ID {
+        if privacy_mode_id_2 != INVALID_PRIVACY_MODE_CONN_ID
+            && crate::privacy_mode::exclusive_owner() == Some(privacy_mode_id_2)
+        {
             let msg_out = crate::common::make_privacy_mode_msg(
                 back_notification::PrivacyModeState::PrvOnByOther,
                 "".to_owned(),

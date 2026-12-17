@@ -71,6 +71,10 @@ void main() {
     final saved = await PrivacyScreen.read('mac', directory: dir);
     expect(saved.enabled, isTrue);
     expect(saved.request, startsWith('$macScreenKey:iVBOR'));
+    expect(saved.requestFor(shared: true),
+        saved.request.replaceFirst(macScreenKey, 'miaodesk_shared_screen_v1'));
+    expect(const PrivacyScreen(null).requestFor(shared: true),
+        'miaodesk_shared_screen_v1');
     expect(
         (await PrivacyScreen.read('other', directory: dir)).enabled, isFalse);
     await PrivacyScreen(saved.image).save('mac', directory: dir);
