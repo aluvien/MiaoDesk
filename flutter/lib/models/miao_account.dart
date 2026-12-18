@@ -208,16 +208,50 @@ class MiaoAccount extends ChangeNotifier {
   Uint8List? wallpaperFor(String id) =>
       _iosWallpapers?.wallpaperFor(trimID(id)) ?? _wallpapers[id];
 
-  Future<String?> _wallpaper() async {
+  bool wallpaperUnavailable = false;
+
+  Future<Map<String, String?>> wallpaperUpdate() async {
+    final generation = _generation;
+    final mac = defaultTargetPlatform == TargetPlatform.macOS;
+    String? image;
     try {
       final bytes = await const MethodChannel('org.rustdesk.rustdesk/host')
           .invokeMethod<Uint8List>('readWallpaperThumbnail')
           .timeout(const Duration(seconds: 3));
-      if (bytes != null && bytes.length <= 32768) return base64Encode(bytes);
+      if (bytes != null && bytes.isNotEmpty && bytes.length <= 32768) {
+        image = base64Encode(bytes);
+      }
     } catch (_) {
       debugPrint('Desktop wallpaper unavailable');
     }
-    return null;
+    if (generation != _generation) return {};
+    if (mac) {
+      wallpaperUnavailable = image == null;
+      // The sync API treats an explicit null as deletion.
+      if (image == null) return {};
+    }
+    return {'wallpaper': image};
+  }
+
+  Future<bool?> authorizeWallpaper(String message) async {
+    if (!signedIn || busy || defaultTargetPlatform != TargetPlatform.macOS) {
+      return false;
+    }
+    final generation = _generation;
+    try {
+      final bytes = await const MethodChannel('org.rustdesk.rustdesk/host')
+          .invokeMethod<Uint8List>('authorizeWallpaperThumbnail', message);
+      if (bytes == null || generation != _generation) return null;
+      if (bytes.isEmpty || bytes.length > 32768) return false;
+      final image = base64Encode(bytes);
+      final ok = await _sync(inboxOwner, change: {'wallpaper': image});
+      if (generation != _generation) return null;
+      return ok && !wallpaperUnavailable;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
   }
 
   bool conflict = false;
@@ -289,6 +323,7 @@ class MiaoAccount extends ChangeNotifier {
     _owner = null;
     unawaited(_iosWallpapers?.clear());
     _iosWallpapers = null;
+    wallpaperUnavailable = false;
     _wallpapers.clear();
     directory = null;
     conflict = false;
@@ -349,7 +384,7 @@ class MiaoAccount extends ChangeNotifier {
         if (change == null && !kIsWeb &&
             (defaultTargetPlatform == TargetPlatform.macOS ||
                 defaultTargetPlatform == TargetPlatform.windows))
-          'wallpaper': await _wallpaper(),
+          ...await wallpaperUpdate(),
         'uuid': await bind.mainGetUuid(),
         'deviceInfo': {
           ...jsonDecode(bind.mainGetLoginDeviceInfo()) as Map<String, dynamic>,
@@ -393,6 +428,14 @@ class MiaoAccount extends ChangeNotifier {
            (change!['avatar_jpeg'] == null ? body['avatar_jpeg'] != null : next.avatar == null))) return false;
       if (change?['op'] == 'remove_device' &&
           next.devices.any((d) => d['device_key'] == change!['device_key'])) return false;
+      if (defaultTargetPlatform == TargetPlatform.macOS &&
+          next.currentDeviceId != null && change?['op'] == null) {
+        final sent = identity['wallpaper'];
+        wallpaperUnavailable = !next.devices.any((d) =>
+            d['id'] == next.currentDeviceId &&
+            d['wallpaper'] is String &&
+            (sent == null || d['wallpaper'] == sent));
+      }
       final ios = _iosWallpapers;
       if (ios != null) {
         await ios.sync(next.savedDevices(owner, ''));

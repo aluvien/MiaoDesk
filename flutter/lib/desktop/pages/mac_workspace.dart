@@ -611,6 +611,17 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     final cloud = miaoAccount.signedIn;
     final zh = translate('Login') == '登录';
     final syncing = miaoAccount.busy;
+    void updateWallpaper() => workspaceSensitiveAction(() async {
+      if (!mounted) return;
+      final ok = await miaoAccount.authorizeWallpaper(zh
+          ? '请选择当前桌面正在使用的壁纸原图。妙连只同步缩略图，不会更改墙纸。'
+          : 'Select the current wallpaper. Only a thumbnail will be shared. Your wallpaper will not change.');
+      if (!mounted || ok == null) return;
+      showToast(ok
+          ? (zh ? '缩略图已同步，请在手机上刷新设备列表' : 'Preview synced. Refresh the device list on your phone.')
+          : (zh ? '未同步，请确认选中了当前壁纸原图并重试' : 'Sync failed. Check the selected wallpaper and retry.'));
+    });
+
     final refresh = Row(children: [
       if (syncing)
         const SizedBox.square(
@@ -624,6 +635,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       : '',
               maxLines: 2, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12, color: Colors.black54))),
+      if (isMacOS && cloud && !miaoAccount.wallpaperUnavailable &&
+          page != HomeDestination.favorites)
+        macTool(Icons.wallpaper_outlined,
+            zh ? '更新壁纸预览' : 'Refresh wallpaper preview',
+            syncing ? null : updateWallpaper),
       macTool(Icons.refresh_rounded, 'Refresh',
           syncing ? null : () {
             gFFI.userModel.refreshCurrentUser();
@@ -699,6 +715,25 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
           if (first) Expanded(flex: 2, child: refresh),
         ]);
     return [
+      if (isMacOS && cloud && miaoAccount.wallpaperUnavailable)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 12),
+          child: Row(children: [
+            const Icon(Icons.wallpaper_outlined, size: 18),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                zh
+                    ? '本机壁纸缩略图未同步。选择当前壁纸原图，仅向同账号设备同步缩略图。'
+                    : 'Wallpaper preview unavailable. Select your current wallpaper to share its thumbnail with your devices.',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+            const SizedBox(width: 8),
+            macButton(zh ? '授权当前壁纸' : 'Select wallpaper',
+                syncing ? null : updateWallpaper),
+          ]),
+        ),
       if (peers.isEmpty) const SavedDevicesPlaceholder(),
       if (computer.isNotEmpty) ...[
         group('Computers', computer.length, computers,

@@ -1,8 +1,45 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_hbb/models/miao_account.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('Mac retries unreadable wallpaper without deleting the session preview',
+      () async {
+    const channel = MethodChannel('org.rustdesk.rustdesk/host');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    final account = MiaoAccount();
+    Uint8List? data;
+    messenger.setMockMethodCallHandler(channel, (call) async => data);
+    expect(await account.wallpaperUpdate(), isEmpty);
+    expect(account.wallpaperUnavailable, isTrue);
+    data = Uint8List.fromList([255, 216, 255, 224, 255, 217]);
+    expect(await account.wallpaperUpdate(), {'wallpaper': '/9j/4P/Z'});
+    expect(account.wallpaperUnavailable, isFalse);
+    data = null;
+    expect(await account.wallpaperUpdate(), isEmpty);
+    account.clear();
+    expect(account.wallpaperUnavailable, isFalse);
+    account.signIn('https://example.invalid', 'one', 'demo', () {});
+    addTearDown(account.clear);
+    expect(await account.authorizeWallpaper('select'), isNull);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'authorizeWallpaperThumbnail');
+      account.clear();
+      return Uint8List.fromList([255, 216, 255, 224, 255, 217]);
+    });
+    expect(await account.authorizeWallpaper('select'), isNull);
+  });
+
   test('only a confirmed expired or revoked session clears saved login', () {
     bool expired(int code, String message) =>
         miaoSessionExpired(http.Response(message, code));

@@ -207,33 +207,96 @@ class MainFlutterWindow: NSWindow {
 
     private static let sessionQueue = DispatchQueue(label: "me.aluvien.miaodesk.session")
 
+    private nonisolated static func wallpaperThumbnail(_ url: URL) -> Data? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 1024
+              ] as CFDictionary),
+              let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+
+        // Render once per size in sRGB so large source profiles don't consume the JPEG budget.
+        let longest = max(image.width, image.height)
+        for edge in [512, 448, 384, 320] {
+            if edge < 512 && longest <= edge { continue }
+            let scale = min(1, Double(edge) / Double(longest))
+            let width = max(1, Int((Double(image.width) * scale).rounded()))
+            let height = max(1, Int((Double(image.height) * scale).rounded()))
+            guard let context = CGContext(data: nil, width: width, height: height,
+                    bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                    bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { continue }
+            context.interpolationQuality = .high
+            context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            guard let scaled = context.makeImage() else { continue }
+            let bitmap = NSBitmapImageRep(cgImage: scaled)
+            for quality in [0.9, 0.82, 0.74, 0.66, 0.58, 0.5, 0.4, 0.3, 0.2, 0.1] {
+                if max(width, height) > 320 && quality < 0.5 { break }
+                if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
+                   data.count <= 32768 {
+                    return data
+                }
+            }
+        }
+        return nil
+    }
+
     public func setMethodHandler(registrar: FlutterPluginRegistrar) {
         let channel = FlutterMethodChannel(name: "org.rustdesk.rustdesk/host", binaryMessenger: registrar.messenger)
         var originalWindow: (frame: NSRect, level: NSWindow.Level)?
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
-                case "readWallpaperThumbnail":
+                case "readWallpaperThumbnail", "authorizeWallpaperThumbnail":
                     guard let screen = NSScreen.main,
                           let url = NSWorkspace.shared.desktopImageURL(for: screen),
-                          let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-                          let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                            kCGImageSourceCreateThumbnailFromImageAlways: true,
-                            kCGImageSourceCreateThumbnailWithTransform: true,
-                            kCGImageSourceThumbnailMaxPixelSize: 320
-                          ] as CFDictionary) else {
+                          url.isFileURL else {
                         result(nil)
                         return
                     }
-                    let bitmap = NSBitmapImageRep(cgImage: image)
-                    for quality in [0.8, 0.6, 0.4, 0.2, 0.1] {
-                        if let data = bitmap.representation(using: .jpeg, properties: [.compressionFactor: quality]),
-                           data.count <= 32768 {
-                            result(FlutterStandardTypedData(bytes: data))
+                    if call.method == "readWallpaperThumbnail" {
+                        DispatchQueue.global(qos: .utility).async {
+                            let data = Self.wallpaperThumbnail(url)
+                            DispatchQueue.main.async {
+                                result(data.map { FlutterStandardTypedData(bytes: $0) })
+                            }
+                        }
+                        return
+                    }
+                    guard registrar.view?.window === self, let message = call.arguments as? String else {
+                        result(FlutterMethodNotImplemented)
+                        return
+                    }
+                    let panel = NSOpenPanel()
+                    panel.message = message + "\n" + url.lastPathComponent
+                    panel.directoryURL = url.deletingLastPathComponent()
+                    panel.allowsMultipleSelection = false
+                    panel.canChooseDirectories = false
+                    panel.beginSheetModal(for: self) { response in
+                        guard response == .OK, let selected = panel.url else {
+                            result(nil)
                             return
                         }
+                        guard selected.standardizedFileURL == url.standardizedFileURL,
+                              NSScreen.main == screen,
+                              NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL == url.standardizedFileURL else {
+                            result(FlutterError(code: "wallpaper", message: "Select the current wallpaper", details: nil))
+                            return
+                        }
+                        let scoped = selected.startAccessingSecurityScopedResource()
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            let data = Self.wallpaperThumbnail(selected)
+                            if scoped { selected.stopAccessingSecurityScopedResource() }
+                            DispatchQueue.main.async {
+                                guard let data, NSScreen.main == screen,
+                                      NSWorkspace.shared.desktopImageURL(for: screen)?.standardizedFileURL == url.standardizedFileURL else {
+                                    result(FlutterError(code: "wallpaper", message: "Wallpaper unavailable", details: nil))
+                                    return
+                                }
+                                result(FlutterStandardTypedData(bytes: data))
+                            }
+                        }
                     }
-                    result(nil)
                 case "readAccountSession", "saveAccountSession":
                     guard registrar.view?.window === self else {
                         result(FlutterMethodNotImplemented)
