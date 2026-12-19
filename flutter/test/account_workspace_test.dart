@@ -177,20 +177,39 @@ void main() {
       await tester.pumpWidget(
           const MaterialApp(home: Scaffold(body: DesktopHomePage())));
       await tester.pumpAndSettle();
-      expect(find.text('Demo iPhone'), findsOneWidget);
       expect(tester.getCenter(find.byTooltip('Refresh')).dy,
           closeTo(tester.getCenter(find.text('Computers')).dy, 1));
-      expect(find.text('Demo local desktop'), findsNothing);
+      expect(find.text('Demo local desktop'), findsOneWidget);
+      final local = find.byKey(const ValueKey('own-device'));
+      expect(local, findsOneWidget);
+      expect(find.descendant(of: local, matching: find.byTooltip('Open device')), findsNothing);
+      expect(find.descendant(of: local, matching: find.byTooltip('Details')), findsOneWidget);
       expect(find.text('Duplicate iPhone'), findsNothing);
-      expect(find.text('Offline laptop'), findsOneWidget);
+      expect(find.text('Offline laptop'), findsAtLeastNWidgets(1));
       final list =
           tester.getRect(find.byKey(const ValueKey(HomeDestination.devices)));
       final title = tester.getRect(find.text('All devices').last);
       expect(title.left - list.left, width < 850 ? 18 : 40);
       final details = find.byTooltip('Details');
-      expect(details, findsNWidgets(3));
+      expect(details, findsAtLeastNWidgets(2));
       expect(tester.getRect(details.first).right,
           tester.getRect(details.last).right);
+      final deviceList = find.descendant(
+          of: find.byKey(const ValueKey(HomeDestination.devices)),
+          matching: find.byType(Scrollable));
+      await tester.scrollUntilVisible(find.text('Demo iPhone'), 85, scrollable: deviceList);
+      expect(find.text('Demo iPhone'), findsOneWidget);
+      await tester.drag(deviceList, const Offset(0, 1250));
+      await tester.pumpAndSettle();
+      final onlineComputer = find.byKey(const ValueKey('device-sidebar-700004'));
+      expect(onlineComputer, findsOneWidget);
+      await tester.tap(onlineComputer);
+      await tester.pumpAndSettle();
+      expect(find.text('Enter desktop'), findsOneWidget);
+      expect(find.byKey(const ValueKey('own-device')), findsNothing);
+      await tester.tap(find.text('All devices').first);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('own-device')), findsOneWidget);
       expect(tester.takeException(), isNull);
     }
     for (final computer in [true, false]) {
@@ -198,19 +217,22 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Phones and tablets'), findsNothing);
       expect(find.byTooltip('Refresh'), findsOneWidget);
-      expect(find.text('Computers'), computer ? findsOneWidget : findsNothing);
+      expect(find.text('Computers'), findsOneWidget);
       if (computer) {
         expect(tester.getCenter(find.byTooltip('Refresh')).dy,
             closeTo(tester.getCenter(find.text('Computers')).dy, 1));
       }
     }
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(940, 720);
+    tester.platformDispatcher.textScaleFactorTestValue = 1;
     _loadFixture(state: 'permanent');
     await tester.pumpAndSettle();
-    expect(find.text('Computers'), findsNothing);
+    expect(find.text('Computers'), findsOneWidget);
     expect(find.text('Phones and tablets'), findsOneWidget);
 
     expect(tester.getCenter(find.byTooltip('Refresh')).dy,
-        closeTo(tester.getCenter(find.text('Phones and tablets')).dy, 1));
+        closeTo(tester.getCenter(find.text('Computers')).dy, 1));
     await tester.tap(find.byTooltip('Account'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
@@ -224,5 +246,5 @@ void main() {
     binding.api.complete('');
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump();
-  }, skip: !Platform.isMacOS);
+  }, skip: !(Platform.isMacOS || Platform.isWindows));
 }

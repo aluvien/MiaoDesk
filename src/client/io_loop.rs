@@ -14,6 +14,11 @@ use crate::{
 // Empirical no-data window before exposing the restart reconnect state to the UI.
 // Restart msgbox text is kept as a legacy UI fallback; Flutter handles the type as a control event.
 const RESTART_REMOTE_DEVICE_NO_DATA_TIMEOUT: Duration = Duration::from_secs(5);
+#[cfg(feature = "flutter")]
+fn allow_shutdown_request(connected: bool, secure: bool, advertised: bool,
+    remote: bool, view_only: bool) -> bool {
+    connected && secure && advertised && remote && !view_only
+}
 const KCP_CLOSE_REASON_FLUSH_DELAY: Duration = Duration::from_millis(30);
 // Deadline for the parting close-reason send once the peer is presumed gone; KCP waits for send
 // capacity with no deadline of its own.
@@ -91,14 +96,16 @@ pub struct Remote<T: InvokeUiSession> {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     initial_clipboard_pending: bool,
     first_frame: bool,
-    #[cfg(target_os = "ios")]
-    wallpaper_request_pending: bool,
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
+    wallpaper_request_pending: usize,
     #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
     client_conn_id: i32, // used for file clipboard
     data_count: Arc<AtomicUsize>,
     video_format: CodecFormat,
     elevation_requested: bool,
     peer_info: ParsedPeerInfo,
+    #[cfg(feature = "flutter")]
+    file_flow_pending: HashMap<i32, (u32, bool)>,
     video_threads: HashMap<usize, VideoThread>,
     last_auto_fps: Option<usize>,
     chroma: Arc<RwLock<Option<Chroma>>>,
@@ -108,18 +115,29 @@ pub struct Remote<T: InvokeUiSession> {
     trusted_device: crate::trusted_devices::client::Session,
 }
 
+fn is_mac_exclusive_mode(platform: &str, key: &str) -> bool {
+    matches!(key, crate::privacy_mode::MAC_SCREEN | "privacy_mode_impl_macos")
+        || (platform == "Mac OS" && key.is_empty())
+}
+
 #[derive(Default)]
 struct ParsedPeerInfo {
     platform: String,
-    #[cfg(target_os = "ios")]
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
     wallpaper_thumbnail: bool,
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
+    wallpaper_hd: bool,
     #[cfg(any(target_os = "ios", target_os = "android"))]
     screen_cover: bool,
     shared_screen: bool,
+    #[cfg(feature = "flutter")]
+    file_transfer_flow: bool,
     is_installed: bool,
     idd_impl: String,
     support_view_camera: bool,
     support_terminal: bool,
+    #[cfg(feature = "flutter")]
+    miaodesk_shutdown: bool,
 }
 
 impl ParsedPeerInfo {
@@ -166,8 +184,8 @@ impl<T: InvokeUiSession> Remote<T> {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             initial_clipboard_pending: false,
             first_frame: false,
-            #[cfg(target_os = "ios")]
-            wallpaper_request_pending: false,
+            #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
+            wallpaper_request_pending: 0,
             #[cfg(any(target_os = "windows", feature = "unix-file-copy-paste"))]
             client_conn_id: 0,
             data_count: Arc::new(AtomicUsize::new(0)),
@@ -176,6 +194,8 @@ impl<T: InvokeUiSession> Remote<T> {
             voice_call_request_timestamp: None,
             elevation_requested: false,
             peer_info: Default::default(),
+            #[cfg(feature = "flutter")]
+            file_flow_pending: HashMap::new(),
             video_threads: Default::default(),
             last_auto_fps: None,
             chroma: Default::default(),
@@ -363,7 +383,7 @@ impl<T: InvokeUiSession> Remote<T> {
                                 self.handler.msgbox("error", "Connection Error", "Timeout", "");
                                 break;
                             }
-                            if !self.read_jobs.is_empty() {
+                            if self.read_jobs.iter().any(|job| !job.is_paused()) {
                                 if let Err(err) = fs::handle_read_jobs(&mut self.read_jobs, &mut peer).await {
                                     self.handler.msgbox("error", "Connection Error", &err.to_string(), "");
                                     break;
@@ -843,6 +863,17 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::Message(msg) => {
+                #[cfg(feature = "flutter")]
+                if matches!(msg.union.as_ref(), Some(message::Union::Misc(m))
+                    if matches!(m.union.as_ref(), Some(misc::Union::MiaodeskShutdown(true))))
+                {
+                    let lc = self.handler.lc.read().unwrap();
+                    if !allow_shutdown_request(self.is_connected, peer.is_secured(),
+                        self.peer_info.miaodesk_shutdown, lc.conn_type == ConnType::DEFAULT_CONN,
+                        lc.view_only.v || lc.viewing_session) {
+                        return true;
+                    }
+                }
                 // Older peers silently fall back to their default blackout mode.
                 if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
                     if let Some(misc::Union::TogglePrivacyMode(t)) = misc.union.as_ref() {
@@ -856,7 +887,9 @@ impl<T: InvokeUiSession> Remote<T> {
                                 || (crate::privacy_mode::is_screen(&t.impl_key) && t.on
                                     && self.handler.lc.read().unwrap().viewing_session);
                         }
-                        if unsupported {
+                        if unsupported ||
+                            (t.on && self.handler.lc.read().unwrap().viewing_session)
+                        {
                             self.handler.msgbox("custom-error", "Privacy mode", "Unsupported", "");
                             return true;
                         }
@@ -869,8 +902,7 @@ impl<T: InvokeUiSession> Remote<T> {
                 {
                     return true;
                 }
-                // Cursor initialization can emit a move even with no interactive canvas.
-                #[cfg(any(target_os = "android", target_os = "ios"))]
+                // Cursor initialization can emit a move before the UI knows this is a read-only session.
                 if matches!(
                     msg.union.as_ref(),
                     Some(message::Union::MouseEvent(_))
@@ -1127,6 +1159,37 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
             }
+            #[cfg(feature = "flutter")]
+            Data::FileJobFlow { id, download, paused, serial } => {
+                let mut response = FileTransferFlowResponse {
+                    id, serial, paused, ..Default::default()
+                };
+                if self.is_connected && self.handler.is_file_transfer() && self.peer_info.file_transfer_flow {
+                    if download {
+                        let active = fs::get_job_immutable(id, &self.write_jobs)
+                            .is_some_and(|job| job.r#type == fs::JobType::Generic && !job.is_last_job);
+                        if active {
+                            let mut action = FileAction::new();
+                            action.set_flow(FileTransferFlowRequest {
+                                id, serial, paused, ..Default::default()
+                            });
+                            let mut msg = Message::new();
+                            msg.set_file_action(action);
+                            if peer.send(&msg).await.is_ok() {
+                                self.file_flow_pending.insert(id, (serial, paused));
+                                return true;
+                            }
+                        }
+                    } else {
+                        response.applied = fs::get_job(id, &mut self.read_jobs)
+                            .is_some_and(|job| job.set_paused(paused));
+                        if response.applied && !paused {
+                            self.timer = crate::rustdesk_interval(time::interval(MILLI1));
+                        }
+                    }
+                }
+                self.handler.file_job_flow(&response);
+            }
             Data::ResumeJob((id, is_remote)) => {
                 if is_remote {
                     if let Some(job) = get_job(id, &mut self.write_jobs) {
@@ -1286,6 +1349,8 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
             }
             Data::CancelJob(id) => {
+                #[cfg(feature = "flutter")]
+                self.file_flow_pending.remove(&id);
                 self.cancel_transfer_job(id, peer).await;
             }
             Data::RemoveDir((id, path)) => {
@@ -1591,10 +1656,17 @@ impl<T: InvokeUiSession> Remote<T> {
             return;
         }
         let lc = self.handler.lc.read().unwrap();
+        if lc.viewing_session {
+            return;
+        }
         if lc.version >= hbb_common::get_version_number("1.2.4")
             && lc.get_toggle_option("privacy-mode")
         {
             let impl_key = lc.get_option("privacy-mode-impl-key");
+            // A previous Mac controller must never re-enter exclusive mode on reconnect.
+            if is_mac_exclusive_mode(&self.peer_info.platform, &impl_key) {
+                return;
+            }
             if impl_key == crate::privacy_mode::SHARED_SCREEN && !self.peer_info.shared_screen {
                 return;
             }
@@ -1777,20 +1849,28 @@ impl<T: InvokeUiSession> Remote<T> {
         return false;
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
     fn request_wallpaper_thumbnail(&mut self, peer: &Stream) {
         if self.first_frame
             && self.is_connected
             && self.handler.is_default()
             && peer.is_secured()
-            && std::mem::take(&mut self.peer_info.wallpaper_thumbnail)
+            && (self.peer_info.wallpaper_hd || (cfg!(target_os = "ios") && self.peer_info.wallpaper_thumbnail))
         {
+            let hd = std::mem::take(&mut self.peer_info.wallpaper_hd);
+            self.peer_info.wallpaper_thumbnail = false;
             let mut misc = Misc::new();
-            misc.set_request_wallpaper_thumbnail(true);
+            if hd {
+                misc.set_request_wallpaper_hd(true);
+            } else {
+                misc.set_request_wallpaper_thumbnail(true);
+            }
             let mut request = Message::new();
             request.set_misc(misc);
             match self.sender.send(Data::Message(request)) {
-                Ok(()) => self.wallpaper_request_pending = true,
+                Ok(()) => {
+                    self.wallpaper_request_pending = if hd { 512 * 1024 } else { 256 * 1024 };
+                }
                 Err(err) => log::trace!("Failed to queue wallpaper request: {err}"),
             }
         }
@@ -1807,7 +1887,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         self.handler.adapt_size();
                         self.send_toggle_virtual_display_msg(peer).await;
                         self.send_toggle_privacy_mode_msg(peer).await;
-                        #[cfg(target_os = "ios")]
+                        #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
                         self.request_wallpaper_thumbnail(peer);
                     }
                     self.video_format = CodecFormat::from(&vf);
@@ -1927,7 +2007,7 @@ impl<T: InvokeUiSession> Remote<T> {
                         }
 
                         self.is_connected = true;
-                        #[cfg(target_os = "ios")]
+                        #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
                         self.request_wallpaper_thumbnail(peer);
                     }
                     _ => {}
@@ -2055,6 +2135,16 @@ impl<T: InvokeUiSession> Remote<T> {
                 }
                 Some(message::Union::FileResponse(fr)) => {
                     match fr.union {
+                        #[cfg(feature = "flutter")]
+                        Some(file_response::Union::Flow(flow)) => {
+                            if self.is_connected && self.peer_info.file_transfer_flow
+                                && self.handler.is_file_transfer()
+                                && self.file_flow_pending.get(&flow.id) == Some(&(flow.serial, flow.paused))
+                            {
+                                self.file_flow_pending.remove(&flow.id);
+                                self.handler.file_job_flow(&flow);
+                            }
+                        }
                         Some(file_response::Union::EmptyDirs(res)) => {
                             self.handler.update_empty_dirs(res);
                         }
@@ -2378,12 +2468,14 @@ impl<T: InvokeUiSession> Remote<T> {
                     }
                 }
                 Some(message::Union::Misc(misc)) => match misc.union {
-                    #[cfg(target_os = "ios")]
+                    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
                     Some(misc::Union::WallpaperThumbnail(jpeg)) => {
                         if self.is_connected
                             && peer.is_secured()
-                            && std::mem::take(&mut self.wallpaper_request_pending)
-                            && jpeg.len() <= 256 * 1024
+                            && {
+                                let limit = std::mem::take(&mut self.wallpaper_request_pending);
+                                limit > 0 && jpeg.len() <= limit
+                            }
                         {
                             self.handler.set_wallpaper_thumbnail(&jpeg);
                         }
@@ -2726,6 +2818,10 @@ impl<T: InvokeUiSession> Remote<T> {
         }
 
         self.peer_info.shared_screen = false;
+        #[cfg(feature = "flutter")]
+        {
+            self.peer_info.file_transfer_flow = false;
+        }
 
         // Check features field for terminal support
         if let Some(features) = pi.features.as_ref() {
@@ -2735,6 +2831,11 @@ impl<T: InvokeUiSession> Remote<T> {
         if let Ok(platform_additions) =
             serde_json::from_str::<HashMap<String, serde_json::Value>>(&pi.platform_additions)
         {
+            #[cfg(feature = "flutter")]
+            {
+                self.peer_info.file_transfer_flow = platform_additions
+                    .get("file_transfer_flow_v1").and_then(serde_json::Value::as_bool) == Some(true);
+            }
             self.peer_info.shared_screen = platform_additions
                 .get(crate::privacy_mode::SHARED_SCREEN)
                 .and_then(serde_json::Value::as_bool) == Some(true);
@@ -2744,12 +2845,21 @@ impl<T: InvokeUiSession> Remote<T> {
                     .get(crate::privacy_mode::MAC_SCREEN)
                     .and_then(serde_json::Value::as_bool) == Some(true);
             }
-            #[cfg(target_os = "ios")]
+            #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
             {
+                self.peer_info.wallpaper_hd = platform_additions
+                    .get("wallpaper_hd")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
                 self.peer_info.wallpaper_thumbnail = platform_additions
                     .get("wallpaper_thumbnail")
                     .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
+            }
+            #[cfg(feature = "flutter")]
+            {
+                self.peer_info.miaodesk_shutdown = platform_additions.get("miaodesk_shutdown")
+                    .and_then(serde_json::Value::as_bool).unwrap_or(false);
             }
             self.peer_info.is_installed = platform_additions
                 .get("is_installed")
@@ -2844,11 +2954,15 @@ impl<T: InvokeUiSession> Remote<T> {
 
     #[inline(always)]
     fn update_privacy_mode(&mut self, impl_key: String, on: bool) {
-        #[cfg(any(target_os = "ios", target_os = "android"))]
-        if crate::privacy_mode::is_screen(&impl_key) {
-            // A cover acknowledgement belongs only to this connection. Never persist
-            // it as a generic auto-blackout request for an older peer.
-            self.handler.update_screen_cover(&impl_key, on);
+        #[cfg(feature = "flutter")]
+        if is_mac_exclusive_mode(&self.peer_info.platform, &impl_key)
+            || (cfg!(any(target_os = "ios", target_os = "android"))
+                && impl_key == crate::privacy_mode::SHARED_SCREEN)
+        {
+            // Exclusive state is a property of this connection; it must not replace
+            // a previously saved desktop collaborative-screen preference.
+            let key = if impl_key.is_empty() { "privacy_mode_impl_macos" } else { &impl_key };
+            self.handler.update_screen_cover(key, on);
             return;
         }
         let mut config = self.handler.load_config();
@@ -3316,6 +3430,17 @@ impl Drop for VideoThread {
 #[cfg(test)]
 #[cfg(feature = "flutter")]
 mod tests {
+    #[cfg(feature = "flutter")]
+    #[test]
+    fn shutdown_request_requires_capability_and_control() {
+        use super::allow_shutdown_request;
+        assert!(allow_shutdown_request(true, true, true, true, false));
+        assert!(!allow_shutdown_request(false, true, true, true, false));
+        assert!(!allow_shutdown_request(true, false, true, true, false));
+        assert!(!allow_shutdown_request(true, true, false, true, false));
+        assert!(!allow_shutdown_request(true, true, true, false, false));
+        assert!(!allow_shutdown_request(true, true, true, true, true));
+    }
     use super::*;
     use crate::flutter::FlutterHandler;
 
@@ -3339,6 +3464,58 @@ mod tests {
 
     async fn arrives(far: &mut Stream) -> bool {
         matches!(hbb_common::timeout(300, far.next()).await, Ok(Some(Ok(_))))
+    }
+
+    #[tokio::test]
+    async fn file_flow_pause_resumes_same_upload_bytes() {
+        let (mut remote, mut peer, mut far) = remote_and_peer().await;
+        remote.is_connected = true;
+        remote.peer_info.file_transfer_flow = true;
+        remote.handler.lc.write().unwrap().conn_type = ConnType::FILE_TRANSFER;
+        let path = std::env::temp_dir().join(format!("miao-file-flow-{}", uuid::Uuid::new_v4()));
+        let original: Vec<u8> = (0_u32..440_000).map(|n| (n % 251) as u8).collect();
+        std::fs::write(&path, &original).unwrap();
+        remote.read_jobs.push(fs::TransferJob::new_read(
+            23, fs::JobType::Generic, String::new(), fs::DataSource::FilePath(path.clone()),
+            0, false, false, false,
+        ).unwrap());
+        fs::handle_read_jobs(&mut remote.read_jobs, &mut peer).await.unwrap();
+        let mut output = Vec::new();
+        async fn collect_block(far: &mut Stream, output: &mut Vec<u8>) {
+            let packet = hbb_common::timeout(500, far.next()).await.unwrap().unwrap().unwrap();
+            let msg = Message::parse_from_bytes(&packet).unwrap();
+            let message::Union::FileResponse(fr) = msg.union.unwrap() else {
+                panic!("expected file response")
+            };
+            match fr.union.unwrap() {
+                file_response::Union::Block(block) if block.compressed =>
+                    output.extend(hbb_common::compress::decompress(&block.data)),
+                file_response::Union::Block(block) => output.extend_from_slice(&block.data),
+                file_response::Union::Done(_) => (),
+                _ => panic!("expected a block or completion"),
+            }
+        }
+        collect_block(&mut far, &mut output).await;
+        assert!(!output.is_empty() && output.len() < original.len());
+        assert!(remote.handle_msg_from_ui(Data::FileJobFlow {
+            id: 23, download: false, paused: true, serial: 1,
+        }, &mut peer).await);
+        assert!(remote.read_jobs[0].is_paused());
+        fs::handle_read_jobs(&mut remote.read_jobs, &mut peer).await.unwrap();
+        assert!(!arrives(&mut far).await);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(remote.handle_msg_from_ui(Data::FileJobFlow {
+            id: 23, download: false, paused: false, serial: 2,
+        }, &mut peer).await);
+        assert!(!remote.read_jobs[0].is_paused());
+        for _ in 0..10 {
+            if remote.read_jobs.is_empty() { break; }
+            fs::handle_read_jobs(&mut remote.read_jobs, &mut peer).await.unwrap();
+            collect_block(&mut far, &mut output).await;
+        }
+        assert!(remote.read_jobs.is_empty());
+        assert_eq!(output, original);
+        std::fs::remove_file(path).unwrap();
     }
 
     fn clipboard() -> Data {
@@ -3477,5 +3654,21 @@ mod kept_cursor_tests {
         let mut bomb = compressed(4, 4);
         bomb.colors = hbb_common::compress::compress(&vec![0u8; 1 << 20]).into();
         assert!(kept_cursor_rgba(bomb).is_err(), "more pixels than its size");
+    }
+}
+
+
+#[cfg(test)]
+mod remembered_mac_privacy_tests {
+    use super::is_mac_exclusive_mode;
+    use crate::privacy_mode::{MAC_SCREEN, SHARED_SCREEN};
+
+    #[test]
+    fn remembered_exclusive_never_restarts_a_mac_cover() {
+        assert!(is_mac_exclusive_mode("Mac OS", MAC_SCREEN));
+        assert!(is_mac_exclusive_mode("Mac OS", "privacy_mode_impl_macos"));
+        assert!(is_mac_exclusive_mode("Mac OS", ""));
+        assert!(!is_mac_exclusive_mode("Mac OS", SHARED_SCREEN));
+        assert!(!is_mac_exclusive_mode("Windows", ""));
     }
 }

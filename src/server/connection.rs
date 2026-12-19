@@ -75,6 +75,12 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn allow_remote_shutdown(authorized: bool, remote: bool, secure: bool, restart: bool) -> bool {
+    authorized && remote && secure && restart
+}
+
+
 #[cfg(target_os = "linux")]
 mod linux_terminal;
 mod trusted_devices;
@@ -426,8 +432,10 @@ pub struct Connection<'a> {
     port_forward_address: String,
     tx_to_cm: mpsc::UnboundedSender<ipc::Data>,
     authorized: bool,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     wallpaper_available: bool,
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    wallpaper_response_hd: bool,
     // The place among the unauthorized connections; given back at authorization.
     unauthorized_id: Option<UnauthorizedID>,
     require_2fa: Option<totp_rs::TOTP>,
@@ -677,8 +685,10 @@ impl Connection<'_> {
             port_forward_address: "".to_owned(),
             tx_to_cm,
             authorized: false,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             wallpaper_available: false,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            wallpaper_response_hd: false,
             unauthorized_id: Some(unauthorized),
             keyboard: Self::permission(keys::OPTION_ENABLE_KEYBOARD, &control_permissions),
             clipboard: Self::permission(keys::OPTION_ENABLE_CLIPBOARD, &control_permissions),
@@ -1115,6 +1125,13 @@ impl Connection<'_> {
                                 conn.handle_file_read_done(id, file_num).await;
                             }
                         }
+                        ipc::Data::FileReadFlowChanged { id, conn_id, serial, paused, applied } => {
+                            if conn_id == conn.inner.id() && conn.cm_read_job_ids.contains(&id) {
+                                conn.send(fs::new_flow_response(FileTransferFlowResponse {
+                                    id, serial, paused, applied, ..Default::default()
+                                })).await;
+                            }
+                        }
                         ipc::Data::FileReadError { id, file_num, err, conn_id } => {
                             if conn_id == conn.inner.id() {
                                 conn.handle_file_read_error(id, file_num, err).await;
@@ -1163,7 +1180,7 @@ impl Connection<'_> {
                     }
                 },
                 _ = conn.file_timer.tick() => {
-                    if !conn.read_jobs.is_empty() {
+                    if conn.read_jobs.iter().any(|job| !job.is_paused()) {
                         conn.send_to_cm(ipc::Data::FileTransferLog(("transfer".to_string(), fs::serialize_transfer_jobs(&conn.read_jobs))));
                         match fs::handle_read_jobs(&mut conn.read_jobs, conn.stream).await {
                             Ok(log) => {
@@ -1216,6 +1233,12 @@ impl Connection<'_> {
                     match &msg.union {
                         Some(message::Union::Misc(m)) => {
                             match &m.union {
+                                #[cfg(any(target_os = "macos", target_os = "windows"))]
+                                Some(misc::Union::WallpaperThumbnail(_))
+                                    if !conn.can_send_wallpaper()
+                                        || (!conn.wallpaper_response_hd && privacy_mode::is_in_privacy_mode()) => {
+                                    continue;
+                                }
                                 Some(misc::Union::StopService(_)) => {
                                     conn.send_close_reason_no_retry("").await;
                                     conn.on_close("stop service", false).await;
@@ -2147,6 +2170,7 @@ impl Connection<'_> {
         #[cfg(all(target_os = "macos", not(feature = "unix-file-copy-paste")))]
         let mut platform_additions = serde_json::Map::new();
         #[cfg(any(
+            target_os = "android",
             target_os = "windows",
             target_os = "linux",
             all(target_os = "macos", feature = "unix-file-copy-paste")
@@ -2178,6 +2202,7 @@ impl Connection<'_> {
                 platform_additions.insert(privacy_mode::MAC_SCREEN.into(), json!(true));
                 platform_additions.insert(privacy_mode::SHARED_SCREEN.into(), json!(true));
                 platform_additions.insert("miaodesk_cover_replace".into(), json!(true));
+                platform_additions.insert("miaodesk_cover_transition".into(), json!(true));
             }
             platform_additions.insert(
                 "supported_privacy_mode_impl".into(),
@@ -2211,13 +2236,25 @@ impl Connection<'_> {
         if camera::is_camera_supported() {
             platform_additions.insert("support_view_camera".into(), json!(true));
         }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
         if self.can_send_wallpaper() {
             self.wallpaper_available = true;
-            platform_additions.insert("wallpaper_thumbnail".into(), json!(true));
+            platform_additions.insert("wallpaper_hd".into(), json!(true));
+            #[cfg(target_os = "macos")]
+            if matches!(self.lr.my_platform.as_str(), "iOS" | "Unknown: iOS")
+                && !privacy_mode::is_in_privacy_mode() {
+                platform_additions.insert("wallpaper_thumbnail".into(), json!(true));
+            }
         }
 
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        if self.authorized && self.is_authed_remote_conn() && self.stream.is_secured() {
+            platform_additions.insert("miaodesk_shutdown".into(), json!(true));
+        }
+
+        if self.file_transfer.is_some() {
+            platform_additions.insert("file_transfer_flow_v1".into(), json!(true));
+        }
         if !platform_additions.is_empty() {
             pi.platform_additions = serde_json::to_string(&platform_additions).unwrap_or("".into());
         }
@@ -2477,25 +2514,35 @@ impl Connection<'_> {
         true
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn can_send_wallpaper(&self) -> bool {
-        // whoami 1.6 reports Platform::Unknown("iOS") on Apple mobile targets.
         self.authorized
+            && self.is_authed_remote_conn()
             && self.is_remote()
-            && matches!(self.lr.my_platform.as_str(), "iOS" | "Unknown: iOS")
             && self.stream.is_secured()
             && self.recording
-            && !privacy_mode::is_in_privacy_mode()
+            && {
+                #[cfg(target_os = "macos")]
+                { crate::platform::macos::is_can_screen_recording(false) }
+                #[cfg(target_os = "windows")]
+                { true }
+            }
     }
 
-    #[cfg(target_os = "macos")]
-    fn send_wallpaper_thumbnail(&mut self) {
-        if !std::mem::take(&mut self.wallpaper_available) || !self.can_send_wallpaper() {
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    fn send_wallpaper_thumbnail(&mut self, hd: bool) {
+        if !std::mem::take(&mut self.wallpaper_available) || !self.can_send_wallpaper()
+            || (!hd && (privacy_mode::is_in_privacy_mode()
+                || !matches!(self.lr.my_platform.as_str(), "iOS" | "Unknown: iOS"))) {
             return;
         }
+        self.wallpaper_response_hd = hd;
         let mut connection = self.inner.clone();
         tokio::task::spawn_blocking(move || {
-            let jpeg = crate::platform::macos::desktop_wallpaper_thumbnail();
+            #[cfg(target_os = "macos")]
+            let jpeg = crate::platform::macos::desktop_wallpaper_thumbnail(hd);
+            #[cfg(target_os = "windows")]
+            let jpeg = if hd { crate::platform::windows::desktop_wallpaper_hd() } else { Vec::new() };
             let mut misc = Misc::new();
             misc.set_wallpaper_thumbnail(jpeg.into());
             let mut message = Message::new();
@@ -4142,6 +4189,26 @@ impl Connection<'_> {
                                     .unwrap_or_default(),
                                 )));
                             }
+                            Some(file_action::Union::Flow(flow)) => {
+                                if self.file_transfer.is_some() && flow.id > 0 && flow.serial > 0 {
+                                    if self.cm_read_job_ids.contains(&flow.id) {
+                                        self.send_fs(ipc::FS::SetReadJobPaused {
+                                            id: flow.id, conn_id: self.inner.id(),
+                                            serial: flow.serial, paused: flow.paused,
+                                        });
+                                    } else {
+                                        let applied = fs::get_job(flow.id, &mut self.read_jobs)
+                                            .is_some_and(|job| job.set_paused(flow.paused));
+                                        if applied && !flow.paused {
+                                            self.file_timer = crate::rustdesk_interval(time::interval(MILLI1));
+                                        }
+                                        self.send(fs::new_flow_response(FileTransferFlowResponse {
+                                            id: flow.id, serial: flow.serial, paused: flow.paused,
+                                            applied, ..Default::default()
+                                        })).await;
+                                    }
+                                }
+                            }
                             Some(file_action::Union::Cancel(c)) => {
                                 self.send_fs(ipc::FS::CancelWrite { id: c.id });
                                 let _ = self.cm_read_job_ids.remove(&c.id);
@@ -4281,6 +4348,23 @@ impl Connection<'_> {
                             Some(Instant::now().into()),
                         );
                     }
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    Some(misc::Union::MiaodeskShutdown(true)) => {
+                        if allow_remote_shutdown(self.authorized,
+                            self.is_authed_remote_conn() && self.is_remote(),
+                            self.stream.is_secured(), self.restart) {
+                            tokio::task::spawn_blocking(|| {
+                                #[cfg(target_os = "macos")]
+                                let result = system_shutdown::shutdown();
+                                #[cfg(target_os = "windows")]
+                                let result = system_shutdown::shutdown_with_message("", 0, false);
+                                match result {
+                                    Ok(()) => log::info!("Shutdown requested by the peer"),
+                                    Err(err) => log::error!("Failed to request shutdown: {}", err),
+                                }
+                            });
+                        }
+                    }
                     Some(misc::Union::RestartRemoteDevice(_)) => {
                         #[cfg(not(any(target_os = "android", target_os = "ios")))]
                         if self.restart {
@@ -4392,7 +4476,11 @@ impl Connection<'_> {
                     }
                     #[cfg(target_os = "macos")]
                     Some(misc::Union::RequestWallpaperThumbnail(true)) => {
-                        self.send_wallpaper_thumbnail();
+                        self.send_wallpaper_thumbnail(false);
+                    }
+                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                    Some(misc::Union::RequestWallpaperHd(true)) => {
+                        self.send_wallpaper_thumbnail(true);
                     }
                     Some(misc::Union::MessageQuery(mq)) => {
                         if let Some(msg_out) = video_service::make_display_changed_msg(
@@ -7727,6 +7815,16 @@ fn ip_whitelist_entries(option: &str) -> Vec<String> {
 mod test {
     #[allow(unused)]
     use super::*;
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[test]
+    fn shutdown_requires_every_authorization_condition() {
+        assert!(allow_remote_shutdown(true, true, true, true));
+        assert!(!allow_remote_shutdown(false, true, true, true));
+        assert!(!allow_remote_shutdown(true, false, true, true));
+        assert!(!allow_remote_shutdown(true, true, false, true));
+        assert!(!allow_remote_shutdown(true, true, true, false));
+    }
 
     #[cfg(target_os = "macos")]
     #[test]

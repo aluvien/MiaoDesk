@@ -1446,18 +1446,27 @@ List<TToggleMenu> toolbarPrivacyMode(
   if (pi.platform == kPeerPlatformMacOS &&
       pi.platformAdditions[kSharedScreen] == true) {
     final zh = Localizations.localeOf(context).languageCode == 'zh';
+    const exclusiveCover = 'miaodesk_mac_screen_v1';
+    final canTransition = pi.platformAdditions['miaodesk_cover_transition'] == true;
+    final nativeExclusive = privacyModeImpls.first[0] as String;
+    final exclusive = canTransition && privacyModeState.value != nativeExclusive
+        ? exclusiveCover
+        : nativeExclusive;
+    bool canEnter(String key) => hasPrivacyModePermission && ffiModel.keyboard &&
+        (privacyModeState.isEmpty || (canTransition &&
+            (privacyModeState.value == kSharedScreen ||
+             privacyModeState.value == exclusiveCover) &&
+            (key == kSharedScreen || key == exclusiveCover)));
     TToggleMenu mode(String key, String title) {
       final active = privacyModeState.value == key;
       final enabled = !ffiModel.viewOnly &&
-          (active || (hasPrivacyModePermission && ffiModel.keyboard &&
-              privacyModeState.isEmpty));
+          (active || canEnter(key));
       return TToggleMenu(
           child: Text(title),
           value: active,
           onChanged: !enabled ? null : (value) {
             if (value == null || ffiModel.viewOnly) return;
-            if (value && (privacyModeState.isNotEmpty || !ffiModel.keyboard ||
-                ffiModel.permissions['privacy_mode'] == false)) return;
+            if (value && !canEnter(key)) return;
             if (!value && privacyModeState.value != key) return;
             togglePrivacyModeTime = DateTime.now();
             bind.sessionTogglePrivacyMode(sessionId: sessionId, implKey: key, on: value);
@@ -1467,7 +1476,7 @@ List<TToggleMenu> toolbarPrivacyMode(
     return [
       if (!isMobile)
         mode(kSharedScreen, zh ? '防窥屏保（允许协作）' : 'Privacy screen (shared)'),
-      mode(privacyModeImpls.first[0] as String,
+      mode(exclusive,
           zh ? '独占模式（断开其他人）' : 'Exclusive (disconnect others)'),
     ];
   }

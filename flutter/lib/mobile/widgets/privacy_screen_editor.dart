@@ -9,9 +9,10 @@ import 'package:image_picker/image_picker.dart';
 import '../privacy_screen_image.dart';
 
 class PrivacyScreenEditor extends StatefulWidget {
-  const PrivacyScreenEditor({super.key, this.onUse, this.initialImage});
+  const PrivacyScreenEditor({super.key, this.onUse, this.onSave, this.initialImage});
 
   final ValueChanged<Uint8List?>? onUse;
+  final ValueChanged<Uint8List?>? onSave;
   final Uint8List? initialImage;
 
   @override
@@ -29,7 +30,7 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
   @override
   void initState() {
     super.initState();
-    if (widget.onUse != null) {
+    if (widget.onUse != null || widget.onSave != null) {
       _selected = _Cover.preset;
       final image = widget.initialImage;
       if (image != null) {
@@ -66,8 +67,10 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
   bool get _zh => Localizations.localeOf(context).languageCode == 'zh';
   String get _previewOnly => widget.onUse != null
       ? (_zh
-          ? '使用后为此设备保存并启用，后续连接自动尝试开启。'
-          : 'Use saves and requests this screen on each connection to this Mac.')
+          ? '启用协作屏保，后续连接时自动尝试开启。'
+          : 'Enable the shared screen and request it on future connections.')
+      : widget.onSave != null
+          ? (_zh ? '保存图片以备下次使用。' : 'Save the image for later use.')
       : _zh
           ? '仅供本机预览，暂不支持将图片设为被控端屏保。'
           : 'Preview only. This image can’t be applied to the remote device yet.';
@@ -304,6 +307,15 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
                               ? () => setState(() => _preview = true)
                               : null,
                           child: Text(translate('Preview'))),
+                      if (widget.onSave != null)
+                        OutlinedButton(
+                            style: actionStyle,
+                            onPressed: _selected == null || _picking ? null : () {
+                              Navigator.pop(context);
+                              widget.onSave!(_selected == _Cover.custom ? _bytes : null);
+                            },
+                            child: Text(_zh ? '仅保存图片' : 'Save image')),
+                      if (widget.onUse != null || widget.onSave == null)
                       Tooltip(
                           message: _previewOnly,
                           child: OutlinedButton(
@@ -318,7 +330,8 @@ class _PrivacyScreenEditorState extends State<PrivacyScreenEditor> {
                                           ? _bytes
                                           : null);
                                     },
-                              child: Text(translate('Use')))),
+                              child: Text(widget.onSave == null ? translate('Use')
+                                  : (_zh ? '启用协作屏保' : 'Enable shared screen')))),
                     ])),
               ]),
               const SizedBox(height: 22),

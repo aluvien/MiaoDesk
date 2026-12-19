@@ -2851,8 +2851,7 @@ pub struct LoginConfigHandler {
     password: Vec<u8>, // remember password for reconnect
     pub remember: bool,
     login_method: login_method::LoginMethod,
-    #[cfg(any(target_os = "android", target_os = "ios"))]
-    viewing_session: bool,
+    pub(crate) viewing_session: bool,
     config: PeerConfig,
     pub port_forward: (String, i32),
     /// This login's `multiplex`, filled with `port_forward` under the turn
@@ -2978,15 +2977,12 @@ impl LoginConfigHandler {
         self.login_method = Default::default();
         // This local-only entry mode must precede the first login packet and
         // survive reconnects without changing the peer's saved preferences.
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        let login_method = {
-            self.viewing_session =
-                login_method == "ios-view-only" && conn_type == ConnType::DEFAULT_CONN;
-            if self.viewing_session {
-                ""
-            } else {
-                login_method
-            }
+        self.viewing_session = matches!(login_method, "ios-view-only" | "miao-view-only")
+            && conn_type == ConnType::DEFAULT_CONN;
+        let login_method = if self.viewing_session || matches!(login_method, "miao-restart" | "miao-shutdown") {
+            ""
+        } else {
+            login_method
         };
         if !login_method.is_empty() && !self.set_login_method(login_method) {
             log::warn!("Failed to initialize login method: {}", login_method);
@@ -3238,7 +3234,6 @@ impl LoginConfigHandler {
     // `toggle_option()` is only called in a session.
     // Custom client advanced settings will not effect this function.
     pub fn toggle_option(&mut self, name: String) -> Option<Message> {
-        #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.viewing_session && name == "view-only" {
             return None;
         }
@@ -3526,7 +3521,6 @@ impl LoginConfigHandler {
             return !self.config.disable_audio.v && self.mobile_output.lock().unwrap()
                 .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(2));
         }
-        #[cfg(any(target_os = "android", target_os = "ios"))]
         if self.viewing_session && name == "view-only" {
             return true;
         }
@@ -5119,6 +5113,13 @@ pub enum Data {
     SetConfirmOverrideFile((i32, i32, bool, bool, bool)),
     AddJob((i32, JobType, String, String, i32, bool, bool)),
     ResumeJob((i32, bool)),
+    #[cfg(feature = "flutter")]
+    FileJobFlow {
+        id: i32,
+        download: bool,
+        paused: bool,
+        serial: u32,
+    },
     RecordScreen(bool),
     ElevateDirect,
     ElevateWithLogon(String, String),

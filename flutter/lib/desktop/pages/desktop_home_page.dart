@@ -40,6 +40,7 @@ import '../../common/widgets/apple_device_badge.dart';
 import '../../common/widgets/login.dart';
 import 'workspace_directory.dart';
 import '../../models/miao_account.dart';
+import '../../mobile/widgets/device_information.dart';
 import '../widgets/favorite_device_dialog.dart';
 import '../widgets/miao_profile_menu.dart';
 import '../widgets/miaodesk_dialog.dart';
@@ -916,6 +917,20 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     }
 
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
+      // Wallpaper bytes are private session data and must never reach the window log.
+      if (call.method == 'miaoWallpaperScope') {
+        return fromWindowId > 0 && call.arguments is String
+            ? miaoAccount.sessionWallpaperScope(call.arguments as String) : null;
+      }
+      if (call.method == 'miaoSessionWallpaper') {
+        final args = call.arguments;
+        if (fromWindowId > 0 && args is Map && args['id'] is String &&
+            args['key'] is String && args['generation'] is int && args['jpeg'] is String) {
+          await miaoAccount.cacheSessionWallpaper(args['id'] as String,
+              args['key'] as String, args['generation'] as int, args['jpeg'] as String);
+        }
+        return null;
+      }
       if (!isChattyMethod(call.method)) {
         debugPrint(
             "[Main] call ${call.method} with args ${call.arguments} from window $fromWindowId");

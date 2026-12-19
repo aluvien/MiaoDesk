@@ -248,6 +248,13 @@ pub enum FS {
         id: i32,
         conn_id: i32,
     },
+    /// Change the flow state of a CM-owned read job.
+    SetReadJobPaused {
+        id: i32,
+        conn_id: i32,
+        serial: u32,
+        paused: bool,
+    },
     SendConfirmForRead {
         id: i32,
         file_num: i32,
@@ -471,6 +478,14 @@ pub enum Data {
         data: bytes::Bytes,
         compressed: bool,
         conn_id: i32,
+    },
+    /// Queued after all blocks already emitted before the flow change.
+    FileReadFlowChanged {
+        id: i32,
+        conn_id: i32,
+        serial: u32,
+        paused: bool,
+        applied: bool,
     },
     /// File read completed successfully
     FileReadDone {
@@ -2565,6 +2580,44 @@ pub async fn set_install_option(k: String, v: String) -> ResultType<()> {
 
 #[cfg(test)]
 mod test {
+    #[test]
+    fn file_read_flow_messages_roundtrip() {
+        let command = super::Data::FS(super::FS::SetReadJobPaused {
+            id: 7,
+            conn_id: 8,
+            serial: u32::MAX,
+            paused: true,
+        });
+        let encoded = serde_json::to_vec(&command).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<super::Data>(&encoded).unwrap(),
+            super::Data::FS(super::FS::SetReadJobPaused {
+                id: 7,
+                conn_id: 8,
+                serial: u32::MAX,
+                paused: true
+            })
+        ));
+        let ack = super::Data::FileReadFlowChanged {
+            id: 7,
+            conn_id: 8,
+            serial: 42,
+            paused: false,
+            applied: false,
+        };
+        let encoded = serde_json::to_vec(&ack).unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<super::Data>(&encoded).unwrap(),
+            super::Data::FileReadFlowChanged {
+                id: 7,
+                conn_id: 8,
+                serial: 42,
+                paused: false,
+                applied: false
+            }
+        ));
+    }
+
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     use super::*;
 

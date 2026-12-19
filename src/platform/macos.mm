@@ -13,7 +13,7 @@
 #include <string>
 
 // Read the configured picture, never a composited display or a window.
-extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity) {
+extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity, bool hd) {
     @autoreleasepool {
         __block NSURL *url = nil;
         void (^lookup)(void) = ^{
@@ -30,7 +30,7 @@ extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity) {
         [url release];
         if (!source) return 0;
         size_t size = 0;
-        for (NSNumber *maxEdge in @[@960, @640, @480]) {
+        for (NSNumber *maxEdge in (hd ? @[@1600, @1280, @960, @640, @480] : @[@960, @640, @480])) {
             NSDictionary *options = @{
                 (NSString *)kCGImageSourceCreateThumbnailFromImageAlways: @YES,
                 (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
@@ -821,6 +821,14 @@ static void TeardownEventTapOnMainThread() {
     } else {
         dispatch_sync(dispatch_get_main_queue(), teardownBlock);
     }
+}
+
+extern "C" bool MiaoCoverSetExclusiveInput(bool exclusive) {
+    std::lock_guard<std::mutex> lock(g_privacyModeMutex);
+    if (g_privacyModeActive) return false;
+    if (exclusive) return SetupEventTapOnMainThread();
+    TeardownEventTapOnMainThread();
+    return true;
 }
 
 // Internal function to turn off privacy mode without acquiring the mutex

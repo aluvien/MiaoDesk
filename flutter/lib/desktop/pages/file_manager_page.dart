@@ -2,10 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 
-import 'package:extended_text/extended_text.dart';
 import 'package:flutter_hbb/common/widgets/dialog.dart';
 import 'package:flutter_hbb/desktop/widgets/dragable_divider.dart';
-import 'package:percent_indicator/percent_indicator.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -167,18 +165,18 @@ class _FileManagerPageState extends State<FileManagerPage>
       OverlayEntry(builder: (_) {
         return willPopScope(Scaffold(
           backgroundColor: Theme.of(context).scaffoldBackgroundColor,
-          body: Row(
+          body: Column(
             children: [
-              if (!isWeb)
-                Flexible(
-                    flex: 3,
-                    child: dropArea(FileManagerView(
+              Expanded(
+                child: Row(children: [
+                  if (!isWeb)
+                    Expanded(child: dropArea(FileManagerView(
                         model.localController, _ffi, _mouseFocusScope))),
-              Flexible(
-                  flex: 3,
-                  child: dropArea(FileManagerView(
+                  Expanded(child: dropArea(FileManagerView(
                       model.remoteController, _ffi, _mouseFocusScope))),
-              Flexible(flex: 2, child: statusList())
+                ]),
+              ),
+              SizedBox(height: 220, child: statusList()),
             ],
           ),
         ));
@@ -199,206 +197,120 @@ class _FileManagerPageState extends State<FileManagerPage>
         child: fileView);
   }
 
-  Widget generateCard(Widget child) {
+  Widget statusList() {
+    Future<void> cancel(JobProgress job) async {
+      await jobController.cancelJob(job.id);
+      jobController.jobTable.remove(job);
+    }
+    Widget cell(String text, {int flex = 1}) => Expanded(
+          flex: flex,
+          child: Tooltip(
+            message: text,
+            child: Text(text, maxLines: 1, overflow: TextOverflow.ellipsis),
+          ),
+        );
     return Container(
+      margin: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         color: Theme.of(context).cardColor,
-        borderRadius: BorderRadius.all(
-          Radius.circular(15.0),
-        ),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: MyTheme.border),
       ),
-      child: child,
-    );
-  }
-
-  /// transfer status list
-  /// watch transfer status
-  Widget statusList() {
-    Widget getIcon(JobProgress job) {
-      final color = Theme.of(context).tabBarTheme.labelColor;
-      switch (job.type) {
-        case JobType.deleteDir:
-        case JobType.deleteFile:
-          return Icon(Icons.delete_outline, color: color);
-        default:
-          return Transform.rotate(
-            angle: isWeb
-                ? job.isRemoteToLocal
-                    ? pi / 2
-                    : pi / 2 * 3
-                : job.isRemoteToLocal
-                    ? pi
-                    : 0,
-            child: Icon(Icons.arrow_forward_ios, color: color),
-          );
-      }
-    }
-
-    statusListView(List<JobProgress> jobs) => ListView.builder(
-          controller: ScrollController(),
-          itemBuilder: (BuildContext context, int index) {
-            final item = jobs[index];
-            final status = item.getStatus();
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 5),
-              child: generateCard(
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
-                      children: [
-                        getIcon(item)
-                            .marginSymmetric(horizontal: 10, vertical: 12),
+      child: Obx(() {
+        final jobs = jobController.jobTable;
+        final paused = jobs.where((j) => j.state == JobState.paused).toList();
+        final pausable = jobs.where((j) => j.type == JobType.transfer &&
+            j.state == JobState.inProgress && !j.restoredJob && j.flowSerial == null &&
+            jobController.supportsFlow()).toList();
+        final active = jobs.where((j) => j.state != JobState.done &&
+            j.state != JobState.error).toList();
+        return Column(children: [
+          Row(children: [
+            Text(translate('Transfer file'),
+                style: const TextStyle(fontWeight: FontWeight.bold)),
+            const Spacer(),
+            TextButton.icon(
+              onPressed: pausable.isEmpty ? null : () {
+                for (final job in pausable) { jobController.requestFlow(job.id, true); }
+              },
+              icon: const Icon(Icons.pause),
+              label: Text(Localizations.localeOf(context).languageCode == 'zh' ? '全部暂停' : 'Pause all'),
+            ),
+            TextButton.icon(
+              onPressed: paused.isEmpty ? null : () {
+                for (final job in paused) { jobController.resumeJob(job.id); }
+              },
+              icon: const Icon(Icons.play_arrow), label: Text(translate('Resume')),
+            ),
+            TextButton.icon(
+              onPressed: active.isEmpty ? null : () {
+                for (final job in active) { cancel(job); }
+              },
+              icon: const Icon(Icons.close), label: Text(translate('Cancel')),
+            ),
+            TextButton(
+              onPressed: jobs.any((j) => j.state == JobState.done) ? () {
+                jobs.removeWhere((j) => j.state == JobState.done);
+              } : null,
+              child: Text(Localizations.localeOf(context).languageCode == 'zh'
+                  ? '清除已完成' : 'Clear completed'),
+            ),
+          ]),
+          const Divider(height: 1),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(children: [
+              cell(translate('Name'), flex: 2), cell(translate('Status')),
+              cell(translate('Size')), cell(translate('Source'), flex: 2),
+              cell(translate('Destination'), flex: 2),
+              const SizedBox(width: 88),
+            ]),
+          ),
+          Expanded(child: jobs.isEmpty
+              ? Center(child: Text(translate('No transfers in progress')))
+              : ListView.builder(
+                  itemCount: jobs.length,
+                  itemBuilder: (context, index) {
+                    final job = jobs[index];
+                    return SizedBox(height: 42, child: Row(children: [
+                      cell(job.jobName.split(RegExp(r'[/\\]')).last, flex: 2),
+                      cell(job.flowSerial != null
+                          ? (Localizations.localeOf(context).languageCode == 'zh' ? '等待确认' : 'Waiting for confirmation')
+                          : job.flowError
+                              ? (Localizations.localeOf(context).languageCode == 'zh' ? '请求失败，请重试' : 'Request failed; retry')
+                              : job.state == JobState.paused
+                                  ? (Localizations.localeOf(context).languageCode == 'zh' ? '已暂停' : 'Paused')
+                                  : job.getStatus()),
+                      cell(job.totalSize > 0
+                          ? readableFileSize(job.totalSize.toDouble()) : '—'),
+                      cell(job.jobName, flex: 2),
+                      cell(job.to.isEmpty ? '—' : job.to, flex: 2),
+                      SizedBox(width: 88, child: Row(children: [
                         Expanded(
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Tooltip(
-                                waitDuration: Duration(milliseconds: 500),
-                                message: item.jobName,
-                                child: ExtendedText(
-                                  item.jobName,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  overflowWidget: TextOverflowWidget(
-                                      child: Text("..."),
-                                      position: TextOverflowPosition.start),
-                                ),
-                              ),
-                              Tooltip(
-                                waitDuration: Duration(milliseconds: 500),
-                                message: status,
-                                child: Text(status,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: MyTheme.darkGray,
-                                    )).marginOnly(top: 6),
-                              ),
-                              Offstage(
-                                offstage: item.type != JobType.transfer ||
-                                    item.state != JobState.inProgress,
-                                child: LinearPercentIndicator(
-                                  animateFromLastPercent: true,
-                                  center: SizedBox.expand(
-                                    child: ShaderMask(
-                                      blendMode: BlendMode.srcATop,
-                                      shaderCallback: (bounds) =>
-                                          LinearGradient(
-                                        colors: [
-                                          Colors.white,
-                                          Colors.transparent,
-                                        ],
-                                        stops: [item.percent, item.percent],
-                                      ).createShader(bounds),
-                                      child: FittedBox(
-                                        fit: BoxFit.scaleDown,
-                                        child: Text.rich(
-                                          TextSpan(
-                                            text: item.percentText,
-                                            children: [
-                                              if (item.recvJobRes)
-                                                TextSpan(
-                                                  text:
-                                                      ' ${readableFileSize(item.speed)}/s',
-                                                  style: TextStyle(
-                                                    fontSize: 12,
-                                                    fontWeight: FontWeight.w300,
-                                                    color: MyTheme.darkGray,
-                                                  ),
-                                                ),
-                                            ],
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  barRadius: Radius.circular(15),
-                                  percent: item.percent,
-                                  progressColor: MyTheme.accent,
-                                  backgroundColor: Theme.of(context).hoverColor,
-                                  lineHeight: kDesktopFileTransferRowHeight,
-                                ).paddingSymmetric(vertical: 8),
-                              ),
-                            ],
+                          child: IconButton(
+                            tooltip: job.state == JobState.paused ? translate('Resume') :
+                                (Localizations.localeOf(context).languageCode == 'zh' ? '暂停' : 'Pause'),
+                            onPressed: job.flowSerial != null ? null : job.state == JobState.paused
+                                ? () => jobController.resumeJob(job.id)
+                                : pausable.contains(job) ? () => jobController.requestFlow(job.id, true) : null,
+                            icon: Icon(job.state == JobState.paused ? Icons.play_arrow : Icons.pause, size: 18),
                           ),
                         ),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            Offstage(
-                              offstage: item.state != JobState.paused,
-                              child: MenuButton(
-                                tooltip: translate("Resume"),
-                                onPressed: () {
-                                  jobController.resumeJob(item.id);
-                                },
-                                child: SvgPicture.asset(
-                                  "assets/refresh.svg",
-                                  colorFilter: svgColor(Colors.white),
-                                ),
-                                color: MyTheme.accent,
-                                hoverColor: MyTheme.accent80,
-                              ),
-                            ),
-                            MenuButton(
-                              tooltip: translate("Delete"),
-                              child: SvgPicture.asset(
-                                "assets/close.svg",
-                                colorFilter: svgColor(Colors.white),
-                              ),
-                              onPressed: () {
-                                jobController.jobTable.removeAt(index);
-                                jobController.cancelJob(item.id);
-                              },
-                              color: MyTheme.accent,
-                              hoverColor: MyTheme.accent80,
-                            ),
-                          ],
-                        ).marginAll(12),
-                      ],
-                    ),
-                  ],
-                ),
-              ),
-            );
-          },
-          itemCount: jobController.jobTable.length,
-        );
-
-    return PreferredSize(
-      preferredSize: const Size(200, double.infinity),
-      child: Container(
-          margin: const EdgeInsets.only(top: 16.0, bottom: 16.0, right: 16.0),
-          padding: const EdgeInsets.all(8.0),
-          child: Obx(
-            () => jobController.jobTable.isEmpty
-                ? generateCard(
-                    Center(
-                      child: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SvgPicture.asset(
-                            "assets/transfer.svg",
-                            colorFilter: svgColor(
-                                Theme.of(context).tabBarTheme.labelColor),
-                            height: 40,
-                          ).paddingOnly(bottom: 10),
-                          Text(
-                            translate("No transfers in progress"),
-                            textAlign: TextAlign.center,
-                            textScaler: TextScaler.linear(1.20),
-                            style: TextStyle(
-                                color:
-                                    Theme.of(context).tabBarTheme.labelColor),
+                        Expanded(
+                          child: IconButton(
+                            tooltip: translate('Cancel'),
+                            onPressed: job.state == JobState.done || job.state == JobState.error
+                                ? null : () => cancel(job),
+                            icon: const Icon(Icons.close, size: 18),
                           ),
-                        ],
-                      ),
-                    ),
-                  )
-                : statusListView(jobController.jobTable),
-          )),
+                        ),
+                      ])),
+                    ]));
+                  },
+                )),
+        ]);
+      }),
     );
   }
 

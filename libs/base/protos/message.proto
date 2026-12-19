@@ -419,7 +419,21 @@ message FileAction {
     FileTransferSendConfirmRequest send_confirm = 9;
     FileRename rename = 10;
     ReadEmptyDirs read_empty_dirs = 11;
+    FileTransferFlowRequest flow = 12;
   }
+}
+
+message FileTransferFlowRequest {
+  int32 id = 1;
+  uint32 serial = 2;
+  bool paused = 3;
+}
+
+message FileTransferFlowResponse {
+  int32 id = 1;
+  uint32 serial = 2;
+  bool paused = 3;
+  bool applied = 4;
 }
 
 message FileTransferCancel { int32 id = 1; }
@@ -432,6 +446,7 @@ message FileResponse {
     FileTransferDone done = 4;
     FileTransferDigest digest = 5;
     ReadEmptyDirsResponse empty_dirs = 6;
+    FileTransferFlowResponse flow = 7;
   }
 }
 
@@ -876,6 +891,8 @@ message Misc {
     // Negotiated via PeerInfo.platform_additions, only after desktop login.
     bool request_wallpaper_thumbnail = 40;
     bytes wallpaper_thumbnail = 41; // Re-encoded JPEG, or empty if unavailable.
+    bool miaodesk_shutdown = 43; // Separately negotiated, authorized remote shutdown.
+    bool request_wallpaper_hd = 42; // Negotiated separately; maximum 1600 px / 512 KiB.
   }
 }
 

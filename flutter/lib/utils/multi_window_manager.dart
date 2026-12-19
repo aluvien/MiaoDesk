@@ -266,6 +266,11 @@ class RustDeskMultiWindowManager {
       }
     }
 
+    if (type == WindowType.RemoteDesktop &&
+        const {'miao-view-only', 'miao-restart', 'miao-shutdown'}.contains(loginMethod)) {
+      return _newSession(false, type, methodName, remoteId, windows, msg);
+    }
+
     // separate window for file transfer is not supported
     bool openInTabs = type != WindowType.RemoteDesktop ||
         mainGetLocalBoolOptionSync(kOptionOpenNewConnInTabs);

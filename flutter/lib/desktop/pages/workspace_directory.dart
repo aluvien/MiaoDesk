@@ -31,7 +31,7 @@ bool isMobileAccountPeer(Peer peer) =>
 Peer _accountPeer(Map<String, dynamic> row, Map<String, dynamic>? device) =>
     Peer.fromJson({
       'id': row['id'],
-      'hostname': device?['name'],
+      'hostname': device == null ? null : AccountDirectory.deviceName(device),
       'alias': row['alias'],
       'platform': switch ((device?['os'] ?? '').toString().toLowerCase()) {
         'ios' => 'iOS',

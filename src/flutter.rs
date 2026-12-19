@@ -679,6 +679,11 @@ impl FlutterHandler {
 }
 
 impl InvokeUiSession for FlutterHandler {
+    fn port_forward_status(&self, port: i32, status: &str, error: &str) {
+        self.push_event("port_forward_status", &[("port", port.to_string()),
+            ("status", status.to_owned()), ("error", error.to_owned())], &[]);
+    }
+
     // On the event stream, so that it keeps its order with the cursor_id events around it.
     fn set_cursor_data(&self, cd: CursorData) {
         let colors = cd.colors.to_vec();
@@ -711,7 +716,7 @@ impl InvokeUiSession for FlutterHandler {
     /// unused in flutter, use switch_display or set_peer_info
     fn set_display(&self, _x: i32, _y: i32, _w: i32, _h: i32, _cursor_embedded: bool, _scale: f64) {}
 
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(feature = "flutter")]
     fn update_screen_cover(&self, key: &str, on: bool) {
         self.push_event(
             "update_privacy_mode",
@@ -770,6 +775,16 @@ impl InvokeUiSession for FlutterHandler {
 
     fn set_fingerprint(&self, fingerprint: String) {
         self.push_event("fingerprint", &[("fingerprint", &fingerprint)], &[]);
+    }
+
+    #[cfg(feature = "flutter")]
+    fn file_job_flow(&self, flow: &FileTransferFlowResponse) {
+        self.push_event("file_job_flow", &[
+            ("id", flow.id.to_string()),
+            ("serial", flow.serial.to_string()),
+            ("paused", flow.paused.to_string()),
+            ("applied", flow.applied.to_string()),
+        ], &[]);
     }
 
     fn job_error(&self, id: i32, err: String, file_num: i32) {
@@ -965,7 +980,7 @@ impl InvokeUiSession for FlutterHandler {
         );
     }
 
-    #[cfg(target_os = "ios")]
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
     fn set_wallpaper_thumbnail(&self, jpeg: &[u8]) {
         use hbb_common::sodiumoxide::base64;
         let data = base64::encode(jpeg, base64::Variant::Original);
@@ -1405,7 +1420,7 @@ pub fn session_add(
     );
 
     let session = Arc::new(session.clone());
-    sessions::insert_session(session_id.to_owned(), conn_type, session.clone());
+    sessions::insert_session(session_id.to_owned(), conn_type, session.clone())?;
 
     Ok(session)
 }
@@ -2330,19 +2345,20 @@ pub mod sessions {
     }
 
     #[inline]
-    pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) {
-        SESSIONS
-            .write()
-            .unwrap()
-            .entry((session.get_id(), conn_type))
-            .or_insert(session)
-            .ui_handler
-            .session_handlers
-            .write()
-            .unwrap()
-            .insert(session_id, Default::default());
+    pub fn insert_session(session_id: SessionID, conn_type: ConnType, session: FlutterSession) -> ResultType<()> {
+        let is_viewing = session.lc.read().unwrap().viewing_session;
+        {
+            let mut sessions = SESSIONS.write().unwrap();
+            let session = sessions.entry((session.get_id(), conn_type)).or_insert(session);
+            if session.lc.read().unwrap().viewing_session != is_viewing {
+                bail!("Close the existing control or view-only session first");
+            }
+            session.ui_handler.session_handlers.write().unwrap()
+                .insert(session_id, Default::default());
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         update_session_count_to_server();
+        Ok(())
     }
 
     #[inline]

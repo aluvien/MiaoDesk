@@ -202,7 +202,20 @@ class _RemotePageState extends State<RemotePage>
       });
     }
     Get.put<FFI>(_ffi, tag: widget.id);
+    var pendingPowerAction = const {'miao-restart', 'miao-shutdown'}.contains(widget.loginMethod);
     _ffi.imageModel.addCallbackOnFirstImage((String peerId) {
+      if (pendingPowerAction && mounted && peerId == widget.id) {
+        pendingPowerAction = false;
+        if (widget.loginMethod == 'miao-restart') {
+          if (canRestartRemoteDevice(_ffi)) {
+            showRestartRemoteDevice(_ffi.ffiModel.pi, peerId, _ffi, _ffi.dialogManager);
+          } else {
+            showToast(translate('Peer denied'));
+          }
+        } else {
+          unawaited(_confirmShutdown());
+        }
+      }
       if (widget.sessionHeader != null) _elapsed.start();
       _ffi.canvasModel.activateLocalCursor();
       showKBLayoutTypeChooserIfNeeded(
@@ -731,6 +744,36 @@ class _RemotePageState extends State<RemotePage>
       stateGlobal.setFullscreen(false);
       _queueMacOSKeyboardAfterFullScreen();
     }
+  }
+
+  Future<void> _confirmShutdown() async {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    bool allowed() => canRestartRemoteDevice(_ffi) &&
+        _ffi.ffiModel.pi.platformAdditions['miaodesk_shutdown'] == true &&
+        _ffi.ffiModel.secure == true;
+    if (!allowed()) {
+      showToast(zh ? '此连接无法远程关机' : 'Shutdown is unavailable in this session');
+      return;
+    }
+    final id = _ffi.sessionId;
+    final hostname = _ffi.ffiModel.pi.hostname;
+    final target = hostname.isEmpty ? widget.id : hostname;
+    final confirm = await showAdaptiveDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog.adaptive(
+        title: Text(zh ? '关闭远端电脑' : 'Shut down remote computer'),
+        content: Text(zh ? '确定关闭「$target」吗？'
+            : 'Shut down “$target”?'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog),
+              child: Text(translate('Cancel'))),
+          TextButton(onPressed: () => Navigator.pop(dialog, true),
+              child: Text(zh ? '关机' : 'Shut down')),
+        ],
+      ),
+    );
+    if (!mounted || confirm != true || _ffi.sessionId != id || !allowed()) return;
+    bind.sessionToggleOption(sessionId: id, value: 'miaodesk-shutdown');
   }
 
   @override

@@ -70,6 +70,11 @@ pub trait PrivacyMode: Sync + Send {
 
     fn get_impl_key(&self) -> &str;
 
+    #[cfg(target_os = "macos")]
+    fn replace_cover(&mut self, _key: &str, _image: &[u8]) -> ResultType<()> {
+        bail!("This privacy mode cannot be replaced in place");
+    }
+
     #[cfg(windows)]
     fn add_prepared_virtual_display(&mut self, _index: u32) -> ResultType<()> {
         bail!(

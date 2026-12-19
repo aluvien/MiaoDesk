@@ -383,6 +383,40 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn save_flutter_option(&self, k: String, v: String) {
+        #[cfg(feature = "flutter")]
+        if k == "miao-file-flow" {
+            if !self.is_file_transfer() {
+                return;
+            }
+            let parsed = v.split(':').collect::<Vec<_>>();
+            if let [id, download @ ("0" | "1"), paused @ ("0" | "1"), serial] = parsed.as_slice() {
+                if let (Ok(id), Ok(serial)) = (id.parse::<i32>(), serial.parse::<u32>()) {
+                    if id > 0 && serial > 0 {
+                        self.send(Data::FileJobFlow {
+                            id, download: *download == "1", paused: *paused == "1", serial,
+                        });
+                    }
+                }
+            }
+            return;
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        if self.is_port_forward() && !self.is_rdp() {
+            if let Some(port) = k.strip_prefix("miaodesk-port-forward-disabled-")
+                .and_then(|s| s.parse::<i32>().ok()).filter(|p| (1..=65535).contains(p)) {
+                if v != "Y" && !v.is_empty() { return; }
+                self.lc.write().unwrap().save_ui_flutter(k, v.clone());
+                let config = self.load_config();
+                if let Some(pf) = config.port_forwards.into_iter().find(|pf| pf.0 == port) {
+                    if v == "Y" {
+                        self.send(Data::RemovePortForward(port));
+                    } else {
+                        self.send(Data::AddPortForward(pf));
+                    }
+                }
+                return;
+            }
+        }
         self.lc.write().unwrap().save_ui_flutter(k, v);
     }
 
@@ -391,6 +425,15 @@ impl<T: InvokeUiSession> Session<T> {
     }
 
     pub fn toggle_option(&self, name: String) {
+        #[cfg(feature = "flutter")]
+        if name == "miaodesk-shutdown" {
+            let mut misc = Misc::new();
+            misc.set_miaodesk_shutdown(true);
+            let mut message = Message::new();
+            message.set_misc(misc);
+            self.send(Data::Message(message));
+            return;
+        }
         let msg = self.lc.write().unwrap().toggle_option(name.clone());
         #[cfg(all(target_os = "windows", not(feature = "flutter")))]
         if name == keys::OPTION_ENABLE_FILE_COPY_PASTE {
@@ -627,6 +670,7 @@ impl<T: InvokeUiSession> Session<T> {
             .drain(..)
             .filter(|x| x.0 != port)
             .collect();
+        config.ui_flutter.remove(&format!("miaodesk-port-forward-disabled-{}", port));
         self.save_config(config);
         self.send(Data::RemovePortForward(port));
     }
@@ -643,9 +687,15 @@ impl<T: InvokeUiSession> Session<T> {
             return;
         }
         let pf = (port, remote_host, remote_port);
+        let disabled = config.ui_flutter.get(&format!("miaodesk-port-forward-disabled-{}", port))
+            .map(|v| v == "Y").unwrap_or(false);
         config.port_forwards.push(pf.clone());
         self.save_config(config);
-        self.send(Data::AddPortForward(pf));
+        if disabled {
+            self.ui_handler.port_forward_status(port, "stopped", "");
+        } else {
+            self.send(Data::AddPortForward(pf));
+        }
     }
 
     pub fn get_option(&self, k: String) -> String {
@@ -1726,17 +1776,19 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn set_peer_info(&self, peer_info: &PeerInfo); // flutter
     fn set_displays(&self, displays: &Vec<DisplayInfo>);
     fn set_platform_additions(&self, data: &str);
-    #[cfg(target_os = "ios")]
+    #[cfg(all(feature = "flutter", any(target_os = "ios", target_os = "android", target_os = "macos", target_os = "windows")))]
     fn set_wallpaper_thumbnail(&self, jpeg: &[u8]);
     fn on_connected(&self, conn_type: ConnType);
     fn update_privacy_mode(&self);
-    #[cfg(any(target_os = "ios", target_os = "android"))]
+    #[cfg(feature = "flutter")]
     fn update_screen_cover(&self, key: &str, on: bool);
     fn set_permission(&self, name: &str, value: bool);
     fn close_success(&self);
     fn update_quality_status(&self, qs: QualityStatus);
     fn set_connection_type(&self, is_secured: bool, direct: bool, stream_type: &str);
     fn set_fingerprint(&self, fingerprint: String);
+    #[cfg(feature = "flutter")]
+    fn file_job_flow(&self, flow: &FileTransferFlowResponse);
     fn job_error(&self, id: i32, err: String, file_num: i32);
     fn job_done(&self, id: i32, file_num: i32);
     fn clear_all_jobs(&self);
@@ -1787,6 +1839,7 @@ pub trait InvokeUiSession: Send + Sync + Clone + 'static + Sized + Default {
     fn printer_request(&self, id: i32, path: String);
     fn handle_screenshot_resp(&self, sid: String, msg: String);
     fn handle_terminal_response(&self, response: TerminalResponse);
+    fn port_forward_status(&self, _port: i32, _status: &str, _error: &str) {}
 }
 
 impl<T: InvokeUiSession> Deref for Session<T> {
@@ -2021,7 +2074,11 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
             let pfs = handler.lc.read().unwrap().port_forwards.clone();
             let mut queues = HashMap::<i32, mpsc::UnboundedSender<Data>>::new();
             for d in pfs {
-                sender.send(Data::AddPortForward(d)).ok();
+                if handler.get_flutter_option(format!("miaodesk-port-forward-disabled-{}", d.0)) == "Y" {
+                    handler.ui_handler.port_forward_status(d.0, "stopped", "");
+                } else {
+                    sender.send(Data::AddPortForward(d)).ok();
+                }
             }
             loop {
                 match receiver.recv().await {
@@ -2029,6 +2086,7 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
                         if port <= 0 || remote_port <= 0 {
                             continue;
                         }
+                        if queues.get(&port).map_or(false, |q| !q.is_closed()) { continue; }
                         let (sender, receiver) = mpsc::unbounded_channel::<Data>();
                         queues.insert(port, sender);
                         let handler = handler.clone();
@@ -2049,7 +2107,11 @@ pub async fn io_loop<T: InvokeUiSession>(handler: Session<T>, round: u32) {
                     }
                     Some(Data::RemovePortForward(port)) => {
                         if let Some(s) = queues.remove(&port) {
-                            s.send(Data::Close).ok();
+                            if s.send(Data::Close).is_err() {
+                                handler.ui_handler.port_forward_status(port, "stopped", "");
+                            }
+                        } else {
+                            handler.ui_handler.port_forward_status(port, "stopped", "");
                         }
                     }
                     Some(Data::Close) => {
@@ -2120,10 +2182,25 @@ async fn start_one_port_forward<T: InvokeUiSession>(
         handler.lc.clone(),
         remote_host,
         remote_port,
+        || {
+            if port != 0 { handler.ui_handler.port_forward_status(port, "listening", ""); }
+        },
+        {
+            let ui = handler.ui_handler.clone();
+            move |authorized| {
+                if port != 0 {
+                    let state = if authorized { "remote_authorized" } else { "remote_closed" };
+                    ui.port_forward_status(port, state, "");
+                }
+            }
+        },
     )
     .await
     {
+        handler.ui_handler.port_forward_status(port, "error", &err.to_string());
         handler.on_error(&format!("Failed to listen on {}: {}", port, err));
+    } else if port != 0 {
+        handler.ui_handler.port_forward_status(port, "stopped", "");
     }
     log::info!("port forward (:{}) exit", port);
 }

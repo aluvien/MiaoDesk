@@ -1,0 +1,349 @@
+"""MiaoDesk account API. Serve behind the HTTPS reverse proxy only."""
+import directory
+import operations
+import base64
+import getpass
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import sqlite3
+import sys
+import time
+from contextlib import closing
+from http import HTTPStatus
+
+
+MIN_PASSWORD_LENGTH = 8
+
+
+def database():
+    db = sqlite3.connect(os.environ['MIAODESK_DB'], timeout=5)
+    db.row_factory = sqlite3.Row
+    db.execute('PRAGMA foreign_keys=ON')
+    return db
+
+
+def init(db):
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS users(
+          name TEXT PRIMARY KEY, salt BLOB NOT NULL, verifier BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS disabled_users(
+          name TEXT PRIMARY KEY REFERENCES users(name));
+        CREATE TABLE IF NOT EXISTS sessions(
+          token BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(name),
+          installation BLOB NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
+          os TEXT NOT NULL, seen INTEGER NOT NULL, expires INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner, installation);
+        CREATE TABLE IF NOT EXISTS wallpapers(
+          token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
+          jpeg TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS favorites(
+          owner TEXT NOT NULL REFERENCES users(name), id TEXT NOT NULL,
+          alias TEXT NOT NULL, updated INTEGER NOT NULL, PRIMARY KEY(owner,id));
+        CREATE TABLE IF NOT EXISTS revisions(
+          owner TEXT PRIMARY KEY REFERENCES users(name), revision INTEGER NOT NULL);
+        CREATE TABLE IF NOT EXISTS login_attempts(
+          ip BLOB NOT NULL, name BLOB NOT NULL, at INTEGER NOT NULL);
+        CREATE INDEX IF NOT EXISTS attempts_time ON login_attempts(at);
+    """)
+    operations.migrate(db)
+    directory.migrate(db)
+
+
+def digest(value):
+    return hashlib.sha256(value.encode()).digest()
+
+
+def verifier(password, salt):
+    return hashlib.scrypt(password.encode(), salt=salt, n=2**17, r=8, p=1,
+                          maxmem=192 * 1024 * 1024, dklen=32)
+
+
+def field(data, key, limit, optional=False):
+    value = data.get(key, '')
+    if not isinstance(value, str) or len(value) > limit or (not optional and not value):
+        raise ValueError(key)
+    if not value.isprintable() and value:
+        raise ValueError(key)
+    return value
+
+
+def device_id(data):
+    value = field(data, 'id', 32)
+    if not re.fullmatch(r'[a-zA-Z0-9_-]+', value):
+        raise ValueError('id')
+    return value
+
+
+def device_info(data):
+    info = data.get('deviceInfo', {})
+    if not isinstance(info, dict):
+        raise ValueError('deviceInfo')
+    return field(info, 'name', 128, True), field(info, 'os', 32, True)
+
+
+def create(db, username, password, display_name=None):
+    if (not re.fullmatch(r'[a-zA-Z0-9_.-]{3,64}', username)
+            or not MIN_PASSWORD_LENGTH <= len(password) <= 256 or not password.isprintable()):
+        raise ValueError('Invalid account name or password length')
+    salt = secrets.token_bytes(16)
+    db.execute('INSERT INTO users VALUES(?,?,?)',
+               (username.lower(), salt, verifier(password, salt)))
+    db.execute('INSERT INTO profiles(owner,created,display_name) VALUES(?,?,?)',
+               (username.lower(), int(time.time()), display_name))
+
+
+def user_payload(db, name):
+    payload = {'name': name, 'status': 1}
+    row = db.execute('SELECT display_name FROM profiles WHERE owner=?', (name,)).fetchone()
+    if row and row['display_name'] is not None:
+        payload['display_name'] = row['display_name']
+    return payload
+
+
+def client_ip(env):
+    peer = env.get('REMOTE_ADDR', '')
+    try:
+        address = ipaddress.ip_address(peer)
+        if os.environ.get('MIAODESK_TRUST_PROXY') == '1' and address.is_loopback:
+            address = ipaddress.ip_address(env.get('HTTP_X_REAL_IP', ''))
+        return str(address)
+    except ValueError:
+        return 'unknown'
+
+
+def allow_login(db, ip, name, now):
+    db.execute('BEGIN IMMEDIATE')
+    db.execute('DELETE FROM login_attempts WHERE at<=?', (now - 60,))
+    ip_hash, name_hash = digest(ip), digest(name)
+    counts = db.execute('''SELECT count(*) AS total,
+        coalesce(sum(ip=?),0) AS ip_count, coalesce(sum(name=?),0) AS name_count
+        FROM login_attempts''', (ip_hash, name_hash)).fetchone()
+    allowed = counts['total'] < 60 and counts['ip_count'] < 10 and counts['name_count'] < 10
+    if allowed:
+        db.execute('INSERT INTO login_attempts VALUES(?,?,?)', (ip_hash, name_hash, now))
+    db.commit()
+    return allowed
+
+
+def login(db, data, now, ip):
+    name = field(data, 'username', 64).lower()
+    password = field(data, 'password', 256)
+    installation = digest(field(data, 'uuid', 256))
+    ident = device_id(data)
+    device_name, device_os = device_info(data)
+    if not allow_login(db, ip, name, now):
+        return 429, {'error': 'Too many login attempts'}
+    user = db.execute('SELECT * FROM users WHERE name=?', (name,)).fetchone()
+    check = verifier(password, user['salt'] if user else bytes(16))
+    if not user or not hmac.compare_digest(check, user['verifier']):
+        return 401, {'error': 'Wrong credentials'}
+    # A reset or suspension can finish while scrypt is running.
+    db.execute('BEGIN IMMEDIATE')
+    if not db.execute("""SELECT 1 FROM users WHERE name=? AND verifier=?
+            AND NOT EXISTS(SELECT 1 FROM disabled_users WHERE name=?)""",
+            (name, check, name)).fetchone():
+        return 401, {'error': 'Wrong credentials'}
+    token = secrets.token_urlsafe(32)
+    db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
+    db.execute('INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)', (
+        digest(token), name, installation, ident, device_name, device_os, now, now + 2592000))
+    operations.record(db, digest(token), data, now)
+    directory.remember(db, digest(token))
+    session = db.execute('SELECT * FROM sessions WHERE token=?', (digest(token),)).fetchone()
+    directory.update_metadata(db, session, data.get('deviceInfo', {}), now)
+    return 200, {'type': 'access_token', 'access_token': token, 'user': user_payload(db, name)}
+
+
+def heartbeat(db, session, data, now, require_identity=False):
+    if require_identity:
+        if (digest(field(data, 'uuid', 256)) != session['installation']
+                or device_id(data) != session['id']):
+            return False
+    elif 'uuid' in data and digest(field(data, 'uuid', 256)) != session['installation']:
+        return False
+    if 'deviceInfo' in data:
+        name, platform = device_info(data)
+        if 'name' not in data['deviceInfo']:
+            name = session['name']
+        if 'os' not in data['deviceInfo']:
+            platform = session['os']
+        db.execute('UPDATE sessions SET seen=?,name=?,os=? WHERE token=?',
+                   (now, name, platform, session['token']))
+    else:
+        db.execute('UPDATE sessions SET seen=? WHERE token=?', (now, session['token']))
+    db.execute('''UPDATE visits SET seen=?,version=coalesce(?,version),
+        (name,os)=(SELECT name,os FROM sessions WHERE token=?) WHERE token=?''',
+        (now, operations.version(data), session['token'], session['token']))
+    directory.remember(db, session['token'])
+    if 'deviceInfo' in data:
+        directory.update_metadata(db, session, data['deviceInfo'], now)
+    return True
+
+
+def wallpaper(db, token, value):
+    if value is None:
+        db.execute('DELETE FROM wallpapers WHERE token=?', (token,))
+        return
+    if not isinstance(value, str):
+        raise ValueError('wallpaper')
+    image = base64.b64decode(value, validate=True)
+    if len(image) > 32768 or not image.startswith(b'\xff\xd8\xff') or not image.endswith(b'\xff\xd9'):
+        raise ValueError('wallpaper')
+    db.execute('INSERT OR REPLACE INTO wallpapers VALUES(?,?)', (token, value))
+
+
+def snapshot(db, owner, now, previews=False, saved=False):
+    devices = directory.saved_devices(db, owner, now) if saved else db.execute('''SELECT id,name,os,seen,token FROM (
+        SELECT *,row_number() OVER(PARTITION BY installation ORDER BY seen DESC,rowid DESC) AS n
+        FROM sessions WHERE owner=? AND expires>?) WHERE n=1 ORDER BY seen DESC,id''', (owner, now))
+    favorites = db.execute('SELECT id,alias,updated FROM favorites WHERE owner=? ORDER BY id', (owner,))
+    revision = db.execute('SELECT revision FROM revisions WHERE owner=?', (owner,)).fetchone()
+    rows = []
+    for device in devices:
+        row = dict(device)
+        token = row.pop('token')
+        if saved:
+            metadata = json.loads(row.pop('metadata'))
+            row['system_name'] = row['name']
+            for key in ('cpu', 'memory', 'gpu', 'os_version'):
+                row[key] = metadata.get(key, '')
+            row['network_interfaces'] = metadata.get('network_interfaces', [])
+        row['online'] = token is not None and row['seen'] >= now - operations.ONLINE_SECONDS
+        if previews and row['online']:
+            image = db.execute('SELECT jpeg FROM wallpapers WHERE token=?', (token,)).fetchone()
+            if image:
+                row['wallpaper'] = image[0]
+        rows.append(row)
+    profile = db.execute('SELECT member_until FROM profiles WHERE owner=?', (owner,)).fetchone()
+    until = profile['member_until'] if profile else None
+    state = 'unknown' if until is None else 'permanent' if until == 0 else 'active' if until > now else 'expired'
+    return {'owner': owner, 'devices': rows,
+            'membership': {'state': state, 'expires_at': until if until else None},
+            'favorites': list(map(dict, favorites)), 'revision': revision['revision'] if revision else 0,
+            'tool_order': directory.tool_order(db, owner)}
+
+
+def request(db, path, authorization, data, ip='unknown'):
+    now = int(time.time())
+    if path == '/api/login':
+        return login(db, data, now, ip)
+    if path == '/api/miaodesk/messages' and not authorization:
+        return operations.feed(db, None, data)
+    if not authorization.startswith('Bearer ') or len(authorization) > 256:
+        return 401, {'error': 'Unauthenticated'}
+    token = digest(authorization[7:])
+    db.execute('BEGIN IMMEDIATE')
+    session = db.execute('SELECT * FROM sessions WHERE token=? AND expires>?',
+                         (token, now)).fetchone()
+    if not session:
+        return 401, {'error': 'Unauthenticated'}
+    owner = session['owner']
+    if path == '/api/logout':
+        operations.close(db, now, 'logout', owner, token)
+        return 200, {}
+    if path == '/api/miaodesk/messages':
+        return operations.feed(db, owner, data)
+    if path == '/api/currentUser':
+        if not heartbeat(db, session, data, now, require_identity=True):
+            return 401, {'error': 'Device mismatch'}
+        return 200, user_payload(db, owner)
+    if path != '/api/miaodesk/sync':
+        return 404, {'error': 'Not found'}
+    if not heartbeat(db, session, data, now):
+        return 401, {'error': 'Device mismatch'}
+    if 'wallpaper' in data:
+        wallpaper(db, token, data['wallpaper'])
+    op = data.get('op', 'list')
+    if op == 'remove_device':
+        directory.remove(db, session, data.get('device_key'), now)
+    elif op == 'rename_device':
+        directory.rename(db, owner, data.get('device_key'), data.get('custom_name'))
+    elif op == 'set_tool_order':
+        directory.set_tool_order(db, owner, data.get('tool_order'))
+    elif op == 'set_avatar' and 'avatar_jpeg' in data:
+        directory.set_avatar(db, owner, data['avatar_jpeg'])
+    elif op not in ('list', 'put', 'delete'):
+        raise ValueError('op')
+    elif op != 'list':
+        revision = data.get('revision')
+        if type(revision) is not int or revision < 0:
+            raise ValueError('revision')
+        row = db.execute('SELECT revision FROM revisions WHERE owner=?', (owner,)).fetchone()
+        current = row['revision'] if row else 0
+        if revision != current:
+            return 409, {'error': 'Revision conflict', 'revision': current}
+        ident = device_id(data)
+        if op == 'put':
+            db.execute('''INSERT INTO favorites VALUES(?,?,?,?)
+                ON CONFLICT(owner,id) DO UPDATE SET alias=excluded.alias,updated=excluded.updated''',
+                       (owner, ident, field(data, 'alias', 128, True), now))
+        else:
+            db.execute('DELETE FROM favorites WHERE owner=? AND id=?', (owner, ident))
+        db.execute('''INSERT INTO revisions VALUES(?,?)
+            ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision''', (owner, current + 1))
+    saved = data.get('include_saved') is True
+    previews = data.get('previews') is True
+    result = snapshot(db, owner, now, previews, saved)
+    if saved:
+        avatar = db.execute('SELECT jpeg FROM avatars WHERE owner=?', (owner,)).fetchone()
+        result['avatar_jpeg'] = avatar['jpeg'] if avatar else None
+        current = db.execute('SELECT device_key FROM saved_devices WHERE owner=? AND installation=?',
+                             (owner, session['installation'])).fetchone()
+        result['current_device_key'] = current['device_key'] if current else None
+    if op == 'set_avatar':
+        result['avatar_updated'] = True
+    result["current_device_id"] = session["id"]
+    return 200, result
+
+
+def application(env, respond):
+    try:
+        path = env['PATH_INFO']
+        if (env['REQUEST_METHOD'], path) == ('GET', '/api/login-options'):
+            status, result = 200, []
+        elif env['REQUEST_METHOD'] != 'POST':
+            status, result = 405, {'error': 'Method not allowed'}
+        elif path not in ('/api/login', '/api/logout', '/api/currentUser', '/api/miaodesk/sync', '/api/miaodesk/messages'):
+            status, result = 404, {'error': 'Not found'}
+        else:
+            size = int(env.get('CONTENT_LENGTH') or '0')
+            if not 0 < size <= (65536 if path == '/api/miaodesk/sync' else 16384):
+                raise ValueError('size')
+            body = env['wsgi.input'].read(size)
+            if len(body) != size:
+                raise ValueError('body')
+            data = json.loads(body.decode())
+            if not isinstance(data, dict):
+                raise ValueError('body')
+            with closing(database()) as db, db:
+                status, result = request(db, path, env.get('HTTP_AUTHORIZATION', ''), data, client_ip(env))
+    except (ValueError, RecursionError):
+        status, result = 400, {'error': 'Invalid request'}
+    except sqlite3.Error:
+        status, result = 503, {'error': 'Account service unavailable'}
+    body = json.dumps(result).encode()
+    headers = [('Content-Type', 'application/json'), ('Cache-Control', 'no-store'),
+               ('Content-Length', str(len(body))), ('X-Content-Type-Options', 'nosniff')]
+    if status == 429:
+        headers.append(('Retry-After', '60'))
+    respond(f'{status} {HTTPStatus(status).phrase}', headers)
+    return [body]
+
+
+if __name__ == '__main__':
+    os.umask(0o077)
+    with closing(database()) as db, db:
+        if sys.argv[1:] == ['init']:
+            init(db)
+        elif len(sys.argv) == 3 and sys.argv[1] == 'create':
+            password = getpass.getpass('Password: ')
+            if password != getpass.getpass('Confirm password: '):
+                sys.exit('Passwords differ')
+            create(db, sys.argv[2], password)
+        else:
+            sys.exit('Usage: app.py init | create USERNAME')

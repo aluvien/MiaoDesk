@@ -613,11 +613,12 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                                     } else {
                                         handle_fs(fs, &mut write_jobs, &mut self.read_jobs, &self.tx, Some(&tx_log), self.conn_id).await;
                                     }
-                                    // Activate fast timer immediately when read jobs exist.
-                                    // This ensures new jobs start processing without waiting for the slow 30s timer.
-                                    // Deactivation (back to 30s) happens in tick handler when jobs are exhausted.
-                                    if !self.read_jobs.is_empty() {
+                                    // Wake promptly for newly started or resumed jobs. Paused-only
+                                    // queues use the slow timer until a new IPC command arrives.
+                                    if self.read_jobs.iter().any(|job| !job.is_last_job && !job.is_paused()) {
                                         file_timer = crate::rustdesk_interval(time::interval(MILLI5));
+                                    } else {
+                                        file_timer = crate::rustdesk_interval(time::interval_at(Instant::now() + SEC30, SEC30));
                                     }
                                     let log = fs::serialize_transfer_jobs(&write_jobs);
                                     self.cm.ui_handler.file_transfer_log("transfer", &log);
@@ -797,7 +798,7 @@ impl<T: InvokeUiCM> IpcTaskRunner<T> {
                     self.cm.ui_handler.file_transfer_log("transfer", &job_log);
                 }
                 _ = file_timer.tick() => {
-                    if !self.read_jobs.is_empty() {
+                    if self.read_jobs.iter().any(|job| !job.is_last_job && !job.is_paused()) {
                         let conn_id = self.conn_id;
                         if let Err(e) = handle_read_jobs_tick(&mut self.read_jobs, &self.tx, conn_id).await {
                             log::error!("Error processing read jobs: {}", e);
@@ -1295,6 +1296,29 @@ async fn handle_fs(
                 }
             }
         }
+        ipc::FS::SetReadJobPaused {
+            id,
+            conn_id,
+            serial,
+            paused,
+        } => {
+            // Each runner owns its read_jobs and outgoing queue. Reject another
+            // connection's command even if it happens to reuse the same job id.
+            let applied = conn_id == _conn_id
+                && read_jobs
+                    .iter_mut()
+                    .find(|job| job.id == id && job.conn_id == conn_id && !job.is_last_job)
+                    .map_or(false, |job| job.set_paused(paused));
+            if let Err(e) = tx.send(Data::FileReadFlowChanged {
+                id,
+                conn_id,
+                serial,
+                paused,
+                applied,
+            }) {
+                log::error!("error sending FileReadFlowChanged via IPC: {}", e);
+            }
+        }
         ipc::FS::SendConfirmForRead {
             id,
             file_num: _,
@@ -1465,7 +1489,7 @@ async fn handle_read_jobs_tick(
     let mut finished = Vec::new();
 
     for job in jobs.iter_mut() {
-        if job.is_last_job {
+        if job.is_last_job || job.is_paused() {
             continue;
         }
 
@@ -1845,6 +1869,229 @@ mod tests {
     use base::message_proto::{FileDirectory, Message};
     use hbb_common::tokio::{runtime::Runtime, sync::mpsc::unbounded_channel};
     use std::fs;
+
+    #[test]
+    #[cfg(not(target_os = "ios"))]
+    fn cm_read_pause_preserves_stream_and_ack_order() {
+        let rt = Runtime::new().unwrap();
+        rt.block_on(async {
+            let dir =
+                std::env::temp_dir().join(format!("miaodesk-cm-pause-{}", uuid::Uuid::new_v4()));
+            fs::create_dir_all(&dir).unwrap();
+            let path = dir.join("controlled.bin");
+            let mut seed = 0x94d0_49bbu32;
+            let content: Vec<u8> = (0..400_000)
+                .map(|_| {
+                    seed ^= seed << 13;
+                    seed ^= seed >> 17;
+                    seed ^= seed << 5;
+                    seed as u8
+                })
+                .collect();
+            fs::write(&path, content).unwrap();
+            let path = path.to_string_lossy().to_string();
+            let (tx, mut rx) = unbounded_channel();
+            let mut jobs = Vec::new();
+            let mut writes = Vec::new();
+            super::start_read_job(path.clone(), 0, false, 71, 15, false, &mut jobs, &tx).await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::ReadJobInitResult { result: Ok(_), .. }
+            ));
+
+            // Non-generic jobs cannot be paused through this command.
+            jobs[0].r#type = base::fs::JobType::Printer;
+            super::handle_fs(
+                ipc::FS::SetReadJobPaused {
+                    id: 71,
+                    conn_id: 15,
+                    serial: 2,
+                    paused: true,
+                },
+                &mut writes,
+                &mut jobs,
+                &tx,
+                None,
+                15,
+            )
+            .await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileReadFlowChanged {
+                    serial: 2,
+                    applied: false,
+                    ..
+                }
+            ));
+            jobs[0].r#type = base::fs::JobType::Generic;
+
+            // The first queued block must precede the pause acknowledgement.
+            super::handle_read_jobs_tick(&mut jobs, &tx, 15)
+                .await
+                .unwrap();
+            super::handle_fs(
+                ipc::FS::SetReadJobPaused {
+                    id: 71,
+                    conn_id: 15,
+                    serial: 3,
+                    paused: true,
+                },
+                &mut writes,
+                &mut jobs,
+                &tx,
+                None,
+                15,
+            )
+            .await;
+            let mut paused_blocks = Vec::new();
+            match rx.try_recv().unwrap() {
+                Data::FileBlockFromCM {
+                    data, compressed, ..
+                } => paused_blocks.push((data, compressed)),
+                other => panic!("expected first block, got {:?}", other),
+            }
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileReadFlowChanged {
+                    id: 71,
+                    conn_id: 15,
+                    serial: 3,
+                    paused: true,
+                    applied: true
+                }
+            ));
+            for _ in 0..4 {
+                super::handle_read_jobs_tick(&mut jobs, &tx, 15)
+                    .await
+                    .unwrap();
+            }
+            assert!(
+                rx.try_recv().is_err(),
+                "paused job emitted data or completion"
+            );
+            assert!(jobs[0].is_paused());
+
+            // A paused first job must not starve another active transfer.
+            super::start_read_job(path.clone(), 0, false, 73, 15, false, &mut jobs, &tx).await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::ReadJobInitResult { result: Ok(_), .. }
+            ));
+            super::handle_read_jobs_tick(&mut jobs, &tx, 15)
+                .await
+                .unwrap();
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileBlockFromCM { id: 73, .. }
+            ));
+            base::fs::remove_job(73, &mut jobs).unwrap();
+
+            // A forged connection cannot resume a job, even with a matching id.
+            super::handle_fs(
+                ipc::FS::SetReadJobPaused {
+                    id: 71,
+                    conn_id: 16,
+                    serial: 4,
+                    paused: false,
+                },
+                &mut writes,
+                &mut jobs,
+                &tx,
+                None,
+                15,
+            )
+            .await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileReadFlowChanged {
+                    serial: 4,
+                    applied: false,
+                    ..
+                }
+            ));
+            assert!(jobs[0].is_paused());
+            super::handle_fs(
+                ipc::FS::SetReadJobPaused {
+                    id: 71,
+                    conn_id: 15,
+                    serial: 5,
+                    paused: false,
+                },
+                &mut writes,
+                &mut jobs,
+                &tx,
+                None,
+                15,
+            )
+            .await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileReadFlowChanged {
+                    serial: 5,
+                    paused: false,
+                    applied: true,
+                    ..
+                }
+            ));
+            while !jobs.is_empty() {
+                super::handle_read_jobs_tick(&mut jobs, &tx, 15)
+                    .await
+                    .unwrap();
+                match rx.try_recv().unwrap() {
+                    Data::FileBlockFromCM {
+                        data, compressed, ..
+                    } => paused_blocks.push((data, compressed)),
+                    Data::FileReadDone { .. } => (),
+                    other => panic!("unexpected read event {:?}", other),
+                }
+            }
+            super::handle_fs(
+                ipc::FS::SetReadJobPaused {
+                    id: 71,
+                    conn_id: 15,
+                    serial: 6,
+                    paused: true,
+                },
+                &mut writes,
+                &mut jobs,
+                &tx,
+                None,
+                15,
+            )
+            .await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::FileReadFlowChanged {
+                    serial: 6,
+                    applied: false,
+                    ..
+                }
+            ));
+
+            // Compare all encoded blocks against a fresh, uninterrupted job.
+            super::start_read_job(path, 0, false, 72, 15, false, &mut jobs, &tx).await;
+            assert!(matches!(
+                rx.try_recv().unwrap(),
+                Data::ReadJobInitResult { result: Ok(_), .. }
+            ));
+            let mut baseline_blocks = Vec::new();
+            while !jobs.is_empty() {
+                super::handle_read_jobs_tick(&mut jobs, &tx, 15)
+                    .await
+                    .unwrap();
+                match rx.try_recv().unwrap() {
+                    Data::FileBlockFromCM {
+                        data, compressed, ..
+                    } => baseline_blocks.push((data, compressed)),
+                    Data::FileReadDone { .. } => (),
+                    other => panic!("unexpected baseline event {:?}", other),
+                }
+            }
+            assert!(paused_blocks.len() > 1);
+            assert_eq!(paused_blocks, baseline_blocks);
+            fs::remove_dir_all(dir).unwrap();
+        });
+    }
 
     #[test]
     #[cfg(not(any(target_os = "ios")))]

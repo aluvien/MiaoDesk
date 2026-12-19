@@ -112,12 +112,12 @@ static CG_CURSOR_MUTEX: Mutex<()> = Mutex::new(());
 
 #[link(name = "ImageIO", kind = "framework")]
 extern "C" {
-    fn DesktopWallpaperThumbnail(buffer: *mut u8, capacity: usize) -> usize;
+    fn DesktopWallpaperThumbnail(buffer: *mut u8, capacity: usize, hd: bool) -> usize;
 }
 
-pub fn desktop_wallpaper_thumbnail() -> Vec<u8> {
-    let mut bytes = vec![0; 256 * 1024];
-    let n = unsafe { DesktopWallpaperThumbnail(bytes.as_mut_ptr(), bytes.len()) };
+pub fn desktop_wallpaper_thumbnail(hd: bool) -> Vec<u8> {
+    let mut bytes = vec![0; if hd { 512 * 1024 } else { 256 * 1024 }];
+    let n = unsafe { DesktopWallpaperThumbnail(bytes.as_mut_ptr(), bytes.len(), hd) };
     bytes.truncate(n);
     bytes
 }

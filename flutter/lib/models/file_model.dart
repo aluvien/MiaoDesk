@@ -74,7 +74,8 @@ class FileModel {
     getSessionID = () => parent.target!.sessionId;
     getDialogManager = () => parent.target?.dialogManager;
     fileFetcher = FileFetcher(getSessionID);
-    jobController = JobController(getSessionID, getDialogManager);
+    jobController = JobController(getSessionID, getDialogManager,
+        supportsFlow: () => parent.target?.ffiModel.pi.platformAdditions['file_transfer_flow_v1'] == true);
     localController = FileController(
         isLocal: true,
         getSessionID: getSessionID,
@@ -100,6 +101,7 @@ class FileModel {
   }
 
   Future<void> close() async {
+    jobController.cancelPendingFlows();
     await evtLoop.close();
     parent.target?.dialogManager.dismissAll();
     await localController.close();
@@ -670,10 +672,8 @@ class FileController {
     jobController.registerTransferConflictBatch(transferJobIds);
     for (final (from, jobID) in transferJobs) {
       final destination = PathUtil.join(toPath, from.name, isWindows);
-      if (isMobile && !isWeb && isRemoteToLocal) {
-        final index = jobController.getJob(jobID);
-        if (index >= 0) jobController.jobTable[index].to = destination;
-      }
+      final index = jobController.getJob(jobID);
+      if (index >= 0) jobController.jobTable[index].to = destination;
       bind.sessionSendFiles(
           sessionId: sessionId,
           actId: jobID,
@@ -1067,7 +1067,73 @@ class JobController {
   OverlayDialogManager? get alogManager => getDialogManager();
   int _lastTimeShowMsgbox = DateTime.now().millisecondsSinceEpoch;
 
-  JobController(this.getSessionID, this.getDialogManager);
+  final bool Function() supportsFlow;
+  final Future<void> Function(int, bool, bool, int)? sendFlow;
+  int _flowSerial = 0;
+  final Map<int, Timer> _flowTimers = {};
+  JobController(this.getSessionID, this.getDialogManager,
+      {bool Function()? supportsFlow, this.sendFlow}) : supportsFlow = supportsFlow ?? _noFlow;
+  static bool _noFlow() => false;
+
+  void cancelPendingFlows() {
+    for (final timer in _flowTimers.values) { timer.cancel(); }
+    _flowTimers.clear();
+    for (final job in jobTable) { job.flowSerial = null; }
+    jobTable.refresh();
+  }
+
+  void _forgetFlow(JobProgress job) {
+    _flowTimers.remove(job.id)?.cancel();
+    job.flowSerial = null;
+  }
+
+  void requestFlow(int id, bool paused) {
+    final index = getJob(id);
+    if (index < 0) return;
+    final job = jobTable[index];
+    if (!supportsFlow() || job.type != JobType.transfer || job.flowSerial != null ||
+        (paused ? job.state != JobState.inProgress : job.state != JobState.paused) ||
+        job.restoredJob) return;
+    _flowSerial = _flowSerial == 0xffffffff ? 1 : _flowSerial + 1;
+    final serial = _flowSerial;
+    job.flowSerial = serial;
+    job.flowRequestedPause = paused;
+    job.flowError = false;
+    jobTable.refresh();
+    _flowTimers[id] = Timer(const Duration(seconds: 15), () {
+      if (job.flowSerial != serial) return;
+      _forgetFlow(job);
+      job.flowError = true;
+      jobTable.refresh();
+    });
+    final send = sendFlow?.call(id, job.isRemoteToLocal, paused, serial) ??
+        bind.sessionSetFlutterOption(sessionId: sessionId, k: 'miao-file-flow',
+            v: '$id:${job.isRemoteToLocal ? 1 : 0}:${paused ? 1 : 0}:$serial');
+    send.catchError((_) {
+      if (job.flowSerial == serial) {
+        _forgetFlow(job);
+        job.flowError = true;
+        jobTable.refresh();
+      }
+    });
+  }
+
+  void handleFileJobFlow(Map<String, dynamic> evt) {
+    final id = int.tryParse('${evt['id']}');
+    final serial = int.tryParse('${evt['serial']}');
+    final index = id == null ? -1 : getJob(id);
+    if (index < 0) return;
+    final job = jobTable[index];
+    if (serial == null || job.flowSerial != serial) return;
+    final paused = evt['paused'] == 'true';
+    final valid = (evt['paused'] == 'true' || evt['paused'] == 'false') &&
+        evt['applied'] == 'true' && paused == job.flowRequestedPause;
+    _forgetFlow(job);
+    if (valid && (job.state == JobState.inProgress || job.state == JobState.paused)) {
+      job.state = paused ? JobState.paused : JobState.inProgress;
+    } else { job.flowError = true; }
+    jobTable.refresh();
+  }
 
   int getJob(int id) {
     return jobTable.indexWhere((element) => element.id == id);
@@ -1240,6 +1306,7 @@ class JobController {
     }
     jobTable.refresh();
     if (job.state == JobState.done || job.state == JobState.error) {
+      _forgetFlow(job);
       unregisterTransferConflictJob(id);
     }
     if (job.type == JobType.deleteDir) {
@@ -1284,6 +1351,7 @@ class JobController {
       }
       jobTable.refresh();
       if (job.state == JobState.done || job.state == JobState.error) {
+        _forgetFlow(job);
         unregisterTransferConflictJob(job.id);
       }
     } else {
@@ -1320,10 +1388,13 @@ class JobController {
     if (job.type == JobType.deleteFile && error == null) {
       job.state = JobState.done;
     }
+    if (job.state == JobState.done || job.state == JobState.error) _forgetFlow(job);
     jobTable.refresh();
   }
 
   Future<void> cancelJob(int id) async {
+    final index = getJob(id);
+    if (index >= 0) _forgetFlow(jobTable[index]);
     unregisterTransferConflictJob(id);
     await bind.sessionCancelJob(sessionId: sessionId, actId: id);
   }
@@ -1346,6 +1417,7 @@ class JobController {
       if (!jobIdsToCancel.contains(job.id) || job.state == JobState.done) {
         continue;
       }
+      _forgetFlow(job);
       job.state = JobState.done;
       job.err = "cancel";
       job.recvJobRes = true;
@@ -1403,7 +1475,8 @@ class JobController {
         ..remote = remote
         ..to = to
         ..showHidden = showHidden
-        ..state = JobState.paused;
+        ..state = JobState.paused
+        ..restoredJob = true;
       jobTable.add(jobProgress);
     }
     registerTransferConflictBatch([currJobId]);
@@ -1427,6 +1500,10 @@ class JobController {
     final jobIndex = getJob(jobId);
     if (jobIndex != -1) {
       final job = jobTable[jobIndex];
+      if (!job.restoredJob && supportsFlow()) {
+        requestFlow(jobId, false);
+        return;
+      }
       bind.sessionResumeJob(
           sessionId: sessionId, actId: job.id, isRemote: job.isRemoteToLocal);
       job.state = JobState.inProgress;
@@ -1453,6 +1530,7 @@ class JobController {
   }
 
   void clear() {
+    cancelPendingFlows();
     jobTable.clear();
     _transferConflictJobToBatch.clear();
     _transferConflictRememberBatchId = null;
@@ -1870,6 +1948,10 @@ class JobProgress {
   var showHidden = false;
   var err = "";
   int lastTransferredSize = 0;
+  bool restoredJob = false;
+  int? flowSerial;
+  bool flowRequestedPause = false;
+  bool flowError = false;
 
   double get percent =>
       totalSize > 0 ? (finishedSize.toDouble() / totalSize) : 0.0;

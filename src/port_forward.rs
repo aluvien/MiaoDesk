@@ -16,6 +16,23 @@ use hbb_common::{
 };
 use base::message_proto::*;
 
+type RemoteStatus = Arc<dyn Fn(bool) + Send + Sync>;
+
+struct AuthorizedForward(RemoteStatus);
+
+impl AuthorizedForward {
+    fn new(status: &RemoteStatus) -> Self {
+        status(true);
+        Self(status.clone())
+    }
+}
+
+impl Drop for AuthorizedForward {
+    fn drop(&mut self) {
+        (self.0)(false);
+    }
+}
+
 fn run_rdp(port: u16, name: &str) {
     std::process::Command::new("cmdkey")
         .arg("/delete:localhost")
@@ -80,9 +97,12 @@ pub async fn listen(
     lc: Arc<RwLock<LoginConfigHandler>>,
     remote_host: String,
     remote_port: i32,
+    on_listening: impl FnOnce(),
+    on_remote_status: impl Fn(bool) + Send + Sync + 'static,
 ) -> ResultType<()> {
     let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;
     let addr = listener.local_addr()?;
+    on_listening();
     log::info!("listening on port {:?}", addr);
     let is_rdp = port == 0;
     if is_rdp {
@@ -92,9 +112,11 @@ pub async fn listen(
     // One tunnel per mapping; the listener drops it on its way out, and that
     // ends the tunnel.
     let tunnel = Tunnel::new();
+    let on_remote_status: RemoteStatus = Arc::new(on_remote_status);
     loop {
         tokio::select! {
-            Ok((forward, addr)) = listener.accept() => {
+            accepted = listener.accept() => {
+                let (forward, addr) = accepted?;
                 log::info!("new connection from {:?}", addr);
                 // A multiplexed window takes the connection on the mapping's
                 // tunnel, or probes for one on its first accept. Everything
@@ -109,7 +131,7 @@ pub async fn listen(
                         continue;
                     }
                     Claim::Claimed => {
-                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port).await {
+                        if establish_tunnel(&tunnel, &id, &password, &mut ui_receiver, &interface, forward, addr, key, token, is_rdp, &remote_host, remote_port, &on_remote_status).await {
                             break;
                         }
                         continue;
@@ -123,8 +145,10 @@ pub async fn listen(
                 match connect_and_login(&id, &password, &mut ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, &remote_host, remote_port).await {
                     Ok(Some((stream, kcp))) => {
                         let interface = interface.clone();
+                        let authorized = AuthorizedForward::new(&on_remote_status);
                         tokio::spawn(async move {
                             let _kcp = kcp;
+                            let _authorized = authorized;
                             if let Err(err) = run_forward(forward, stream).await {
                                 interface.msgbox("error", "Error", &err.to_string(), "");
                             }
@@ -370,12 +394,19 @@ async fn establish_tunnel(
     is_rdp: bool,
     remote_host: &str,
     remote_port: i32,
+    on_remote_status: &RemoteStatus,
 ) -> bool {
     let mut forward = Framed::new(forward, BytesCodec::new());
     let mut close_port_forward = false;
     match connect_and_login_mux(id, password, ui_receiver, interface.clone(), &mut forward, key, token, is_rdp, &mut close_port_forward, remote_host, remote_port).await {
         Ok(Some(outcome)) if outcome.mux => {
             let handle = tunnel.set_muxed(outcome.stream, outcome.kcp, interface.clone());
+            let mut teardown = handle.teardown_receiver();
+            let authorized = AuthorizedForward::new(on_remote_status);
+            tokio::spawn(async move {
+                let _authorized = authorized;
+                let _ = teardown.wait_for(|closed| *closed).await;
+            });
             if !outcome.local_eof {
                 let (socket, prebuf) = take_socket(forward, outcome.prebuf);
                 if let Err(e) = handle.open(remote_host, remote_port, socket, prebuf) {
@@ -388,7 +419,7 @@ async fn establish_tunnel(
             if outcome.local_eof {
                 log::debug!("legacy peer and local {:?} already gone", addr);
             } else {
-                run_legacy(outcome, forward, addr, interface.clone());
+                run_legacy(outcome, forward, addr, interface.clone(), AuthorizedForward::new(on_remote_status));
             }
         }
         _ if close_port_forward => {
@@ -539,12 +570,14 @@ fn run_legacy(
     forward: Framed<TcpStream, BytesCodec>,
     addr: std::net::SocketAddr,
     interface: impl Interface,
+    authorized: AuthorizedForward,
 ) {
     let mut stream = outcome.stream;
     let prebuf = outcome.prebuf;
     let kcp = outcome.kcp;
     tokio::spawn(async move {
         let _kcp = kcp;
+        let _authorized = authorized;
         stream.set_raw();
         if !prebuf.is_empty() {
             allow_err!(stream.send_bytes(prebuf.into()).await);
@@ -738,6 +771,44 @@ mod login_tests {
         h2.update(&salted[..]);
         h2.update(challenge);
         h2.finalize()[..].to_vec()
+    }
+
+    #[test]
+    fn listener_reports_bind_and_releases_port_on_stop() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = i32::from(socket.local_addr().unwrap().port());
+            drop(socket);
+            let ui = window();
+            let (stop, receiver) = mpsc::unbounded_channel();
+            let (ready, ready_rx) = tokio::sync::oneshot::channel();
+            let task = tokio::spawn(listen(String::new(), String::new(), port,
+                ui.clone(), receiver, "", "", ui.lc.clone(), "127.0.0.1".to_owned(),
+                80, move || { let _ = ready.send(()); }, |_| {}));
+            tokio::time::timeout(Duration::from_secs(3), ready_rx).await.unwrap().unwrap();
+            assert!(stop.send(Data::Close).is_ok());
+            tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap().unwrap();
+            let rebound = std::net::TcpListener::bind(("127.0.0.1", port as u16));
+            assert!(rebound.is_ok());
+        });
+    }
+
+    #[test]
+    fn listener_does_not_report_success_when_bind_fails() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async {
+            let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = i32::from(socket.local_addr().unwrap().port());
+            let ui = window();
+            let (_stop, receiver) = mpsc::unbounded_channel();
+            let notified = std::sync::atomic::AtomicBool::new(false);
+            let result = listen(String::new(), String::new(), port, ui.clone(), receiver,
+                "", "", ui.lc.clone(), "127.0.0.1".to_owned(), 80,
+                || { notified.store(true, std::sync::atomic::Ordering::SeqCst); }, |_| {}).await;
+            assert!(result.is_err());
+            assert!(!notified.load(std::sync::atomic::Ordering::SeqCst));
+        });
     }
 
     #[test]

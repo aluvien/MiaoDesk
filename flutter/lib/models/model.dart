@@ -41,7 +41,7 @@ import 'package:vector_math/vector_math.dart' show Vector2;
 import '../common.dart';
 import '../utils/image.dart' as img;
 import '../common/widgets/dialog.dart';
-import '../mobile/device_cover.dart';
+import 'miao_account.dart';
 import '../mobile/session_keyboard.dart' show MobileSessionKeys;
 import '../mobile/widgets/ios_first_frame_actions.dart';
 import 'input_model.dart';
@@ -346,13 +346,25 @@ class FfiModel with ChangeNotifier {
 
   // todo: why called by two position
   StreamEventHandler startEventListener(SessionID sessionId, String peerId) {
-    final wallpaperScope =
-        isIOS && !isWeb ? mobileDeviceCovers.scopeFor(peerId) : null;
+    final desktopWallpaper = !isWeb && isDesktop && desktopType == DesktopType.remote;
+    Future<Map?> wallpaperScope() async {
+      if (!desktopWallpaper) return miaoAccount.sessionWallpaperScope(peerId);
+      try {
+        final scope = await DesktopMultiWindow.invokeMethod(0, 'miaoWallpaperScope', peerId);
+        return scope is Map ? scope : null;
+      } catch (_) {
+        return null;
+      }
+    }
+    final wallpaperScopeAtStart = wallpaperScope();
     return (evt) async {
       var name = evt['name'];
-      if (name == 'msgbox') {
+      if (name == 'port_forward_status') {
+        parent.target?.onPortForwardStatus?.call(evt);
+      } else if (name == 'msgbox') {
         handleMsgBox(evt, sessionId, peerId);
       } else if (name == 'close_connection') {
+        parent.target?.fileModel.jobController.cancelPendingFlows();
         if (isNestedTransfer) {
           parent.target?.dialogManager.closeSession();
         } else {
@@ -368,13 +380,23 @@ class FfiModel with ChangeNotifier {
         handleSyncPeerInfo(evt, sessionId, peerId);
       } else if (name == 'sync_platform_additions') {
         handlePlatformAdditions(evt, sessionId, peerId);
-      } else if (name == 'wallpaper_thumbnail' && wallpaperScope != null) {
-        if (parent.target?.id != peerId || parent.target?.closed != false) return;
-        try {
-          await mobileDeviceCovers.updateWallpaper(
-              peerId, evt['jpeg'] as String, wallpaperScope);
-        } catch (e) {
-          debugPrint('Unable to cache device wallpaper: ${e.runtimeType}');
+      } else if (name == 'wallpaper_thumbnail') {
+        final scope = await wallpaperScopeAtStart;
+        final key = scope?['key'];
+        final generation = scope?['generation'];
+        final jpeg = evt['jpeg'];
+        if (parent.target?.id != peerId || parent.target?.closed != false ||
+            key is! String || generation is! int || jpeg is! String ||
+            jpeg.length > 699052) return;
+        if (!desktopWallpaper) {
+          await miaoAccount.cacheSessionWallpaper(peerId, key, generation, jpeg);
+        } else {
+          try {
+            await DesktopMultiWindow.invokeMethod(0, 'miaoSessionWallpaper',
+                {'id': peerId, 'key': key, 'generation': generation, 'jpeg': jpeg});
+          } catch (_) {
+            debugPrint('Unable to cache device wallpaper');
+          }
         }
       } else if (name == 'connection_ready') {
         _androidRetryPending = false;
@@ -416,6 +438,8 @@ class FfiModel with ChangeNotifier {
         parent.target?.fileModel.receiveFileDir(evt);
       } else if (name == 'empty_dirs') {
         parent.target?.fileModel.receiveEmptyDirs(evt);
+      } else if (name == 'file_job_flow') {
+        parent.target?.fileModel.jobController.handleFileJobFlow(evt);
       } else if (name == 'job_progress') {
         parent.target?.fileModel.jobController.tryUpdateJobProgress(evt);
       } else if (name == 'job_done') {
@@ -443,13 +467,12 @@ class FfiModel with ChangeNotifier {
       } else if (name == 'update_block_input_state') {
         updateBlockInputState(evt, peerId);
       } else if (name == 'update_privacy_mode') {
-        if ((isIOS || isAndroid) && evt.containsKey('cover')) {
-          PrivacyModeState.find(peerId).value =
-              evt['cover'] != 'on'
-                  ? ''
-                  : evt['cover_key'] == kSharedScreen
-                      ? kSharedScreen
-                      : 'miaodesk_mac_screen_v1';
+        if (evt.containsKey('cover')) {
+          final key = evt['cover_key'];
+          if (key == kSharedScreen || key == 'miaodesk_mac_screen_v1' ||
+              key == 'privacy_mode_impl_macos') {
+            PrivacyModeState.find(peerId).value = evt['cover'] == 'on' ? key as String : '';
+          }
           notifyListeners();
         } else {
           updatePrivacyMode(evt, sessionId, peerId);
@@ -4177,6 +4200,7 @@ enum ConnType {
 
 /// Flutter state manager and data communication with the Rust core.
 class FFI {
+  void Function(Map<String, dynamic>)? onPortForwardStatus;
   var id = '';
   var version = '';
   var connType = ConnType.defaultConn;

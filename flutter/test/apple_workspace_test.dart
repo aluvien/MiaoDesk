@@ -578,6 +578,26 @@ void main() {
         'Windows · 10.0.22000', 'Fixture graphics']) {
       expect(find.text(label), findsOneWidget);
     }
+    final row = miaoAccount.directory!.devices.first;
+    row.addAll(<String, Object>{
+      'custom_name': 'Renamed fixture',
+      'cpu': 'Updated processor',
+      'gpu': 'Updated graphics',
+      'memory': '32 GB',
+      'os_version': '11.0',
+      'network_interfaces': [{'type': 'Ethernet', 'mac': '02:00:00:00:00:01'}],
+      'last_sync': 1760000000,
+    });
+    miaoAccount.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Renamed fixture'), findsOneWidget);
+    expect(find.text('Updated processor'), findsOneWidget);
+    expect(find.text('Ethernet · 02:00:00:00:00:01'), findsOneWidget);
+    row['name'] = 'Computer';
+    for (final key in ['custom_name', 'cpu', 'gpu', 'memory', 'os_version',
+        'network_interfaces', 'last_sync']) {
+      row.remove(key);
+    }
     await tester.pageBack();
     await tester.pumpAndSettle();
     await tester.tap(find.text('More'));

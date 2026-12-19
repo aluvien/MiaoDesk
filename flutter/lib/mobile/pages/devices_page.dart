@@ -436,7 +436,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                 child: AspectRatio(
                   aspectRatio: 16 / 10,
                   child: Stack(children: [
-                    Positioned.fill(child: _DevicePreview(peer: peer)),
+                    Positioned.fill(child: _DevicePreview(peer: peer, detail: true)),
                     Positioned(
                       left: 16,
                       right: 16,
@@ -540,13 +540,14 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
             IosWorkspaceStyle.gutter, 19, IosWorkspaceStyle.gutter, 32),
         children: [
           if (!peer.online) ...[
-            if (miaoAccount.wallpaperFor(peer.id) != null)
+            if (miaoAccount.sessionWallpaperFor(peer.id) != null ||
+                miaoAccount.wallpaperFor(peer.id) != null)
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
                   child: AspectRatio(aspectRatio: 16 / 9,
-                      child: _DevicePreview(peer: peer, contain: true)),
+                      child: _DevicePreview(peer: peer, contain: true, detail: true)),
                 ),
               ),
             Text(devicePresence(context, peer.id, false), textAlign: TextAlign.center),
@@ -562,7 +563,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
                     child: Stack(fit: StackFit.expand, children: [
-                      _DevicePreview(peer: peer, contain: true),
+                      _DevicePreview(peer: peer, contain: true, detail: true),
                       const DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
@@ -1077,10 +1078,10 @@ class _DeviceCard extends StatelessWidget {
 }
 
 class _DevicePreview extends StatelessWidget {
-  const _DevicePreview({required this.peer, this.contain = false});
+  const _DevicePreview({required this.peer, this.contain = false, this.detail = false});
 
   final Peer peer;
-  final bool contain;
+  final bool contain, detail;
 
   @override
   Widget build(BuildContext context) {
@@ -1091,6 +1092,7 @@ class _DevicePreview extends StatelessWidget {
   Widget _preview(BuildContext context) {
     final theme = Theme.of(context);
     final wallpaper = miaoAccount.wallpaperFor(peer.id);
+    final highResolution = detail ? miaoAccount.sessionWallpaperFor(peer.id) : null;
     final color = switch (peer.platform) {
       kPeerPlatformAndroid => const Color(0xff2b8778),
       kPeerPlatformMacOS => const Color(0xff6557a8),
@@ -1119,13 +1121,17 @@ class _DevicePreview extends StatelessWidget {
       color: contain
           ? IosWorkspaceStyle.controlFill(context)
           : theme.colorScheme.primaryContainer,
-      child: wallpaper == null
-          ? fallback
-          : Image.memory(wallpaper,
-              fit: BoxFit.cover,
-              errorBuilder: (_, __, ___) => fallback),
+      child: highResolution != null
+          ? Image.file(highResolution, fit: BoxFit.cover, filterQuality: FilterQuality.medium,
+              errorBuilder: (_, __, ___) => thumbnail(wallpaper, fallback))
+          : thumbnail(wallpaper, fallback),
     );
   }
+
+  Widget thumbnail(Uint8List? wallpaper, Widget fallback) => wallpaper == null
+      ? fallback
+      : Image.memory(wallpaper, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback);
 }
 
 class _ConnectionStatus extends StatelessWidget {

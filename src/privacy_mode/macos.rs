@@ -7,6 +7,7 @@ extern "C" {
     fn MiaoCoverSupported() -> bool;
     fn MiaoCoverStart(data: *const u8, len: usize) -> bool;
     fn MiaoCoverStop();
+    fn MiaoCoverSetExclusiveInput(exclusive: bool) -> bool;
     fn MiaoCoverHealthy() -> bool;
     fn MiaoCoverFrame(display: u32, data: *mut u8, width: usize, height: usize, first: bool) -> i32;
 }
@@ -41,7 +42,12 @@ impl PrivacyMode for PrivacyModeImpl {
             if self.conn_id == 0 {
                 return;
             }
-            unsafe { MiaoCoverStop() };
+            unsafe {
+                MiaoCoverStop();
+                if self.impl_key == super::MAC_SCREEN {
+                    MiaoCoverSetExclusiveInput(false);
+                }
+            }
             COVER_ACTIVE.store(false, Ordering::Release);
             SHARED_LOCK_REQUESTED.store(false, Ordering::Relaxed);
             LOCK_GENERATION.fetch_add(1, Ordering::AcqRel);
@@ -82,6 +88,28 @@ impl PrivacyMode for PrivacyModeImpl {
             return Err(anyhow!("Failed to turn off privacy mode"));
         }
         self.conn_id = 0;
+        Ok(())
+    }
+
+    fn replace_cover(&mut self, key: &str, image: &[u8]) -> ResultType<()> {
+        if !super::is_screen(&self.impl_key) || !super::is_screen(key) {
+            return Err(anyhow!("This privacy mode cannot be replaced in place"));
+        }
+        let was_exclusive = self.impl_key == super::MAC_SCREEN;
+        let exclusive = key == super::MAC_SCREEN;
+        if exclusive && !was_exclusive && !unsafe { MiaoCoverSetExclusiveInput(true) } {
+            return Err(anyhow!("Could not block local input"));
+        }
+        if !unsafe { MiaoCoverStart(image.as_ptr(), image.len()) } {
+            if exclusive && !was_exclusive {
+                unsafe { MiaoCoverSetExclusiveInput(false) };
+            }
+            return Err(anyhow!("Could not replace privacy screen"));
+        }
+        if was_exclusive && !exclusive {
+            unsafe { MiaoCoverSetExclusiveInput(false) };
+        }
+        self.impl_key = key.to_owned();
         Ok(())
     }
 
@@ -245,19 +273,23 @@ fn start_screen_sync(conn_id: i32, image: &[u8], key: &str) -> ResultType<()> {
         return Err(anyhow!("Privacy screen unavailable or image too large"));
     }
     let mut mode = super::PRIVACY_MODE.lock().unwrap();
-    if let Some(old) = mode.as_ref() {
+    if let Some(old) = mode.as_mut() {
         if old.check_on_conn_id(conn_id)? {
-            if old.get_impl_key() == key && !lock_pending(conn_id) {
-                if !unsafe { MiaoCoverStart(image.as_ptr(), image.len()) } {
-                    return Err(anyhow!("Could not replace privacy screen"));
-                }
-                return Ok(());
+            if lock_pending(conn_id) {
+                return Err(anyhow!("Waiting for the screen to lock"));
             }
-            return Err(anyhow!("Turn off privacy mode first"));
+            return old.replace_cover(key, image);
         }
     }
     scrap::COVER_FRAME.get_or_init(|| cover_frame);
+    let exclusive = key == super::MAC_SCREEN;
+    if exclusive && !unsafe { MiaoCoverSetExclusiveInput(true) } {
+        return Err(anyhow!("Could not block local input"));
+    }
     if !unsafe { MiaoCoverStart(image.as_ptr(), image.len()) } {
+        if exclusive {
+            unsafe { MiaoCoverSetExclusiveInput(false) };
+        }
         return Err(anyhow!("Could not cover all displays or capture the desktop"));
     }
     *mode = Some(Box::new(PrivacyModeImpl {

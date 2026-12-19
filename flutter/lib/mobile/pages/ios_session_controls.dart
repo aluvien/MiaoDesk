@@ -2054,46 +2054,33 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
       case 'Remote privacy mode':
         final state = PrivacyModeState.find(id);
         final covered = isPrivacyScreenKey(state.value);
+        final exclusive = state.value == macScreenKey;
         final shared = remote._canShareScreen;
         final saved = remote._screen;
         final screenReason = remote._screenReason;
         final canStop = state.isNotEmpty && !widget.watching && !model.viewOnly;
-        // Keep the peer's modes in place while control is read-only.
         final items = pi.features.privacyMode
             ? toolbarPrivacyMode(state, context, id, gFFI)
             : <TToggleMenu>[];
-        final active = items.where((e) => e.value).firstOrNull;
+        final active = items.where((entry) => entry.value).firstOrNull;
         final stop = canStop ? active?.onChanged : null;
         final privacyReason = _privacyRestriction ?? 'Unsupported on this device';
+        final canSelectCover = screenReason == null &&
+            (state.isEmpty || (covered && remote._canChangeCoverMode));
         return [
           card([
             _choice('Not enabled', state.isEmpty,
                 (covered && canStop) || (state.isEmpty && saved.enabled)
-                    ? () => remote._saveScreen(PrivacyScreen(saved.image))
-                    : stop == null ? null : () {
-                  if (state.isNotEmpty && !widget.watching && !model.viewOnly) {
-                    stop(false);
-                  }
-                },
-                reason: !covered && state.isNotEmpty && stop == null ? privacyReason : null)
+                    ? () => remote._saveScreen(PrivacyScreen(saved.image), stop: true)
+                    : stop == null ? null : () => stop(false),
+                reason: !covered && state.isNotEmpty && stop == null ? privacyReason : null),
           ]),
-          if (covered)
-            card([
-              _choice('Privacy mode', false, null,
-                  label: shared
-                      ? Text(_chinese
-                          ? '独占模式（断开其他人）'
-                          : 'Exclusive (disconnect others)')
-                      : null,
-                  reason: 'Not available')
-            ])
-          else if (state.isNotEmpty && active == null)
-            card([_choice('Privacy mode', true, null, reason: privacyReason)])
-          else if (items.isNotEmpty)
+          if (!covered && items.isNotEmpty &&
+              (screenReason != null || state.isNotEmpty))
             card([
               for (final entry in items)
                 _choice('Privacy mode', entry.value,
-                    entry.value || entry.onChanged == null || !control || saved.enabled
+                    entry.value || entry.onChanged == null || !control
                         ? null
                         : () {
                             if (control && model.permissions['privacy_mode'] != false) {
@@ -2102,25 +2089,31 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
                           },
                     reason: entry.value && canStop ? null : controlReason,
                     label: entry.child),
-            ])
-          else if (state.isEmpty)
-            card([unavailable('Privacy mode', Icons.radio_button_off,
-                reason: privacyReason)]),
-          if (isIOS || isAndroid)
+            ]),
+          if (screenReason == null || covered)
             card([
-              if (screenReason == null)
-                _choice('Privacy screen', covered, state.isNotEmpty ? null :
-                    () => remote._saveScreen(PrivacyScreen(saved.image, enabled: true)),
-                    label: Text(shared
-                        ? (_chinese ? '防窥屏保（允许协作）' : 'Privacy screen (shared)')
-                        : (_chinese ? '旧版屏保（独占）' : 'Legacy screen (exclusive)')))
-              else
-                unavailable('Privacy screen', Icons.radio_button_off,
-                    reason: screenReason, showReason: true),
-              if (saved.enabled && !covered)
-                row('Privacy screen', null, arrow: false,
-                    value: _chinese ? '未确认保护 · 点不启用可取消自动开启' : 'Unconfirmed · choose Off to cancel auto-start'),
-              row('Set privacy screen', null, tap: _privacyEditor)
+              _choice('Privacy mode', exclusive,
+                  canSelectCover && !exclusive
+                      ? () => remote._requestScreen(saved, macScreenKey)
+                      : null,
+                  label: Text(_chinese
+                      ? '独占模式（断开其他人）'
+                      : 'Exclusive (disconnect others)')),
+              if (shared)
+                _choice('Privacy screen', state.value == kSharedScreen,
+                    canSelectCover && state.value != kSharedScreen
+                        ? () => remote._saveScreen(
+                            PrivacyScreen(saved.image, enabled: true), apply: kSharedScreen)
+                        : null,
+                    label: Text(_chinese
+                        ? '防窥屏保（允许协作）'
+                        : 'Privacy screen (shared)')),
+              row('Set privacy screen', null, tap: _privacyEditor),
+            ])
+          else
+            card([
+              unavailable('Privacy screen', Icons.radio_button_off,
+                  reason: screenReason, showReason: true),
             ]),
         ];
       case 'Tools':
@@ -2351,8 +2344,12 @@ class _IosSessionState extends State<_IosSession> with WidgetsBindingObserver {
     Navigator.of(context).push(MaterialPageRoute<void>(
         fullscreenDialog: true, builder: (_) => PrivacyScreenEditor(
           initialImage: remote._screen.image,
-          onUse: remote._screenReason != null
-              ? null : (image) => remote._saveScreen(PrivacyScreen(image, enabled: true)),
+          onSave: (image) => remote._saveScreen(
+              PrivacyScreen(image, enabled: remote._screen.enabled)),
+          onUse: remote._screenReason == null && remote._canShareScreen
+              ? (image) => remote._saveScreen(
+                  PrivacyScreen(image, enabled: true), apply: kSharedScreen)
+              : null,
         )));
   }
 

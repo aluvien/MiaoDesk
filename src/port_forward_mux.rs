@@ -530,6 +530,10 @@ mod tunnel {
     }
 
     impl TunnelHandle {
+        pub fn teardown_receiver(&self) -> watch::Receiver<bool> {
+            self.teardown.subscribe()
+        }
+
         /// `open` leaves from inside the channel's own task, down the ordered
         /// data queue, ahead of the channel's first `data`. On the control
         /// queue it could be overtaken by that `data` whenever the tunnel loop

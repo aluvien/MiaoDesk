@@ -32,6 +32,109 @@ use std::{
     time::{Duration, Instant},
 };
 use wallpaper;
+
+// Ask the shell for the picture currently assigned to the primary monitor.
+fn current_desktop_picture() -> Option<PathBuf> {
+    use windows::{core::PCWSTR, Win32::{System::Com::{CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize, CLSCTX_ALL, COINIT_MULTITHREADED},
+        UI::Shell::{DesktopWallpaper, IDesktopWallpaper}}};
+    struct ComApartment;
+    impl Drop for ComApartment { fn drop(&mut self) { unsafe { CoUninitialize() } } }
+    unsafe {
+        if CoInitializeEx(None, COINIT_MULTITHREADED).is_err() { return None; }
+        let _apartment = ComApartment;
+        let desktop: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL).ok()?;
+        for index in 0..desktop.GetMonitorDevicePathCount().ok()?.min(64) {
+            let id = desktop.GetMonitorDevicePathAt(index).ok()?;
+            if id.is_null() { continue; }
+            let monitor = PCWSTR(id.0);
+            let primary = desktop.GetMonitorRECT(monitor).map(|r| {
+                r.left <= 0 && r.top <= 0 && r.right > 0 && r.bottom > 0
+            }).unwrap_or(false);
+            let picture = if primary { desktop.GetWallpaper(monitor).ok() } else { None };
+            CoTaskMemFree(Some(id.0.cast()));
+            if let Some(picture) = picture {
+                if picture.is_null() { return None; }
+                let path = picture.to_string().ok().map(PathBuf::from);
+                CoTaskMemFree(Some(picture.0.cast()));
+                return path.filter(|path| !path.as_os_str().is_empty());
+            }
+        }
+        None
+    }
+}
+
+// Read only the path returned by Windows for the currently configured picture.
+// Never use the wallpaper history, a screen capture, or a caller-supplied path.
+pub fn desktop_wallpaper_hd() -> Vec<u8> {
+    use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
+    use image::io::{Limits, Reader};
+    use image::codecs::jpeg::JpegEncoder;
+    const MAX_FILE: u64 = 64 * 1024 * 1024;
+    const MAX_OUTPUT: usize = 512 * 1024;
+    let read = || -> Option<Vec<u8>> {
+        let path = current_desktop_picture()?;
+        let path_text = path.to_str()?;
+        // SPI may return Windows' transcoded cache rather than the original.
+        if path.file_name()?.to_str()?.eq_ignore_ascii_case("TranscodedWallpaper") { return None; }
+        let raw = path_text.as_bytes();
+        // Only ordinary absolute drive paths, excluding UNC and device namespaces.
+        if raw.len() < 3 || !raw[0].is_ascii_alphabetic() || raw[1] != b':' || raw[2] != b'\\' {
+            return None;
+        }
+        if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+            return None;
+        }
+        let root: Vec<u16> = path_text[..3].encode_utf16().chain(Some(0)).collect();
+        if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED { return None; }
+        // Reject symlinks and junctions at every component before opening.
+        let mut current = PathBuf::new();
+        for part in path.components() {
+            current.push(part.as_os_str());
+            if matches!(part, Component::Prefix(_)) { continue; }
+            let meta = fs::symlink_metadata(&current).ok()?;
+            if meta.file_attributes() & 0x400 != 0 { return None; }
+        }
+        let file = fs::File::open(&path).ok()?;
+        let meta = file.metadata().ok()?;
+        if !meta.is_file() || meta.len() > MAX_FILE || meta.file_attributes() & 0x400 != 0 { return None; }
+        // Verify the open handle still resolves to the same local path (no junction swap).
+        let mut final_path = vec![0u16; 32768];
+        let len = unsafe {
+            GetFinalPathNameByHandleW(file.as_raw_handle() as _, final_path.as_mut_ptr(), final_path.len() as u32, 0)
+        } as usize;
+        if len == 0 || len >= final_path.len() { return None; }
+        let final_path = String::from_utf16(&final_path[..len]).ok()?;
+        if !final_path.eq_ignore_ascii_case(&format!(r"\\?\{}", path_text)) { return None; }
+        let mut bytes = Vec::new();
+        file.take(MAX_FILE + 1).read_to_end(&mut bytes).ok()?;
+        if bytes.len() as u64 > MAX_FILE { return None; }
+        let probe = Reader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+        let (width, height) = probe.into_dimensions().ok()?;
+        if width == 0 || height == 0 || u64::from(width) * u64::from(height) > 24_000_000 {
+            return None;
+        }
+        let mut reader = Reader::new(std::io::Cursor::new(&bytes)).with_guessed_format().ok()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(8192);
+        limits.max_image_height = Some(8192);
+        limits.max_alloc = Some(128 * 1024 * 1024);
+        reader.limits(limits);
+        let picture = reader.decode().ok()?;
+        for edge in [1600, 1280, 960, 640, 480] {
+            let scaled = picture.thumbnail(edge, edge).to_rgb8();
+            for quality in [82, 72, 62, 52] {
+                let mut jpeg = Vec::new();
+                if JpegEncoder::new_with_quality(&mut jpeg, quality).encode_image(&scaled).is_err() {
+                    return None;
+                }
+                if jpeg.len() <= MAX_OUTPUT { return Some(jpeg); }
+            }
+        }
+        None
+    };
+    read().unwrap_or_default()
+}
 #[cfg(not(debug_assertions))]
 use winapi::um::libloaderapi::{LoadLibraryExW, LOAD_LIBRARY_SEARCH_USER_DIRS};
 use winapi::{
@@ -39,6 +142,7 @@ use winapi::{
     shared::{minwindef::*, ntdef::NULL, windef::*, winerror::*},
     um::{
         errhandlingapi::GetLastError,
+        fileapi::{GetDriveTypeW, GetFinalPathNameByHandleW},
         handleapi::{CloseHandle, INVALID_HANDLE_VALUE},
         libloaderapi::{
             GetProcAddress, LoadLibraryA, LoadLibraryExA, LOAD_LIBRARY_SEARCH_SYSTEM32,

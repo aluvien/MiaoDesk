@@ -254,8 +254,6 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
   bool get _canShareScreen =>
       gFFI.ffiModel.pi.platformAdditions[kSharedScreen] == true;
 
-  String get _screenKey => _canShareScreen ? kSharedScreen : macScreenKey;
-
   bool get _screenSessionActive =>
       mounted && !gFFI.closed && gFFI.id == widget.id &&
       (isIOS ? _iosSessionStarted : isAndroid);
@@ -272,61 +270,65 @@ class _RemotePageState extends State<RemotePage> with WidgetsBindingObserver {
     return null;
   }
 
+  bool get _canChangeCoverMode =>
+      gFFI.ffiModel.pi.platformAdditions['miaodesk_cover_transition'] == true;
+
   Future<void> _restoreScreen() async {
     final scope = mobileDeviceCovers.scopeFor(widget.id);
-    final state = PrivacyModeState.find(widget.id);
-    if (isPrivacyScreenKey(state.value)) state.value = '';
     try {
       final saved = await PrivacyScreen.read(scope);
       if (!_screenSessionActive ||
           gFFI.ffiModel.waitForFirstImage.value ||
           scope != mobileDeviceCovers.scopeFor(widget.id)) return;
       setState(() => _screen = saved);
-      if (saved.enabled) await _requestScreen(saved);
+      if (saved.enabled && _canShareScreen &&
+          PrivacyModeState.find(widget.id).isEmpty) {
+        await _requestScreen(saved, kSharedScreen);
+      }
     } catch (_) {
       if (mounted) showToast('${translate("Privacy screen")} · ${translate("Failed")}');
     }
   }
 
-  Future<void> _requestScreen(PrivacyScreen screen) async {
+  Future<void> _requestScreen(PrivacyScreen screen, String key) async {
     final reason = _screenReason;
-    final active = PrivacyModeState.find(widget.id).value;
-    if (reason == null && active.isNotEmpty &&
-        (!isPrivacyScreenKey(active) ||
-         gFFI.ffiModel.pi.platformAdditions['miaodesk_cover_replace'] != true)) {
-      showToast(Localizations.localeOf(context).languageCode == 'zh'
-          ? '已保存，当前保护保持不变，下次连接生效。'
-          : 'Saved for the next connection. Current protection is unchanged.');
-      return;
-    }
     if (reason != null) {
       showToast('${translate("Privacy screen")} · ${translate(reason)}');
       return;
     }
+    final active = PrivacyModeState.find(widget.id).value;
+    if (active.isNotEmpty &&
+        (!isPrivacyScreenKey(active) ||
+         (active != key && !_canChangeCoverMode) ||
+         (active == key &&
+          gFFI.ffiModel.pi.platformAdditions['miaodesk_cover_replace'] != true))) {
+      showToast(Localizations.localeOf(context).languageCode == 'zh'
+          ? '当前连接不支持直接切换保护模式。原保护仍生效。'
+          : 'This session cannot switch protection in place. Its cover is still active.');
+      return;
+    }
     await bind.sessionTogglePrivacyMode(
-        sessionId: sessionId,
-        implKey: screen.requestFor(isPrivacyScreenKey(active) ? active : _screenKey),
-        on: true);
+        sessionId: sessionId, implKey: screen.requestFor(key), on: true);
   }
 
-  Future<void> _saveScreen(PrivacyScreen screen) async {
+  Future<void> _saveScreen(PrivacyScreen screen, {String? apply, bool stop = false}) async {
     if (_screenSaving || !_screenSessionActive) return;
     _screenSaving = true;
     final scope = mobileDeviceCovers.scopeFor(widget.id);
     try {
-      final active = PrivacyModeState.find(widget.id).value;
-      if (!screen.enabled && (isPrivacyScreenKey(active) ||
-          (active.isEmpty && _screen.enabled && _screenReason == null))) {
-        await bind.sessionTogglePrivacyMode(
-            sessionId: sessionId,
-            implKey: isPrivacyScreenKey(active) ? active : _screenKey,
-            on: false);
-      }
       await screen.save(scope);
       if (!_screenSessionActive ||
           scope != mobileDeviceCovers.scopeFor(widget.id)) return;
       setState(() => _screen = screen);
-      if (screen.enabled) await _requestScreen(screen);
+      if (stop) {
+        final active = PrivacyModeState.find(widget.id).value;
+        if (isPrivacyScreenKey(active)) {
+          await bind.sessionTogglePrivacyMode(
+              sessionId: sessionId, implKey: active, on: false);
+        }
+      } else if (apply != null) {
+        await _requestScreen(screen, apply);
+      }
     } catch (_) {
       if (mounted) showToast('${translate("Privacy screen")} · ${translate("Failed")}');
     } finally {

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -10,10 +11,20 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../common/formatter/id_formatter.dart';
 import 'platform_model.dart';
 import 'ios_account_wallpapers.dart';
+import 'account_session_wallpapers.dart';
+import 'account_device_hardware.dart';
 
 const _server = String.fromEnvironment('MIAODESK_SERVER');
 
 const _accountApi = String.fromEnvironment('MIAODESK_ACCOUNT_API');
+
+Uri miaoDeskDownloadPage() {
+  final preset = _accountApi.isNotEmpty ? _accountApi : 'https://$_server';
+  final origin = miaoAccountOrigin(preset);
+  return origin == null
+      ? Uri.https('github.com', '/aluvien/MiaoDesk/releases/latest')
+      : Uri.parse(origin).replace(path: '/download/');
+}
 
 String? miaoAccountOrigin(String base) =>
     resolveMiaoAccountOrigin(base, _accountApi, _server);
@@ -131,12 +142,17 @@ class AccountMembership {
   }
 }
 
+const accountDeviceTools = [
+  'file_transfer', 'view_only', 'terminal', 'port_forward', 'restart', 'shutdown'
+];
+
 class AccountDirectory {
   final String owner;
   final int revision;
   final List<Map<String, dynamic>> devices, favorites;
   final AccountMembership membership;
-  final String? currentDeviceId;
+  final String? currentDeviceId, currentDeviceKey;
+  final List<String> toolOrder;
   final Uint8List? avatar;
 
   static Uint8List? _avatar(Object? value) {
@@ -160,7 +176,32 @@ class AccountDirectory {
         favorites = List<Map<String, dynamic>>.from(json['favorites']),
         membership = AccountMembership.fromJson(json['membership']),
         avatar = _avatar(json['avatar_jpeg']),
-        currentDeviceId = _deviceId(json['current_device_id']);
+        currentDeviceId = _deviceId(json['current_device_id']),
+        currentDeviceKey = json['current_device_key'] is String
+            ? json['current_device_key'] as String
+            : null,
+        toolOrder = _readToolOrder(json['tool_order']);
+
+  static List<String> _readToolOrder(Object? value) =>
+      value is List && value.length == accountDeviceTools.length &&
+              value.toSet().containsAll(accountDeviceTools)
+          ? List<String>.unmodifiable(value)
+          : accountDeviceTools;
+
+  bool isCurrentDevice(Map<String, dynamic> row, [String local = '']) =>
+      currentDeviceKey != null && row['device_key'] is String
+          ? row['device_key'] == currentDeviceKey
+          : row['id'] == currentDeviceId || row['id'] == _deviceId(local);
+
+  Map<String, dynamic>? deviceFor(String id) =>
+      devices.where((d) => d['id'] == trimID(id)).firstOrNull;
+
+  static String deviceName(Map<String, dynamic> row) {
+    final custom = row['custom_name'];
+    return custom is String && custom.trim().isNotEmpty
+        ? custom
+        : (row['system_name'] ?? row['name'] ?? row['id'] ?? '').toString();
+  }
 
   static final _validDeviceId = RegExp(r'^[a-zA-Z0-9_-]{1,32}$');
 
@@ -180,13 +221,10 @@ class AccountDirectory {
     if (account.isEmpty || account != owner || !knowsCurrentDevice(local)) {
       return [];
     }
-    final self = _deviceId(local);
     final saved = <String, Map<String, dynamic>>{};
     for (final row in devices) {
       final id = _deviceId(row['id']);
-      if (id == null ||
-          id == self ||
-          id == currentDeviceId) continue;
+      if (id == null || isCurrentDevice(row, local)) continue;
       final old = saved[id];
       if (old == null || (old['online'] != true && row['online'] == true)) {
         saved[id] = {...row, 'id': id};
@@ -204,6 +242,31 @@ class MiaoAccount extends ChangeNotifier {
   final _wallpapers = <String, Uint8List>{};
 
   IosAccountWallpapers? _iosWallpapers;
+  AccountSessionWallpapers? _sessionWallpapers;
+
+  String? wallpaperDeviceKey(String id) =>
+      directory?.deviceFor(id)?['device_key'] as String?;
+
+  File? sessionWallpaperFor(String id) {
+    final key = wallpaperDeviceKey(id);
+    return key == null ? null : _sessionWallpapers?[key];
+  }
+
+  Map<String, dynamic>? sessionWallpaperScope(String id) {
+    final key = wallpaperDeviceKey(id);
+    return key == null || !signedIn ? null : {'key': key, 'generation': _generation};
+  }
+
+  Future<void> cacheSessionWallpaper(String id, String key, int generation,
+      String encoded) async {
+    final cache = _sessionWallpapers;
+    if (cache == null || generation != _generation ||
+        wallpaperDeviceKey(id) != key) return;
+    await cache.store(key, encoded);
+    if (generation == _generation && wallpaperDeviceKey(id) == key) {
+      notifyListeners();
+    }
+  }
 
   Uint8List? wallpaperFor(String id) =>
       _iosWallpapers?.wallpaperFor(trimID(id)) ?? _wallpapers[id];
@@ -278,6 +341,7 @@ class MiaoAccount extends ChangeNotifier {
     if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
       _iosWallpapers = IosAccountWallpapers(origin, owner, token);
     }
+    if (!kIsWeb) _sessionWallpapers = AccountSessionWallpapers(origin, owner, token);
     _origin = origin;
     _token = token;
     _owner = owner;
@@ -323,6 +387,8 @@ class MiaoAccount extends ChangeNotifier {
     _owner = null;
     unawaited(_iosWallpapers?.clear());
     _iosWallpapers = null;
+    unawaited(_sessionWallpapers?.clear());
+    _sessionWallpapers = null;
     wallpaperUnavailable = false;
     _wallpapers.clear();
     directory = null;
@@ -338,9 +404,16 @@ class MiaoAccount extends ChangeNotifier {
 
   Future<bool> removeDevice(String key) async {
     if (key.isEmpty || directory?.devices.any((d) =>
-        d['device_key'] == key && d['id'] != directory?.currentDeviceId) != true) return false;
+        d['device_key'] == key && directory?.isCurrentDevice(d) == false) != true) return false;
     return _sync(inboxOwner, change: {'op': 'remove_device', 'device_key': key});
   }
+
+  Future<bool> renameDevice(String key, String name) =>
+      _sync(inboxOwner, change: {'op': 'rename_device', 'device_key': key,
+        'custom_name': name.trim()});
+
+  Future<bool> setToolOrder(List<String> order) =>
+      _sync(inboxOwner, change: {'op': 'set_tool_order', 'tool_order': order});
 
   Future<bool> setAvatar(Uint8List? jpeg) async {
     if (jpeg != null && (jpeg.isEmpty || jpeg.length > 32768)) return false;
@@ -377,6 +450,7 @@ class MiaoAccount extends ChangeNotifier {
       } catch (_) {
         debugPrint('Client version unavailable');
       }
+      final hardware = change == null ? await accountDeviceHardware() : const <String, dynamic>{};
       final identity = {
         'previews': true,
         'include_saved': true,
@@ -387,6 +461,7 @@ class MiaoAccount extends ChangeNotifier {
           ...await wallpaperUpdate(),
         'uuid': await bind.mainGetUuid(),
         'deviceInfo': {
+          ...hardware,
           ...jsonDecode(bind.mainGetLoginDeviceInfo()) as Map<String, dynamic>,
           if (version != null) 'version': version,
         },
@@ -454,6 +529,9 @@ class MiaoAccount extends ChangeNotifier {
           }
         }
       }
+      await _sessionWallpapers?.retain(
+          next.savedDevices(owner, '').map((row) => row['device_key']).whereType<String>());
+      if (generation != _generation) return false;
       directory = next;
       failed = false;
       return true;

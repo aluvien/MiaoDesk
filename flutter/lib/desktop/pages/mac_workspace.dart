@@ -113,7 +113,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       phones = true,
       computers = true,
       reveal = false;
-  bool offlineExpanded = true;
+  SavedDeviceRef? _selectedDevice;
+  bool _showAddDevice = true;
   final target = TextEditingController();
   final _panel = GlobalKey();
   final _inbox = WebsiteInbox();
@@ -159,7 +160,44 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     });
   }
 
-  void _go(HomeDestination page) => widget.host._navigate(page);
+  void _go(HomeDestination page) {
+    if (_selectedDevice != null) setState(() => _selectedDevice = null);
+    widget.host._navigate(page);
+  }
+
+  void _selectDevice(Peer peer) {
+    final ref = SavedDeviceRef(peer.id);
+    if (ref.current == null) return;
+    if (page != HomeDestination.devices) widget.host._navigate(HomeDestination.devices);
+    setState(() => _selectedDevice = ref);
+  }
+
+  Widget _deviceSidebar(bool tight) => ListenableBuilder(
+        listenable: miaoAccount,
+        builder: (_, __) => Column(children: [
+          for (final peer in _savedDevices().where((p) => !isMobileAccountPeer(p)))
+            ListTile(
+              dense: true, visualDensity: VisualDensity.compact,
+              key: ValueKey('device-sidebar-${peer.id}'),
+              selected: page == HomeDestination.devices &&
+                  _selectedDevice?.id == peer.id && _selectedDevice?.current != null,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+              contentPadding: EdgeInsets.only(left: tight ? 14 : 26, right: 8),
+              selectedTileColor: const Color(0xffdce9fc),
+              leading: SizedBox(width: 28, child: Stack(clipBehavior: Clip.none, children: [
+                Opacity(opacity: peer.online ? 1 : .48,
+                    child: AppleDeviceBadge(platform: peer.platform, size: 24)),
+                Positioned(right: 0, bottom: 0, child: Container(width: 9, height: 9,
+                    decoration: BoxDecoration(shape: BoxShape.circle,
+                        color: peer.online ? const Color(0xff168657) : Colors.grey.shade400,
+                        border: Border.all(color: const Color(0xfff8f8f8))))),
+              ])),
+              title: Text(_name(peer), maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: TextStyle(color: peer.online ? Colors.black87 : Colors.black45)),
+              onTap: () => _selectDevice(peer),
+            ),
+        ]),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -198,7 +236,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                 Icons.devices_outlined,
                                 devices,
                                 () => setState(() => devices = !devices)),
-                            if (devices) _item(HomeDestination.devices, tight),
+                            if (devices) ...[
+                              if (isMacOS || isWindows) _deviceSidebar(tight),
+                              _item(HomeDestination.devices, tight),
+                            ],
                             _group(
                                 'Remote assistance',
                                 Icons.space_dashboard_outlined,
@@ -222,18 +263,37 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                               : narrow ? 18 : 32,
                           right: 8),
                       child: Row(children: [
-                        Expanded(
-                            child: _drag(Row(children: [
-                          Flexible(
-                              child: Text(translate(title),
-                                  maxLines: 1, overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(fontSize: 15,
-                                      fontWeight: FontWeight.w600))),
-                          if (page == HomeDestination.devices)
-                            macTool(Icons.tune, 'Manage devices',
-                                () => _go(HomeDestination.manage),
-                                size: 16),
-                        ]))),
+                        Expanded(child: ListenableBuilder(
+                          listenable: miaoAccount,
+                          builder: (context, _) {
+                            final ref = page == HomeDestination.devices ? _selectedDevice : null;
+                            final peer = ref?.current == null ? null :
+                                _savedDevices().where((p) => p.id == ref!.id).firstOrNull;
+                            return Row(children: [
+                              Expanded(child: _drag(Row(children: [
+                                Flexible(child: Text(peer == null ? translate(title) : _name(peer),
+                                    maxLines: 1, overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600))),
+                                if (peer != null) ...[
+                                  const SizedBox(width: 8),
+                                  Icon(Icons.circle, size: 7, color: peer.online ? const Color(0xff168657) : Colors.black38),
+                                  const SizedBox(width: 4),
+                                  Flexible(child: Text(devicePresence(context, peer.id, peer.online),
+                                      maxLines: 1, overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(fontSize: 11, color: peer.online ? const Color(0xff168657) : Colors.black45))),
+                                ],
+                              ]))),
+                              if (peer != null)
+                                PopupMenuButton<String>(
+                                  tooltip: translate('More'), icon: const Icon(Icons.more_horiz, size: 19),
+                                  onSelected: (value) { if (value == 'info') _deviceInformation(ref!, peer: peer); },
+                                  itemBuilder: (_) => [PopupMenuItem(value: 'info', child: Text(translate('Details')))],
+                                )
+                              else if (page == HomeDestination.devices)
+                                macTool(Icons.tune, 'Manage devices', () => _go(HomeDestination.manage), size: 16),
+                            ]);
+                          },
+                        )),
                         MiaoUpdateIndicator(
                             enabled: () => mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)),
                         _tools(),
@@ -324,7 +384,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
   Widget _item(HomeDestination name, bool tight) => Container(
       margin: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-          color: page == name ? const Color(0xffdfdfdf) : Colors.transparent,
+          color: page == name &&
+                  (name != HomeDestination.devices || _selectedDevice?.current == null)
+              ? const Color(0xffdfdfdf) : Colors.transparent,
           borderRadius: BorderRadius.circular(5),
           child: InkWell(
               onTap: () => _go(name),
@@ -684,10 +746,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       macLabel('No favorite devices', color: Colors.black45))),
       ];
     }
+    final selected = _selectedDevice;
+    if ((isMacOS || isWindows) && selected != null && selected.current != null) {
+      final peer = _savedDevices().where((p) => p.id == selected.id).firstOrNull;
+      if (peer != null) return [_singleDevice(peer, selected, zh)];
+    }
     final peers = _savedDevices();
-    final computer = peers.where((p) => p.online && !isMobileAccountPeer(p)).toList();
-    final phone = peers.where((p) => p.online && isMobileAccountPeer(p)).toList();
-    final offline = peers.where((p) => !p.online).toList();
+    final desktop = isMacOS || isWindows;
+    final computer = peers.where((p) => !isMobileAccountPeer(p)).toList();
+    final phone = peers.where(isMobileAccountPeer).toList();
     Widget group(String title, int count, bool expanded, VoidCallback tap,
             {required bool first}) =>
         Row(children: [
@@ -734,33 +801,201 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 syncing ? null : updateWallpaper),
           ]),
         ),
-      if (peers.isEmpty) const SavedDevicesPlaceholder(),
-      if (computer.isNotEmpty) ...[
-        group('Computers', computer.length, computers,
+      if (desktop && _showAddDevice)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 14),
+          child: macPanel(ListTile(
+            leading: const Icon(Icons.add_to_queue_outlined, size: 21),
+            title: Text(zh ? '添加设备' : 'Add a device'),
+            subtitle: Text(zh ? '在另一台设备安装妙连并登录同一账号。'
+                : 'Install MiaoDesk on another device and sign in to the same account.'),
+            onTap: () => launchUrl(miaoDeskDownloadPage(),
+                mode: LaunchMode.externalApplication),
+            trailing: macTool(Icons.close, 'Close', () => setState(() => _showAddDevice = false)),
+          )),
+        ),
+      if (peers.isEmpty && (!desktop || !cloud)) const SavedDevicesPlaceholder(),
+      if (computer.isNotEmpty || desktop) ...[
+        group('Computers', computer.length + (desktop ? 1 : 0), computers,
             () => setState(() => computers = !computers), first: true),
-        if (computers)
+        if (computers) ...[
+          if (desktop) _device(null),
           for (final peer in computer) _device(peer),
+        ],
       ],
       if (phone.isNotEmpty) ...[
         group('Phones and tablets', phone.length, phones,
-            () => setState(() => phones = !phones), first: computer.isEmpty),
+            () => setState(() => phones = !phones), first: !desktop && computer.isEmpty),
         if (phones)
           for (final peer in phone) _device(peer),
-      ],
-      if (offline.isNotEmpty) ...[
-        group('Offline', offline.length, offlineExpanded,
-            () => setState(() => offlineExpanded = !offlineExpanded),
-            first: computer.isEmpty && phone.isEmpty),
-        if (offlineExpanded)
-          for (final peer in offline) _device(peer),
       ],
     ];
   }
 
+  void _deviceInformation(SavedDeviceRef ref, {Peer? peer}) {
+    final generation = miaoAccount.generation;
+    final zh = translate('Login') == '登录';
+    showMiaoDesktopDialog<void>(context,
+        builder: (dialog) => ListenableBuilder(
+            listenable: miaoAccount,
+            builder: (_, __) {
+              final current = ref.current;
+              final mayShow = generation == miaoAccount.generation;
+              return MiaoDesktopDialog(
+                title: zh ? '设备资料' : 'Device information',
+                content: SizedBox(width: 420, child: ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(dialog).height * .58),
+                  child: SingleChildScrollView(
+                    child: DeviceInformation(
+                      device: ref,
+                      sessionName: ref.local && mayShow ? Platform.localHostname : null,
+                      sessionPlatform: ref.local && mayShow ? (isWindows ? 'Windows' : 'macOS') : null,
+                    ),
+                  ),
+                )),
+                actions: [
+                  if (current != null && peer != null)
+                    RemoveSavedDevice(peer.id),
+                  MiaoDesktopDialogButton(
+                    label: translate('Close'), onPressed: () => Navigator.pop(dialog)),
+                ],
+              );
+            }));
+  }
+
+  Widget _singleDevice(Peer peer, SavedDeviceRef ref, bool zh) {
+    final thumb = miaoAccount.wallpaperFor(peer.id);
+    final detail = miaoAccount.sessionWallpaperFor(peer.id);
+    final fallback = Center(child: AppleDeviceBadge(platform: peer.platform, size: 58));
+    final preview = thumb == null ? fallback : Image.memory(thumb,
+        fit: BoxFit.cover, errorBuilder: (_, __, ___) => fallback);
+    final ordered = miaoAccount.directory?.toolOrder ?? accountDeviceTools;
+    final available = ordered.where((key) =>
+        key != 'shutdown' || peer.platform == kPeerPlatformWindows ||
+        peer.platform == kPeerPlatformMacOS).toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: AspectRatio(aspectRatio: 2.5, child: Stack(fit: StackFit.expand, children: [
+          ColoredBox(color: const Color(0xffeaf0f9),
+            child: detail == null ? preview : Image.file(detail,
+                fit: BoxFit.cover, filterQuality: FilterQuality.medium,
+                errorBuilder: (_, __, ___) => preview)),
+          Positioned(left: 16, bottom: 16, child: FilledButton.icon(
+            onPressed: peer.online ? () => _deviceTool(peer, ref, 'desktop') : null,
+            icon: const Icon(Icons.desktop_windows_outlined),
+            label: Text(peer.online ? (zh ? '进入桌面' : 'Enter desktop') : translate('Offline')),
+          )),
+        ])),
+      ),
+      const SizedBox(height: 12),
+      LayoutBuilder(builder: (context, constraints) {
+        final compact = constraints.maxWidth < 420;
+        return Row(children: [
+          for (final key in available.take(4))
+            Expanded(child: Padding(padding: const EdgeInsets.only(right: 4),
+              child: Tooltip(message: _toolLabel(key, zh), child: OutlinedButton(
+                style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 3)),
+                onPressed: peer.online ? () => _deviceTool(peer, ref, key) : null,
+                child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  Icon(_toolIcon(key), size: 16),
+                  if (!compact) ...[const SizedBox(width: 4), Text(_toolLabel(key, zh))],
+                ])),
+              )),
+            )),
+          PopupMenuButton<String>(
+            tooltip: zh ? '更多工具' : 'More tools',
+            onSelected: (key) => key == 'sort' ? _reorderTools(ordered, zh) : _deviceTool(peer, ref, key),
+            itemBuilder: (_) => [
+              for (final key in ordered)
+                PopupMenuItem(value: key, enabled: peer.online && available.contains(key),
+                    child: ListTile(dense: true, leading: Icon(_toolIcon(key), size: 18),
+                        title: Text(_toolLabel(key, zh)))),
+              const PopupMenuDivider(),
+              PopupMenuItem(value: 'sort', child: Text(zh ? '调整工具顺序' : 'Reorder tools')),
+            ],
+            child: const Padding(padding: EdgeInsets.all(10), child: Icon(Icons.grid_view_rounded, size: 20)),
+          ),
+        ]);
+      }),
+    ]);
+  }
+
+  IconData _toolIcon(String key) => switch (key) {
+    'file_transfer' => Icons.folder_copy_outlined,
+    'view_only' => Icons.visibility_outlined,
+    'terminal' => Icons.terminal_rounded,
+    'port_forward' => Icons.swap_horiz_rounded,
+    'restart' => Icons.restart_alt_rounded,
+    _ => Icons.power_settings_new_rounded,
+  };
+
+  String _toolLabel(String key, bool zh) => switch (key) {
+    'file_transfer' => zh ? '文件传输' : 'File transfer',
+    'view_only' => zh ? '观看模式' : 'View only',
+    'terminal' => zh ? '终端' : 'Terminal',
+    'port_forward' => zh ? '端口映射' : 'Port mapping',
+    'restart' => zh ? '重启' : 'Restart',
+    _ => zh ? '关机' : 'Shut down',
+  };
+
+  Future<void> _reorderTools(List<String> order, bool zh) async {
+    final generation = miaoAccount.generation;
+    final pending = order.toList();
+    final result = await showMiaoDesktopDialog<bool>(context,
+        builder: (dialog) => StatefulBuilder(builder: (_, refresh) =>
+            MiaoDesktopDialog(
+              title: zh ? '调整工具顺序' : 'Reorder tools',
+              content: SizedBox(width: 350, height: 290, child: ReorderableListView(
+                onReorder: (oldIndex, newIndex) {
+                  refresh(() {
+                    final item = pending.removeAt(oldIndex);
+                    pending.insert(newIndex > oldIndex ? newIndex - 1 : newIndex, item);
+                  });
+                },
+                children: [
+                  for (final key in pending)
+                    ListTile(key: ValueKey(key), dense: true,
+                      leading: Icon(_toolIcon(key), size: 17), title: Text(_toolLabel(key, zh))),
+                ],
+              )),
+              actions: [
+                MiaoDesktopDialogButton(label: translate('Cancel'),
+                    onPressed: () => Navigator.pop(dialog)),
+                MiaoDesktopDialogButton(label: zh ? '保存' : 'Save', primary: true,
+                    onPressed: () => Navigator.pop(dialog, true)),
+              ],
+            )));
+    if (result == true && mounted && generation == miaoAccount.generation &&
+        !await miaoAccount.setToolOrder(pending) && mounted) {
+      showToast(translate('Operation failed'));
+    }
+  }
+
+  void _deviceTool(Peer peer, SavedDeviceRef ref, String key) {
+    if (!peer.online || ref.current?['online'] != true) return;
+    workspaceSensitiveAction(() {
+      if (!mounted || ref.current?['online'] != true) return;
+      connect(context, peer.id, isFileTransfer: key == 'file_transfer',
+          isTerminal: key == 'terminal', isTcpTunneling: key == 'port_forward',
+          loginMethod: switch (key) {
+            'view_only' => 'miao-view-only',
+            'restart' => 'miao-restart',
+            'shutdown' => 'miao-shutdown',
+            _ => '',
+          });
+    });
+  }
+
   Widget _device(Peer? peer, {bool favorite = false}) {
     final generation = miaoAccount.generation;
-    final name = peer == null ? Platform.localHostname : _name(peer);
+    final ref = SavedDeviceRef(peer?.id ?? trimID(gFFI.serverModel.serverId.text),
+        local: peer == null);
+    final name = peer == null
+        ? (ref.current == null ? Platform.localHostname : AccountDirectory.deviceName(ref.current!))
+        : _name(peer);
     return Padding(
+        key: ValueKey(peer == null ? 'own-device' : 'device-row-${peer.id}'),
         padding: const EdgeInsets.only(bottom: 8),
         child: macPanel(SizedBox(
             height: 54,
@@ -832,47 +1067,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                       size: 13, color: Colors.red.shade700))
                             ])),
               ] else ...[
-                macTool(Icons.info_outline, 'Details', () {
-                  if (peer == null) {
-                    _go(HomeDestination.assist);
-                    return;
-                  }
-                  showMiaoDesktopDialog<void>(context,
-                      builder: (dialog) => ListenableBuilder(
-                          listenable: Listenable.merge([
-                            miaoAccount, gFFI.serverModel.serverId,
-                          ]),
-                          builder: (_, __) {
-                            final current = generation == miaoAccount.generation
-                                ? _savedDevices().where((p) => p.id == peer.id).firstOrNull
-                                : null;
-                            return MiaoDesktopDialog(
-                                title: current == null
-                                    ? translate('Device not found')
-                                    : _name(current),
-                                content: current == null
-                                    ? const SizedBox.shrink()
-                                    : SelectableText([
-                                        if (current.platform.isNotEmpty) current.platform,
-                                        current.id,
-                                        devicePresence(context, current.id, current.online),
-                                      ].join(' · ')),
-                                actions: [
-                                  if (current != null) RemoveSavedDevice(current.id),
-                                  MiaoDesktopDialogButton(
-                                      label: translate('Close'),
-                                      onPressed: () => Navigator.pop(dialog)),
-                                  if (current != null && current.online)
-                                    MiaoDesktopDialogButton(
-                                        label: translate('Connect'),
-                                        primary: true,
-                                        onPressed: () {
-                                          Navigator.pop(dialog);
-                                          _connect(current.id);
-                                        }),
-                                ]);
-                          }));
-                }),
+                macTool(Icons.info_outline, 'Details', () => _deviceInformation(ref, peer: peer)),
+                if (peer != null && !isMobileAccountPeer(peer))
+                  macTool(Icons.chevron_right_rounded, 'Open device', () => _selectDevice(peer))
+                else
+                  const SizedBox(width: 32),
                 const SizedBox(width: 15),
               ]
             ]))));

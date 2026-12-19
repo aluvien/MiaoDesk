@@ -453,6 +453,8 @@ pub struct TransferJob {
     // indicating the last file is skipped
     file_skipped: bool,
     file_is_waiting: bool,
+    #[serde(skip)]
+    paused: bool,
     default_overwrite_strategy: Option<bool>,
     #[serde(skip_serializing)]
     digest: FileDigest,
@@ -610,6 +612,21 @@ pub fn join_validated_path(base: &PathBuf, name: &str) -> ResultType<PathBuf> {
 }
 
 impl TransferJob {
+    pub fn is_paused(&self) -> bool {
+        self.paused
+    }
+
+    pub fn set_paused(&mut self, paused: bool) -> bool {
+        if self.r#type != JobType::Generic || self.is_last_job
+            || (self.data_stream.is_none()
+                && self.file_num >= 0 && self.file_num as usize >= self.files.len())
+        {
+            return false;
+        }
+        self.paused = paused;
+        true
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new_write(
         id: i32,
@@ -1033,6 +1050,9 @@ impl TransferJob {
     }
 
     pub async fn read(&mut self) -> ResultType<Option<FileTransferBlock>> {
+        if self.paused {
+            return Ok(None);
+        }
         if self.r#type == JobType::Generic {
             if self.enable_overwrite_detection && !self.file_confirmed() {
                 return Ok(None);
@@ -1428,6 +1448,14 @@ pub fn new_send(
     msg_out
 }
 
+pub fn new_flow_response(flow: FileTransferFlowResponse) -> Message {
+    let mut response = FileResponse::new();
+    response.set_flow(flow);
+    let mut message = Message::new();
+    message.set_file_response(response);
+    message
+}
+
 #[inline]
 pub fn new_done(id: i32, file_num: i32) -> Message {
     let mut resp = FileResponse::new();
@@ -1460,7 +1488,7 @@ pub fn get_job_immutable(id: i32, jobs: &[TransferJob]) -> Option<&TransferJob> 
 
 async fn init_jobs(jobs: &mut Vec<TransferJob>, stream: &mut hbb_common::Stream) -> ResultType<()> {
     for job in jobs.iter_mut() {
-        if job.is_last_job {
+        if job.is_last_job || job.is_paused() {
             continue;
         }
         if let Err(err) = job.init_data_stream(stream).await {
@@ -1481,7 +1509,7 @@ pub async fn handle_read_jobs(
     let mut job_log = Default::default();
     let mut finished = Vec::new();
     for job in jobs.iter_mut() {
-        if job.is_last_job {
+        if job.is_last_job || job.is_paused() {
             continue;
         }
         match job.read().await {
