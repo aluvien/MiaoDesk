@@ -2,6 +2,17 @@
 // https://github.com/servo/core-foundation-rs
 // https://github.com/rust-windowing/winit
 
+mod console;
+mod legacy_owner;
+mod registration;
+pub use console::{can_host, is_console_owner};
+pub(crate) use console::ConsoleSession;
+#[cfg(feature = "flutter")]
+pub(crate) use legacy_owner::{confirm as confirm_legacy_owner, status as legacy_owner_status};
+pub(crate) use registration::{
+    prepare_registration, registration_failed, registration_uuid, reject_legacy_registration,
+    reset_registration_error,
+};
 mod update_temp;
 mod verified_dmg;
 

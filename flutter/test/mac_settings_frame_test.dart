@@ -5,6 +5,13 @@ import 'package:flutter_hbb/desktop/pages/desktop_setting_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('installed MiaoDesk receives the Mac settings protections only in Applications', () {
+    const binary = 'MiaoDesk.app/Contents/MacOS/RustDesk';
+    expect(MacSettingsWindow.isInstalledBundle('/Applications/$binary'), isTrue);
+    expect(MacSettingsWindow.isInstalledBundle('/Volumes/Test/$binary'), isFalse);
+    expect(MacSettingsWindow.isInstalledBundle('/Applications/$binary-copy'), isFalse);
+  });
+
   test('Mac hides by default only when the menu can restore the workspace', () {
     String action(String saved, {bool menu = true}) =>
         workspaceCloseAction(saved, windows: false, hasStatusMenu: menu);

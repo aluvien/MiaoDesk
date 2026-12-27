@@ -14,6 +14,21 @@ import 'package:flutter_test/flutter_test.dart';
 
 class _AccountBinding extends Fake implements RustdeskImpl {
   late final api = Completer<String>();
+  String localId = '700001';
+  String migration = '';
+  String? choice;
+
+  @override
+  bool mainIsInstalled({dynamic hint}) => true;
+  @override
+  String mainGetUnlockPin({dynamic hint}) => 'test-pin';
+  @override
+  Future<void> mainSetLocalOption({required String key, required String value, dynamic hint}) async {
+    if (key == 'miaodesk-legacy-owner') {
+      choice = value;
+      migration = 'restart';
+    }
+  }
 
   @override
   String translate(
@@ -21,7 +36,7 @@ class _AccountBinding extends Fake implements RustdeskImpl {
       name;
   @override
   String mainGetLocalOption({required String key, dynamic hint}) =>
-      key == 'mac-dismiss-guide' ? 'Y' : '';
+      key == 'mac-dismiss-guide' ? 'Y' : key == 'miaodesk-legacy-owner' ? migration : '';
   @override
   String getLocalFlutterOption({required String k, dynamic hint}) => '';
   @override
@@ -57,7 +72,7 @@ class _AccountBinding extends Fake implements RustdeskImpl {
   @override
   Future<List<String>> mainGetFav({dynamic hint}) async => [];
   @override
-  Future<String> mainGetMyId({dynamic hint}) async => '700001';
+  Future<String> mainGetMyId({dynamic hint}) async => localId;
   @override
   Future<String> mainGetError({dynamic hint}) async => '';
   @override
@@ -121,6 +136,22 @@ void main() {
     });
   });
 
+  testWidgets('device row keeps its session image when the account thumbnail is missing',
+      (tester) async {
+    const badge = Icon(Icons.computer);
+    final file = File('session.jpg');
+    Future<void> render(Uint8List? thumb, File? session) =>
+        tester.pumpWidget(MaterialApp(home: workspaceDevicePreview(thumb, session, badge)));
+
+    await render(null, file);
+    expect(tester.widget<Image>(find.byType(Image)).image, FileImage(file));
+    final thumb = Uint8List.fromList([1, 2, 3]);
+    await render(thumb, file);
+    expect(tester.widget<Image>(find.byType(Image)).image, MemoryImage(thumb));
+    await render(null, null);
+    expect(find.byIcon(Icons.computer), findsOneWidget);
+  });
+
   testWidgets('mobile account shows the online count and actual expiry',
       (tester) async {
     isMobile = true;
@@ -150,6 +181,58 @@ void main() {
     expect(find.text('Demo iPhone'), findsNothing);
   });
 
+  testWidgets('macOS legacy split is explicit and the workspace PIN blocks access', (tester) async {
+    isMobile = false;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const links = MethodChannel('uni_links/events');
+    const status = MethodChannel('me.aluvien.miaodesk/status-menu');
+    messenger.setMockMethodCallHandler(links, (_) async => null);
+    messenger.setMockMethodCallHandler(status, (_) async => false);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(links, null);
+      messenger.setMockMethodCallHandler(status, null);
+    });
+    _loadFixture();
+    binding.localId = '1234567890';
+    binding.migration = 'conflict';
+    gFFI.serverModel.serverId.text = '1234 567 890';
+    await tester.pumpWidget(MaterialApp(navigatorKey: globalKey,
+        home: const Scaffold(body: DesktopHomePage())));
+    await tester.pumpAndSettle();
+    Future<void> tap(String text) async {
+      await tester.tap(find.text(text).last);
+      await tester.pumpAndSettle();
+    }
+    await tap('Review');
+    expect(find.text('Keep my ID'), findsNothing);
+    await tap('Cancel');
+    expect(binding.choice, isNull);
+    await tap('Review');
+    await tap('New profile');
+    expect(binding.choice, 'separate:1234567890');
+    expect(find.textContaining('Independent profile ready'), findsOneWidget);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tap('Lock main window');
+    expect(find.text('All devices'), findsNothing);
+    await tap('Unlock with PIN');
+    await tester.enterText(find.byType(TextField), 'wrong');
+    await tester.pump();
+    await tap('OK');
+    expect(find.text('Wrong PIN'), findsOneWidget);
+    await tap('Cancel');
+    expect(find.text('Main window locked'), findsOneWidget);
+    await tap('Unlock with PIN');
+    await tester.enterText(find.byType(TextField), 'test-pin');
+    await tester.pump();
+    await tap('OK');
+    expect(find.text('All devices'), findsWidgets);
+    miaoAccount.clear();
+    binding.api.complete('');
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  }, skip: !Platform.isMacOS);
+
   testWidgets('desktop device groups and rows align at narrow and wide scales',
       (tester) async {
     isMobile = false;
@@ -167,6 +250,16 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
 
+    void verifyActions() {
+      if (Platform.isMacOS) {
+        expect(find.byTooltip('Refresh'), findsNothing);
+        expect(find.byKey(const ValueKey('workspace-title-menu')), findsOneWidget);
+      } else {
+        expect(tester.getCenter(find.byTooltip('Refresh')).dy,
+            closeTo(tester.getCenter(find.text('Computers')).dy, 1));
+      }
+    }
+
     for (final (width, scale, pixelRatio) in [
       (940.0, 1.0, 1.0),
       (610.0, 1.7, 2.0)
@@ -177,8 +270,7 @@ void main() {
       await tester.pumpWidget(
           const MaterialApp(home: Scaffold(body: DesktopHomePage())));
       await tester.pumpAndSettle();
-      expect(tester.getCenter(find.byTooltip('Refresh')).dy,
-          closeTo(tester.getCenter(find.text('Computers')).dy, 1));
+      verifyActions();
       expect(find.text('Demo local desktop'), findsOneWidget);
       final local = find.byKey(const ValueKey('own-device'));
       expect(local, findsOneWidget);
@@ -189,7 +281,14 @@ void main() {
       final list =
           tester.getRect(find.byKey(const ValueKey(HomeDestination.devices)));
       final title = tester.getRect(find.text('All devices').last);
-      expect(title.left - list.left, width < 850 ? 18 : 40);
+      expect(title.left - list.left, width < 850 ? 18 : Platform.isMacOS ? 32 : 40);
+      if (Platform.isMacOS && scale > 1) {
+        final close = find.descendant(
+            of: find.byKey(const ValueKey(HomeDestination.devices)),
+            matching: find.byTooltip('Close'));
+        expect(tester.getCenter(close).dy,
+            closeTo(tester.getCenter(find.text('Add device')).dy, 2));
+      }
       final details = find.byTooltip('Details');
       expect(details, findsAtLeastNWidgets(2));
       expect(tester.getRect(details.first).right,
@@ -216,11 +315,10 @@ void main() {
       _loadFixture(withPhone: false, withComputer: computer);
       await tester.pumpAndSettle();
       expect(find.text('Phones and tablets'), findsNothing);
-      expect(find.byTooltip('Refresh'), findsOneWidget);
+      if (!Platform.isMacOS) expect(find.byTooltip('Refresh'), findsOneWidget);
       expect(find.text('Computers'), findsOneWidget);
       if (computer) {
-        expect(tester.getCenter(find.byTooltip('Refresh')).dy,
-            closeTo(tester.getCenter(find.text('Computers')).dy, 1));
+        verifyActions();
       }
     }
     tester.view.devicePixelRatio = 1;
@@ -231,8 +329,26 @@ void main() {
     expect(find.text('Computers'), findsOneWidget);
     expect(find.text('Phones and tablets'), findsOneWidget);
 
-    expect(tester.getCenter(find.byTooltip('Refresh')).dy,
-        closeTo(tester.getCenter(find.text('Computers')).dy, 1));
+    verifyActions();
+    if (Platform.isMacOS) {
+      await tester.tap(find.byKey(const ValueKey('workspace-title-menu')));
+      await tester.pumpAndSettle();
+      expect(find.text('Manage devices'), findsOneWidget);
+      expect(find.text('Refresh'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('device-sidebar-700003')));
+      await tester.pumpAndSettle();
+      expect(find.text('Offline'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('device-actions')));
+      await tester.pumpAndSettle();
+      expect(find.text('Rename'), findsOneWidget);
+      expect(find.text('Remove device'), findsOneWidget);
+      await tester.tapAt(const Offset(10, 10));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('All devices').first);
+      await tester.pumpAndSettle();
+    }
     await tester.tap(find.byTooltip('Account'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));

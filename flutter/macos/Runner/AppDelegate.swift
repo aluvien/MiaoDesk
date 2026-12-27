@@ -3,6 +3,7 @@ import FlutterMacOS
 
 @main
 class AppDelegate: FlutterAppDelegate {
+    @IBOutlet weak var settingsMenuItem: NSMenuItem!
     private var statusItem: NSStatusItem?
     private var statusChannel: FlutterMethodChannel?
     var launched = false;
@@ -31,7 +32,12 @@ class AppDelegate: FlutterAppDelegate {
                 result(FlutterMethodNotImplemented)
                 return
             }
-            result(self?.installStatusMenu(labels) ?? false)
+            let installed = self?.installStatusMenu(labels) ?? false
+            if installed {
+                self?.settingsMenuItem.target = self
+                self?.settingsMenuItem.action = #selector(AppDelegate.showSettings)
+            }
+            result(installed)
         }
     }
 
@@ -62,6 +68,11 @@ class AppDelegate: FlutterAppDelegate {
 
     @objc private func showMainWindow() {
         statusChannel?.invokeMethod("show", arguments: nil)
+    }
+
+    @objc private func showSettings() {
+        NSApp.activate(ignoringOtherApps: true)
+        statusChannel?.invokeMethod("settings", arguments: nil)
     }
 
     @objc private func showSecurity() {

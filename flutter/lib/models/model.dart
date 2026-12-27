@@ -348,7 +348,12 @@ class FfiModel with ChangeNotifier {
   StreamEventHandler startEventListener(SessionID sessionId, String peerId) {
     final desktopWallpaper = !isWeb && isDesktop && desktopType == DesktopType.remote;
     Future<Map?> wallpaperScope() async {
-      if (!desktopWallpaper) return miaoAccount.sessionWallpaperScope(peerId);
+      if (!desktopWallpaper) {
+        if (isMobile && !isWeb) {
+          return miaoAccount.verifiedSessionWallpaperScope(peerId);
+        }
+        return miaoAccount.sessionWallpaperScope(peerId);
+      }
       try {
         final scope = await DesktopMultiWindow.invokeMethod(0, 'miaoWallpaperScope', peerId);
         return scope is Map ? scope : null;

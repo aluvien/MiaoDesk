@@ -51,6 +51,171 @@ class Accounts(unittest.TestCase):
                          uuid='install'+device, id=device,
                          deviceInfo={'os': 'ios', 'name': '手机'})['access_token']
 
+    def instance_login(self, instance_id, route, name, **options):
+        return self.post('login', username='alice', password=self.password,
+                         uuid='shared-machine', id=route, instance_id=instance_id,
+                         deviceInfo={'name': name, 'os': 'macOS'}, **options)['access_token']
+
+    def test_instances_keep_independent_routes_previews_and_status(self):
+        a, b = 'a' * 32, 'b' * 32
+        first = self.instance_login(a, '123456789', 'A', controllable=True)
+        second = self.instance_login(b, '1234567890', 'B', controllable=False)
+        viewer = self.login('alice', '30')
+        def rows():
+            result = self.post(token=viewer, previews=True, include_saved=True)
+            return {d['system_name']: d for d in result['devices']}
+        self.post(token=first, instance_id=a, wallpaper='/9j/4P/Z', deviceInfo={'cpu': 'CPU A'})
+        self.post(token=second, instance_id=b, wallpaper='/9j/4f/Z', deviceInfo={'cpu': 'CPU B'})
+        initial = rows()
+        self.assertNotEqual(initial['A']['device_key'], initial['B']['device_key'])
+        self.assertEqual(initial['A']['wallpaper'], '/9j/4P/Z')
+        self.assertFalse(initial['B']['online'])
+        self.assertNotIn('wallpaper', initial['B'])
+        self.post(token=viewer, op='rename_device', device_key=initial['A']['device_key'], custom_name='甲')
+        for active in (b, a, b):
+            for token, instance in ((first, a), (second, b)):
+                self.post(token=token, instance_id=instance, controllable=instance == active)
+                self.post(token=token, instance_id=instance)
+            current = rows()
+            for label, instance, route, preview in [('A', a, '123456789', '/9j/4P/Z'),
+                                                   ('B', b, '1234567890', '/9j/4f/Z')]:
+                row = current[label]
+                self.assertEqual((row['device_key'], row['id'], row['cpu'], row['online']),
+                                 (initial[label]['device_key'], route, 'CPU ' + label, instance == active))
+                self.assertEqual(row.get('wallpaper'), preview if instance == active else None)
+            self.assertEqual((current['A']['custom_name'], current['B']['custom_name']), ('甲', ''))
+        with closing(app.database()) as db:
+            now = int(time.time())
+            self.assertEqual(app.operations.accounts(db, now, 'alice')[0]['online_count'], 2)
+            self.assertEqual({r['id'] for r in app.operations.current_devices(db, now) if r['online']},
+                             {'30', '1234567890'})
+        self.post(token=viewer, op='remove_device', device_key=initial['A']['device_key'])
+        self.post(token=first, instance_id=a, status=401)
+        self.assertEqual(rows()['B']['wallpaper'], '/9j/4f/Z')
+
+    def test_duplicate_routes_and_route_changes_do_not_redirect_existing_sessions(self):
+        a, b = 'a' * 32, 'b' * 32
+        first = self.instance_login(a, '10', 'A', controllable=True)
+        second = self.instance_login(b, '10', 'B', controllable=True)
+        for token, instance in ((first, a), (second, b)):
+            self.post(token=token, instance_id=instance, wallpaper='/9j/4P/Z')
+        for saved in (True, False):
+            rows = self.post(token=first, instance_id=a, include_saved=saved, previews=True)['devices']
+            self.assertEqual(len(rows), 2)
+            self.assertTrue(all(d['route_conflict'] and not d['online'] and 'wallpaper' not in d for d in rows))
+        result = self.post(token=first, instance_id=a, include_saved=True)
+        key = result['current_device_key']
+        self.post('logout', second)
+        self.assertTrue(all(d['route_conflict'] for d in self.post(
+            token=first, instance_id=a, include_saved=True)['devices']))
+        result = self.post(token=first, instance_id=a, device_id='11', include_saved=True,
+                           op='put', id='42', revision=0)
+        self.assertEqual((result['current_device_id'], result['current_device_key']), ('11', key))
+        self.assertEqual(result['favorites'][0]['id'], '42')
+        self.assertEqual({d['id']: d['online'] for d in result['devices']}, {'10': False, '11': True})
+        replacement = self.instance_login(a, '12', 'A')
+        self.post(token=first, instance_id=a, device_id='10', status=401)
+        self.post(token=replacement, instance_id=b, status=401)
+        self.post(token=replacement, status=401)
+        self.post('currentUser', replacement, uuid='shared-machine', id='13', instance_id=a, controllable=True)
+        result = self.post(token=replacement, instance_id=a, include_saved=True)
+        self.assertEqual((result['current_device_id'], result['current_device_key']), ('13', key))
+        self.assertTrue(next(d for d in result['devices'] if d['id'] == '13')['online'])
+
+    def test_legacy_claim_requires_matching_live_token_uuid_and_route(self):
+        a, b = 'a' * 32, 'b' * 32
+        legacy = self.login('alice', '10')
+        old = self.post(token=legacy, include_saved=True, wallpaper='/9j/4P/Z',
+                        deviceInfo={'cpu': 'Mac'})['current_device_key']
+        self.post(token=legacy, op='rename_device', device_key=old, custom_name='旧名')
+        for fields in ({'uuid': 'other', 'device_id': '10'}, {'uuid': 'install10', 'device_id': '20'},
+                       {'uuid': 'install10'}, {'device_id': '10'}):
+            self.post(token=legacy, instance_id=a, status=401, **fields)
+        with closing(app.database()) as db, db:
+            db.execute('ALTER TABLE sessions DROP COLUMN uuid_hash')
+            db.execute('ALTER TABLE sessions DROP COLUMN controllable')
+            app.init(db)
+            app.init(db)
+        for _ in range(2):
+            result = self.post(token=legacy, instance_id=a, uuid='install10', device_id='10',
+                               controllable=True, include_saved=True, previews=True)
+            self.assertEqual(result['current_device_key'], old)
+            self.assertEqual(len(result['devices']), 1)
+            row = result['devices'][0]
+            self.assertEqual((row['custom_name'], row['cpu'], row['wallpaper']), ('旧名', 'Mac', '/9j/4P/Z'))
+        self.post(token=legacy, instance_id=b, uuid='install10', device_id='10', status=401)
+        self.post(token=legacy, uuid='install10', status=401)
+        with closing(app.database()) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+
+    def test_legacy_claim_keeps_unique_route_on_shared_hardware(self):
+        sibling = self.login('alice', '10')
+        current = self.post('login', username='alice', password=self.password, uuid='install10',
+                            id='20', deviceInfo={'os': 'macos', 'name': 'Mac'})['access_token']
+        key = self.post(token=current, include_saved=True)['current_device_key']
+        self.post('currentUser', current, uuid='install10', id='20', instance_id='a' * 32)
+        other = self.post(token=sibling, include_saved=True)
+        self.assertNotEqual(other['current_device_key'], key)
+        result = self.post(token=current, instance_id='a' * 32, include_saved=True)
+        self.assertEqual(result['current_device_key'], key)
+        self.assertEqual({row['id']: row['route_conflict'] for row in result['devices']},
+                         {'10': False, '20': False})
+
+    def test_legacy_claim_cannot_inherit_shared_machine_details(self):
+        old = self.login('alice', '10')
+        self.post(token=old, deviceInfo={'cpu': 'Original'})
+        current = self.post('login', username='alice', password=self.password,
+                            uuid='install10', id='20')['access_token']
+        self.post('currentUser', current, uuid='install10', id='20', instance_id='a' * 32, status=401)
+
+    def test_ambiguous_legacy_devices_require_reauthentication_and_explicit_removal(self):
+        first, second = self.login('alice', '10'), self.login('alice', '10')
+        old = self.post(token=first, include_saved=True)['current_device_key']
+        self.post(token=first, op='rename_device', device_key=old, custom_name='旧名')
+        for token, instance in ((first, 'a' * 32), (second, 'b' * 32)):
+            self.post('currentUser', token, instance_id=instance, uuid='install10', id='10', status=401)
+        instance = 'b' * 32
+        new = self.post('login', username='alice', password=self.password, uuid='install10',
+                        id='10', instance_id=instance, controllable=True)['access_token']
+        result = self.post(token=new, instance_id=instance, include_saved=True)
+        self.assertNotEqual(result['current_device_key'], old)
+        rows = {d['device_key']: d for d in result['devices']}
+        self.assertEqual(rows[old]['custom_name'], '旧名')
+        self.assertEqual(rows[result['current_device_key']]['custom_name'], '')
+        self.assertTrue(all(d['route_conflict'] and not d['online'] for d in rows.values()))
+        result = self.post(token=new, instance_id=instance, include_saved=True,
+                           op='remove_device', device_key=old)
+        self.assertEqual(len(result['devices']), 1)
+        self.assertTrue(result['devices'][0]['online'])
+        for token in (first, second):
+            self.post(token=token, status=401)
+
+    def test_default_name_fallback_and_manual_name(self):
+        instance = 'a' * 32
+        token = self.instance_login(instance, '1234567890', '127.0.0.1:1234')
+        def rename(**info):
+            return self.post(token=token, instance_id=instance, deviceInfo=info,
+                             include_saved=True)['devices'][0]
+        for value in ('', ' \t ', '10.1.2.3', '192.168.1.1:8080', '::1', '2001:db8::1',
+                      '[fe80::1%en0]:1234', 'localhost', 'LOCALHOST.local:80', 'mac.local:21118',
+                      ':21118', '21118'):
+            row = rename(name=value)
+            self.assertEqual((row['name'], row['system_name']), ('1234567890', '1234567890'))
+        row = rename(name='192.168.0.1', system_name='我的  Mac Pro')
+        self.assertEqual(row['system_name'], '我的  Mac Pro')
+        key = row['device_key']
+        self.post(token=token, instance_id=instance, op='rename_device',
+                  device_key=key, custom_name='127.0.0.1:21118')
+        row = rename(name='New Name')
+        self.assertEqual((row['custom_name'], row['system_name']), ('127.0.0.1:21118', 'New Name'))
+        row = self.post(token=token, instance_id=instance, op='rename_device', device_key=key,
+                        custom_name='', include_saved=True)['devices'][0]
+        self.assertEqual((row['custom_name'], row['system_name']), ('', 'New Name'))
+        for invalid in ('', 'a' * 31, 'A' * 32, 'g' * 32, None):
+            self.post(token=token, instance_id=invalid, status=400)
+        self.post(token=token, instance_id=instance, controllable=1, status=400)
+
     def test_wallpaper_is_by_session_and_only_online(self):
         a = self.login('alice', '10')
         b = self.login('alice', '20')
@@ -75,6 +240,56 @@ class Accounts(unittest.TestCase):
         self.assertNotIn('10', devices(b))
         with closing(app.database()) as db:
             self.assertEqual(db.execute('select count(*) from wallpapers').fetchone()[0], 0)
+
+    def test_offline_preview_requires_explicit_opt_in_and_unique_legacy_session(self):
+        host, other = self.login('alice', '10'), self.login('bob', '30')
+        viewer = self.instance_login('a' * 32, '90', 'Viewer')
+        self.post(token=host, wallpaper='/9j/4P/Z')
+        query = dict(token=viewer, instance_id='a' * 32, include_saved=True, previews=True)
+        with patch('app.time.time', return_value=time.time() + 181):
+            row = next(d for d in self.post(**query)['devices'] if d['id'] == '10')
+            self.assertTrue({'wallpaper', 'offline_wallpaper'}.isdisjoint(row))
+            rows = self.post(**query, offline_previews=True)['devices']
+            row = next(d for d in rows if d['id'] == '10')
+            self.assertEqual((row['online'], row['offline_wallpaper']), (False, '/9j/4P/Z'))
+            self.assertNotIn('wallpaper', row)
+            rows = self.post(token=other, owner='alice', include_saved=True, previews=True,
+                             offline_previews=True)['devices']
+            self.assertNotIn('10', [d['id'] for d in rows])
+
+    def test_offline_preview_isolates_instances_and_rejects_ambiguous_legacy_sessions(self):
+        self.login('alice', '10')
+        self.post(token=self.login('alice', '10'), wallpaper='/9j/4P/Z')
+        mixed = self.post('login', username='alice', password=self.password,
+                          uuid='shared-machine', id='11')['access_token']
+        self.post(token=mixed, wallpaper='/9j/4P/Z')
+        for key, route, jpeg in [('b' * 32, '20', '/9j/4P/Z'), ('c' * 32, '21', '/9j/4f/Z')]:
+            host = self.instance_login(key, route, 'Mac', controllable=True)
+            self.post(token=host, instance_id=key, wallpaper=jpeg)
+        with patch('app.time.time', return_value=time.time() + 181):
+            rows = self.post(token=self.login('alice', '90'), include_saved=True, previews=True,
+                             offline_previews=True)['devices']
+        devices = {d['id']: d for d in rows}
+        for route in ('10', '11'):
+            self.assertIsNone(devices[route]['wallpaper'])
+            self.assertNotIn('offline_wallpaper', devices[route])
+        self.assertEqual(devices['20']['offline_wallpaper'], '/9j/4P/Z')
+        self.assertEqual(devices['21']['offline_wallpaper'], '/9j/4f/Z')
+
+    def test_offline_preview_excludes_expired_signed_out_and_inactive_hosts(self):
+        now = int(time.time())
+        with patch('app.time.time', return_value=now) as clock:
+            self.post(token=self.login('alice', '10'), wallpaper='/9j/4P/Z')
+            clock.return_value = now + 2592000 - 181
+            self.post(token=self.login('alice', '20'), wallpaper='/9j/4P/Z', controllable=False)
+            host = self.login('alice', '30')
+            self.post(token=host, wallpaper='/9j/4P/Z')
+            self.post('logout', host)
+            clock.return_value = now + 2592000
+            rows = self.post(token=self.login('alice', '90'), include_saved=True, previews=True,
+                             offline_previews=True)['devices']
+            self.assertEqual({d['id'] for d in rows if d.get('wallpaper', True) is None}, {'10', '20', '30'})
+            self.assertFalse(any('offline_wallpaper' in d for d in rows))
 
     def test_saved_devices_survive_logout_and_expiry_until_removed(self):
         a, b = self.login('alice', '10'), self.login('alice', '20')

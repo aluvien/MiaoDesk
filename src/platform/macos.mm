@@ -26,9 +26,14 @@ extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity, bo
         if (NSThread.isMainThread) lookup();
         else dispatch_sync(dispatch_get_main_queue(), lookup);
         if (!url) return 0;
+        const bool scoped = [url startAccessingSecurityScopedResource];
         CGImageSourceRef source = CGImageSourceCreateWithURL((CFURLRef)url, nullptr);
-        [url release];
-        if (!source) return 0;
+        if (!source) {
+            if (scoped) [url stopAccessingSecurityScopedResource];
+            [url release];
+            return 0;
+        }
+        const size_t index = CGImageSourceGetPrimaryImageIndex(source);
         size_t size = 0;
         for (NSNumber *maxEdge in (hd ? @[@1600, @1280, @960, @640, @480] : @[@960, @640, @480])) {
             NSDictionary *options = @{
@@ -36,7 +41,7 @@ extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity, bo
                 (NSString *)kCGImageSourceCreateThumbnailWithTransform: @YES,
                 (NSString *)kCGImageSourceThumbnailMaxPixelSize: maxEdge
             };
-            CGImageRef picture = CGImageSourceCreateThumbnailAtIndex(source, 0, (CFDictionaryRef)options);
+            CGImageRef picture = CGImageSourceCreateThumbnailAtIndex(source, index, (CFDictionaryRef)options);
             if (!picture) break;
             NSMutableData *jpeg = [NSMutableData data];
             CGImageDestinationRef dest = CGImageDestinationCreateWithData(
@@ -51,11 +56,22 @@ extern "C" size_t DesktopWallpaperThumbnail(uint8_t *buffer, size_t capacity, bo
             CGImageRelease(picture);
             if (!success) break;
             if (jpeg.length > capacity) continue;
+            __block bool isCurrent = false;
+            void (^verify)(void) = ^{
+                NSScreen *screen = NSScreen.screens.firstObject;
+                NSURL *current = screen ? [NSWorkspace.sharedWorkspace desktopImageURLForScreen:screen] : nil;
+                isCurrent = [url isEqual:current];
+            };
+            if (NSThread.isMainThread) verify();
+            else dispatch_sync(dispatch_get_main_queue(), verify);
+            if (!isCurrent) break;
             [jpeg getBytes:buffer length:jpeg.length];
             size = jpeg.length;
             break;
         }
         CFRelease(source);
+        if (scoped) [url stopAccessingSecurityScopedResource];
+        [url release];
         return size;
     }
 }

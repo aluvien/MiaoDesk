@@ -1416,12 +1416,104 @@ pub fn get_fingerprint() -> String {
     return ipc::get_fingerprint();
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn login_device_name() -> String {
+    #[cfg(target_os = "macos")]
+    let name = {
+        use core_foundation::{
+            base::TCFType,
+            string::{CFString, CFStringRef},
+        };
+        use std::ffi::c_void;
+
+        #[link(name = "SystemConfiguration", kind = "framework")]
+        extern "C" {
+            fn SCDynamicStoreCopyComputerName(
+                store: *const c_void,
+                encoding: *mut u32,
+            ) -> CFStringRef;
+        }
+        let name =
+            unsafe { SCDynamicStoreCopyComputerName(std::ptr::null(), std::ptr::null_mut()) };
+        if name.is_null() {
+            log::warn!("Failed to read system computer name");
+            String::new()
+        } else {
+            unsafe { CFString::wrap_under_create_rule(name) }.to_string()
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let name = match hbb_common::whoami::fallible::hostname() {
+        Ok(name) => name,
+        Err(err) => {
+            log::warn!("Failed to read system computer name: {}", err);
+            String::new()
+        }
+    };
+    if valid_login_device_name(&name) {
+        name
+    } else {
+        String::new()
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn valid_login_device_name(name: &str) -> bool {
+    use std::net::{IpAddr, SocketAddr};
+
+    let name = name.trim();
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("localhost")
+        || name.parse::<IpAddr>().is_ok()
+        || name.parse::<SocketAddr>().is_ok()
+    {
+        return false;
+    }
+    if name
+        .rsplit_once(':')
+        .is_some_and(|(_, port)| !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return false;
+    }
+    let host = name.trim_start_matches('[').trim_end_matches(']');
+    let ip = host.split_once('%').map_or(host, |(ip, _)| ip);
+    ip.parse::<IpAddr>().is_err()
+}
+
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
+mod login_device_name_tests {
+    #[test]
+    fn filters_invalid_default_names() {
+        for name in [
+            "",
+            "  ",
+            "LOCALHOST",
+            "localhost:21118",
+            "example.test:21118",
+            "127.0.0.1",
+            "127.0.0.1:21118",
+            "::1",
+            "[::1]:21118",
+            "fe80::1%en0",
+            "[fe80::1%en0]:21118",
+        ] {
+            assert!(!super::valid_login_device_name(name), "{name}");
+        }
+        for name in [" 小明的 MacBook Pro ", "Office-PC", "电脑 2"] {
+            assert!(super::valid_login_device_name(name), "{name}");
+        }
+    }
+}
+
 #[inline]
 pub fn get_login_device_info() -> LoginDeviceInfo {
     LoginDeviceInfo {
         // std::env::consts::OS is better than whoami::platform() here.
         os: std::env::consts::OS.to_owned(),
         r#type: "client".to_owned(),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        name: login_device_name(),
+        #[cfg(any(target_os = "android", target_os = "ios"))]
         name: crate::common::hostname(),
     }
 }
@@ -1602,7 +1694,19 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
         return INVALID_FORMAT;
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(target_os = "macos")]
+    let (bound_user, uuid, rendezvous_servers) = if crate::platform::is_root() {
+        match crate::ipc::user_registration(&old_id).await {
+            Ok((conn, uuid, servers)) => (Some(conn), Bytes::from(uuid), servers),
+            Err(_) => return UNKNOWN_ERROR,
+        }
+    } else {
+        let Ok(uuid) = crate::platform::macos::registration_uuid() else {
+            return UNKNOWN_ERROR;
+        };
+        (None, Bytes::from(uuid), crate::ipc::get_rendezvous_servers(1_000).await)
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     let uuid = Bytes::from(
         hbb_common::machine_uid::get()
             .unwrap_or("".to_owned())
@@ -1617,7 +1721,7 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
         return UNKNOWN_ERROR;
     }
 
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    #[cfg(not(any(target_os = "android", target_os = "ios", target_os = "macos")))]
     let rendezvous_servers = crate::ipc::get_rendezvous_servers(1_000).await;
     #[cfg(any(target_os = "android", target_os = "ios"))]
     let rendezvous_servers = Config::get_rendezvous_servers();
@@ -1639,6 +1743,13 @@ pub async fn change_id_shared_(id: String, old_id: String) -> &'static str {
     join_all(futs).await;
     let err = *err.lock().unwrap();
     if err.is_empty() {
+        #[cfg(target_os = "macos")]
+        if let Some(conn) = bound_user {
+            if crate::ipc::commit_user_id(conn, &old_id, &uuid, &id).await.is_err() {
+                return UNKNOWN_ERROR;
+            }
+            return "";
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         crate::ipc::set_config_async("id", id.to_owned()).await.ok();
         #[cfg(any(target_os = "android", target_os = "ios"))]

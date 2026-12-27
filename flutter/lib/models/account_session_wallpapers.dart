@@ -38,10 +38,10 @@ class AccountSessionWallpapers {
     return _pending;
   }
 
-  Future<void> retain(Iterable<String> keys) {
+  Future<void> retain(Iterable<String> keys, {Set<String> invalidated = const {}}) {
     if (!_active) return Future.value();
     _allowed = keys.where(_validKey.hasMatch).toSet();
-    _files.removeWhere((key, _) => !_allowed.contains(key));
+    _files.removeWhere((key, _) => !_allowed.contains(key) || invalidated.contains(key));
     return _enqueue(() async {
       if (!_active) return;
       final directory = await _root();
@@ -51,7 +51,11 @@ class AccountSessionWallpapers {
         if (item is! File) continue;
         final name = item.uri.pathSegments.last;
         final key = name.endsWith('.jpg') ? name.substring(0, name.length - 4) : '';
-        if (!_allowed.contains(key)) {
+        if (!_allowed.contains(key) || invalidated.contains(key)) {
+          if (invalidated.contains(key)) {
+            _files.remove(key);
+            await FileImage(item).evict();
+          }
           await item.delete();
         } else {
           _files[key] = item;

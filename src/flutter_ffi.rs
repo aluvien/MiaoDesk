@@ -1014,6 +1014,10 @@ pub fn main_get_http_status(url: String) -> Option<String> {
 }
 
 pub fn main_get_option(key: String) -> String {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    if key == "miaodesk-account-instance" {
+        return crate::miao_instance::account_identity();
+    }
     get_option(key)
 }
 
@@ -1240,6 +1244,10 @@ pub fn main_http_request(url: String, method: String, body: Option<String>, head
 }
 
 pub fn main_get_local_option(key: String) -> SyncReturn<String> {
+    #[cfg(target_os = "macos")]
+    if key == "miaodesk-legacy-owner" {
+        return SyncReturn(crate::platform::legacy_owner_status().to_owned());
+    }
     SyncReturn(get_local_option(key))
 }
 
@@ -1281,6 +1289,17 @@ pub fn main_set_env(key: String, value: Option<String>) -> SyncReturn<()> {
 }
 
 pub fn main_set_local_option(key: String, value: String) {
+    #[cfg(target_os = "macos")]
+    if key == "miaodesk-legacy-owner" {
+        if hbb_common::tokio::runtime::Handle::try_current().is_err() {
+            hbb_common::allow_err!(crate::ipc::confirm_legacy_owner(value));
+        }
+        return;
+    }
+    #[cfg(target_os = "macos")]
+    if key == "miaodesk-route-conflict" {
+        return crate::miao_instance::update_route(&value);
+    }
     let is_texture_render_key = key.eq(keys::OPTION_TEXTURE_RENDER);
     let is_d3d_render_key = key.eq(keys::OPTION_ALLOW_D3D_RENDER);
     set_local_option(key, value.clone());

@@ -9,27 +9,41 @@ List<Peer> accountPeers(AccountDirectory? data, String owner, String local,
     {bool favorites = false}) {
   if (data == null || owner.isEmpty || data.owner != owner) return [];
   final seen = {local, ''};
-  final devices = {for (final d in data.devices) d['id']: d};
   return [
     for (final row in favorites ? data.favorites : data.devices)
       if (row['id'] is String && seen.add(row['id']))
-        _accountPeer(row, devices[row['id']]),
+        Peer.fromJson(_accountPeerJson(row, data.deviceFor(row['id']))),
   ];
 }
 
-List<Peer> savedAccountPeers(
+class SavedAccountPeer extends Peer {
+  SavedAccountPeer(Map<String, dynamic> row)
+      : deviceKey = row['device_key'] is String && row['device_key'] != ''
+            ? row['device_key'] as String
+            : null,
+        routeConflict = row['route_conflict'] == true,
+        super.fromJson(_accountPeerJson(row, row)) {
+    online = !routeConflict && row['online'] == true;
+  }
+
+  final String? deviceKey;
+  final bool routeConflict;
+}
+
+List<SavedAccountPeer> savedAccountPeers(
     AccountDirectory? data, String owner, String local) {
   return [
     for (final device in data?.savedDevices(owner, local) ?? const [])
-      _accountPeer(device, device)..online = device['online'] == true,
+      SavedAccountPeer(device),
   ];
 }
 
 bool isMobileAccountPeer(Peer peer) =>
     const [kPeerPlatformAndroid, 'iOS', 'iPadOS'].contains(peer.platform);
 
-Peer _accountPeer(Map<String, dynamic> row, Map<String, dynamic>? device) =>
-    Peer.fromJson({
+Map<String, dynamic> _accountPeerJson(
+        Map<String, dynamic> row, Map<String, dynamic>? device) =>
+    {
       'id': row['id'],
       'hostname': device == null ? null : AccountDirectory.deviceName(device),
       'alias': row['alias'],
@@ -42,7 +56,7 @@ Peer _accountPeer(Map<String, dynamic> row, Map<String, dynamic>? device) =>
         'linux' => kPeerPlatformLinux,
         _ => '',
       },
-    });
+    };
 
 List<Peer> partnerHistory(Iterable<Peer> recent, String local) {
   final seen = {local, ''};

@@ -1,18 +1,21 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
-import '../../common.dart' show translate, showToast;
+import '../../common.dart' show translate, showToast, isMacOS, isMobile;
 import '../../common/widgets/saved_devices.dart';
 import '../../models/miao_account.dart';
+import '../../desktop/pages/desktop_home_page.dart' show canUseWorkspaceSensitiveAction;
+import '../../desktop/widgets/miaodesk_dialog.dart';
 import 'ios_workspace_style.dart';
 
 /// Bind a page to one account and one installation, not just a reusable peer ID.
 class SavedDeviceRef {
-  SavedDeviceRef(this.id, {this.local = false})
+  SavedDeviceRef(this.id, {this.local = false, String? deviceKey})
       : _generation = miaoAccount.generation,
-        _key = _findRow(id, local)?['device_key'];
+        _key = deviceKey ?? _findRow(id, local)?['device_key'];
 
-  static Map<String, dynamic>? _findRow(String id, bool local) {
-    if (!local) return savedDevice(id);
+  static Map<String, dynamic>? _findRow(String id, bool local, [String? key]) {
+    if (!local) return savedDevice(id, deviceKey: key);
     final directory = miaoAccount.directoryFor(miaoAccount.inboxOwner);
     return directory?.devices
         .where((row) => directory.isCurrentDevice(row, id)).firstOrNull;
@@ -27,13 +30,119 @@ class SavedDeviceRef {
     if (_generation != miaoAccount.generation || miaoAccount.failed) {
       return null;
     }
-    final device = _findRow(id, local);
+    final device = _findRow(id, local, deviceKey);
     return device?['device_key'] == _key ? device : null;
   }
 
-  bool get hasKey {
+  String? get deviceKey {
     final key = _key;
-    return key is String && key.isNotEmpty;
+    return key is String && key.isNotEmpty ? key : null;
+  }
+
+  bool get hasKey => deviceKey != null;
+  bool get routeConflict => current?['route_conflict'] == true;
+  bool get canConnect {
+    final row = current;
+    return row?['online'] == true && row?['route_conflict'] != true;
+  }
+}
+
+
+/// Opens the desktop rename flow for the same account and device installation.
+Future<void> showMacDeviceRename(BuildContext context, SavedDeviceRef ref) async {
+  final row = ref.current;
+  final key = ref.deviceKey;
+  if (row == null || key == null || miaoAccount.busy) return;
+  final generation = miaoAccount.generation;
+  final result = await showMiaoDesktopDialog<String>(context,
+      builder: (_) => MacDeviceRenameDialog(
+          initialName: AccountDirectory.deviceName(row),
+          canReset: (row['custom_name'] as String?)?.trim().isNotEmpty == true));
+  if (!context.mounted || result == null || generation != miaoAccount.generation ||
+      ref.current == null || ref.deviceKey != key) return;
+  if (!await canUseWorkspaceSensitiveAction()) return;
+  if (!context.mounted || generation != miaoAccount.generation ||
+      ref.current == null || ref.deviceKey != key || miaoAccount.busy) return;
+  if (!await miaoAccount.renameDevice(key, result) && context.mounted &&
+      generation == miaoAccount.generation) {
+    showToast(translate('Operation failed'));
+  }
+}
+
+class MacDeviceRenameDialog extends StatefulWidget {
+  const MacDeviceRenameDialog({super.key, required this.initialName, this.canReset = false});
+  final String initialName;
+  final bool canReset;
+
+  @override
+  State<MacDeviceRenameDialog> createState() => _MacDeviceRenameDialogState();
+}
+
+class _MacDeviceRenameDialogState extends State<MacDeviceRenameDialog> {
+  late final _name = TextEditingController(text: widget.initialName);
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final count = _name.text.characters.length;
+    final value = _name.text.trim();
+    final canSave = value.isNotEmpty && count <= 40 && value != widget.initialName.trim();
+    return MiaoDesktopDialog(
+      title: zh ? '修改设备名称' : 'Rename device',
+      content: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        TextField(
+          controller: _name,
+          autofocus: true,
+          inputFormatters: [TextInputFormatter.withFunction((oldValue, newValue) {
+            final next = newValue.text.characters.length;
+            final previous = oldValue.text.characters.length;
+            return next <= 40 || (previous > 40 && next <= previous)
+                ? newValue : oldValue;
+          })],
+          onChanged: (_) => setState(() {}),
+          onSubmitted: (_) {
+            if (canSave) Navigator.pop(context, value);
+          },
+          style: const TextStyle(fontSize: 13),
+          decoration: InputDecoration(
+            isDense: true,
+            contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
+            suffixIconConstraints: const BoxConstraints.tightFor(width: 28, height: 28),
+            suffixIcon: _name.text.isEmpty ? null : ExcludeFocus(
+              child: IconButton(
+                padding: EdgeInsets.zero,
+                tooltip: translate('Clear'),
+                icon: const Icon(Icons.cancel, size: 15, color: Colors.black45),
+                onPressed: () => setState(_name.clear),
+              )),
+          ),
+        ),
+        const SizedBox(height: 4),
+        Row(children: [
+          Expanded(child: Text(count > 40
+              ? (zh ? '原名称超过 40 个字符，请缩短后保存' : 'Existing name exceeds 40 characters; shorten it to save')
+              : (zh ? '最多可输入 40 个字符' : 'Maximum 40 characters'),
+              style: const TextStyle(fontSize: 11))),
+          Text('$count/40', style: const TextStyle(fontSize: 11)),
+        ]),
+      ]),
+      actions: [
+        if (widget.canReset)
+          MiaoDesktopDialogButton(label: zh ? '恢复系统名称' : 'Use system name',
+              onPressed: () => Navigator.pop(context, '')),
+        MiaoDesktopDialogButton(label: translate('Cancel'),
+            onPressed: () => Navigator.pop(context)),
+        MiaoDesktopDialogButton(label: zh ? '保存更改' : 'Save changes', primary: true,
+            onPressed: canSave ? () => Navigator.pop(context, value) : null),
+      ],
+    );
   }
 }
 
@@ -114,6 +223,9 @@ class DeviceInformation extends StatelessWidget {
             [
               (zh ? '名称' : 'Name', row == null
                   ? value(sessionName) ?? unknown : AccountDirectory.deviceName(row)),
+              if (isMacOS && row != null && !device.local)
+                (zh ? '状态' : 'Status', devicePresence(context, device.id,
+                    row['online'] == true, deviceKey: device.deviceKey)),
             ],
             [
               (zh ? '处理器' : 'Processor', field('cpu') ?? unknown),
@@ -190,6 +302,10 @@ class DeviceInformation extends StatelessWidget {
   }
 
   Future<void> _rename(BuildContext context, Map<String, dynamic> row, bool zh) async {
+    if (isMacOS && !isMobile) {
+      await showMacDeviceRename(context, device);
+      return;
+    }
     final key = row['device_key'];
     if (key is! String || key.isEmpty) return;
     var name = AccountDirectory.deviceName(row);

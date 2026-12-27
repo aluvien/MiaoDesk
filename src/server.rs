@@ -93,9 +93,9 @@ pub struct ConnectionMeta {
     pub is_kcp: bool,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 const CONFIG_SYNC_INTERVAL_SECS: f32 = 0.3;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 // 3s is enough for at least one initial sync attempt:
 // 0.3s backoff + up to 1s connect timeout + up to 1s response timeout.
 const CONFIG_SYNC_INITIAL_WAIT_SECS: u64 = 3;
@@ -113,6 +113,8 @@ lazy_static::lazy_static! {
 }
 
 pub struct Server {
+    #[cfg(target_os = "macos")]
+    pub(crate) console: Option<crate::platform::ConsoleSession>,
     connections: ConnMap,
     services: HashMap<String, Box<dyn Service>>,
     id_count: i32,
@@ -124,6 +126,8 @@ pub type ServerPtrWeak = Weak<RwLock<Server>>;
 #[cfg(test)]
 pub fn new_for_test() -> ServerPtr {
     Arc::new(RwLock::new(Server {
+        #[cfg(target_os = "macos")]
+        console: None,
         connections: HashMap::new(),
         services: HashMap::new(),
         id_count: 1000,
@@ -132,6 +136,8 @@ pub fn new_for_test() -> ServerPtr {
 
 pub fn new() -> ServerPtr {
     let mut server = Server {
+        #[cfg(target_os = "macos")]
+        console: None,
         connections: HashMap::new(),
         services: HashMap::new(),
         id_count: hbb_common::rand::random::<i32>() % 1000 + 1000, // ensure positive
@@ -218,6 +224,15 @@ pub async fn create_tcp_connection(
     secure: bool,
     meta: ConnectionMeta,
 ) -> ResultType<()> {
+    #[cfg(target_os = "macos")]
+    let console = server.read().unwrap().console.clone();
+    #[cfg(target_os = "macos")]
+    match &console {
+        Some(session) if session.active() => {}
+        #[cfg(test)]
+        None => {}
+        _ => bail!("Inactive macOS console"),
+    }
     let mut stream = stream;
     // The address the connection layer keys on, whitelist and admission alike.
     let addr = hbb_common::try_into_v4(addr);
@@ -230,6 +245,9 @@ pub async fn create_tcp_connection(
     // Before the handshake, so its read is bounded too; lifted again at authorization.
     stream.set_max_packet_length(MAX_UNAUTHORIZED_MESSAGE);
     tokio::select! {
+        _ = console_ended(&Arc::downgrade(&server)), if cfg!(target_os = "macos") => {
+            bail!("Console session ended");
+        }
         handshake = identity_handshake(&mut stream, secure) => handshake?,
         _ = unauthorized.evicted() => {
             bail!("evicted to make room for a newer unauthenticated connection");
@@ -239,6 +257,9 @@ pub async fn create_tcp_connection(
     #[cfg(target_os = "macos")]
     {
         use std::process::Command;
+        if console.as_ref().is_some_and(|session| !session.active()) {
+            bail!("Inactive macOS console");
+        }
         if let Ok(task) = Command::new("/usr/bin/caffeinate")
             .arg("-u")
             .arg("-t 5")
@@ -258,6 +279,21 @@ pub async fn create_tcp_connection(
     )
     .await;
     Ok(())
+}
+
+pub(crate) fn console_ended(_server: &ServerPtrWeak) -> impl std::future::Future<Output = ()> {
+    #[cfg(target_os = "macos")]
+    let console = _server
+        .upgrade()
+        .and_then(|server| server.read().unwrap().console.clone());
+    async move {
+        #[cfg(target_os = "macos")]
+        if let Some(console) = console {
+            console.cancellation().cancelled().await;
+            return;
+        }
+        std::future::pending().await
+    }
 }
 
 /// Our signed identity goes out and, when `secure`, the controller's reply keys `stream`.
@@ -739,7 +775,7 @@ pub async fn start_server(is_server: bool, no_server: bool) {
         if input_service::wayland_use_uinput() {
             allow_err!(input_service::setup_uinput(0, 1920, 0, 1080).await);
         }
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[cfg(target_os = "linux")]
         wait_initial_config_sync().await;
         allow_err!(crate::trusted_devices::initialize());
         #[cfg(target_os = "windows")]
@@ -847,7 +883,7 @@ pub async fn start_ipc_url_server() {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 async fn wait_initial_config_sync() {
     if crate::platform::is_root() {
         return;
@@ -879,11 +915,10 @@ async fn wait_initial_config_sync() {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(target_os = "linux")]
 async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Sender<()>>) {
     let mut cfg0 = (Config::get(), Config2::get());
     let mut synced = false;
-    let mut is_root_config_empty = false;
     let mut sync_done_tx = sync_done_tx;
     let tries = if crate::is_server() { 30 } else { 3 };
     log::debug!("#tries of ipc service connection: {}", tries);
@@ -899,8 +934,6 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                                 Data::SyncConfig(Some(configs)) => {
                                     let (config, config2) = *configs;
                                     let _chk = crate::ipc::CheckIfRestart::new();
-                                    #[cfg(target_os = "macos")]
-                                    let _chk_pk = crate::CheckIfResendPk::new();
                                     if !config.is_empty() {
                                         let result =
                                             crate::trusted_devices::config::update(move || {
@@ -921,14 +954,6 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                                             }
                                         }
                                         log::info!("sync config from root");
-                                    } else {
-                                        // only on macos, because this issue was only reproduced on macos
-                                        #[cfg(target_os = "macos")]
-                                        {
-                                            // root config is empty, mark for sync in watch loop
-                                            // to prevent root from generating a new config on login screen
-                                            is_root_config_empty = true;
-                                        }
                                     }
                                     synced = true;
                                     // Notify startup waiter once initial sync phase finishes successfully.
@@ -951,13 +976,8 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                 loop {
                     sleep(CONFIG_SYNC_INTERVAL_SECS).await;
                     let cfg = (Config::get(), Config2::get());
-                    let should_sync = cfg != cfg0 || (is_root_config_empty && !cfg.0.is_empty());
-                    if should_sync {
-                        if is_root_config_empty {
-                            log::info!("root config is empty, sync our config to root");
-                        } else {
-                            log::info!("config updated, sync to root");
-                        }
+                    if cfg != cfg0 {
+                        log::info!("config updated, sync to root");
                         match conn.send(&Data::SyncConfig(Some(cfg.clone().into()))).await {
                             Err(e) => {
                                 log::error!("sync config to root failed: {}", e);
@@ -973,7 +993,6 @@ async fn sync_and_watch_config_dir(sync_done_tx: Option<tokio::sync::oneshot::Se
                                 match conn.next_timeout(1000).await {
                                     Ok(Some(Data::SyncConfig(None))) => {
                                         cfg0 = cfg;
-                                        is_root_config_empty = false;
                                     }
                                     Ok(Some(Data::SecurityConfigError(error))) => {
                                         crate::trusted_devices::config::log_sync_error(error)

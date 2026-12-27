@@ -24,13 +24,13 @@ class IosAccountWallpapers {
   static final _deviceKey = RegExp(r'^[a-f0-9]{32}$');
   static Future<void> _pending = Future.value();
   Map<String, _Preview>? _saved;
-  final _visible = <String, _Preview>{};
+  final _visible = <(String, String?), _Preview>{};
 
   static bool _fresh(int at, int now) =>
       at <= now && now - at < _maxAge.inMilliseconds;
 
-  Uint8List? wallpaperFor(String id) {
-    final item = _visible[id];
+  Uint8List? wallpaperFor(String id, String? deviceKey) {
+    final item = _visible[(id, deviceKey)];
     return item != null &&
             _fresh(item.seen, DateTime.now().millisecondsSinceEpoch)
         ? item.bytes
@@ -117,13 +117,18 @@ class IosAccountWallpapers {
         await _save({});
       });
 
-  Future<void> sync(List<Map<String, dynamic>> devices) =>
+  Future<void> sync(List<Map<String, dynamic>> devices,
+          {bool offlinePreviews = false,
+          Future<void> Function(Set<String> invalidated, Set<String> revoked)? beforeSave}) =>
       _pending = _pending.then((_) async {
         final now = DateTime.now().millisecondsSinceEpoch;
         final old = _saved ?? await _restore(now);
         final keep = <String, _Preview>{};
+        final invalidated = <String>{};
+        final revoked = <String>{};
         _visible.clear();
         for (final device in devices) {
+          if (device['route_conflict'] == true) continue;
           final id = device['id'];
           if (id is! String || id.isEmpty) continue;
           final key = device['device_key'];
@@ -132,14 +137,27 @@ class IosAccountWallpapers {
               ? sha256.convert(utf8.encode('$key:$id')).toString()
               : null;
           final prior = old[slot];
-          final image = device['wallpaper'];
-          // The server omits the field when offline or unavailable.
-          // An explicit deletion must not resurrect the cached image.
-          if (device.containsKey('wallpaper') && image == null) continue;
+          // Explicit deletion takes precedence over either image field.
+          if (device.containsKey('wallpaper') && device['wallpaper'] == null) {
+            if (eligible) {
+              invalidated.add(key);
+              if (offlinePreviews) revoked.add(key);
+            }
+            continue;
+          }
+          final image = device['online'] == true
+              ? device['wallpaper']
+              : offlinePreviews && device['online'] == false && eligible
+                  ? device['offline_wallpaper']
+                  : null;
           var preview = prior;
-          if (device['online'] == true && image is String) {
+          if (image is String) {
             if (prior == null || image != prior.jpeg) {
-              preview = _decode(image, now) ?? prior;
+              final decoded = _decode(image, now);
+              if (eligible && prior != null && decoded != null) {
+                invalidated.add(key);
+              }
+              preview = decoded ?? prior;
             } else if (now < prior.seen ||
                 now - prior.seen >= const Duration(hours: 1).inMilliseconds) {
               // Do not rewrite an unchanged thumbnail on every heartbeat.
@@ -147,9 +165,11 @@ class IosAccountWallpapers {
             }
           }
           if (preview == null || !_fresh(preview.seen, now)) continue;
-          _visible[id] = preview;
+          _visible[(id, key is String ? key : null)] = preview;
           if (slot != null && keep.length < _maxEntries) keep[slot] = preview;
         }
+        // Retire old session images before persisting the new comparison baseline.
+        if (beforeSave != null) await beforeSave(invalidated, revoked);
         if (_saved == null || !mapEquals(old, keep)) await _save(keep);
         _saved = keep;
       });

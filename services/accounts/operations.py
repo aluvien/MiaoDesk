@@ -56,8 +56,10 @@ def accounts(db, now, owner=None):
         (SELECT count(*) FROM sessions WHERE owner=u.name AND expires>:now) sessions,
         (SELECT count(DISTINCT installation) FROM sessions
           WHERE owner=u.name AND expires>:now) device_count,
-        (SELECT count(DISTINCT installation) FROM sessions
-          WHERE owner=u.name AND expires>:now AND seen>=:online_since) online_count,
+        (SELECT count(DISTINCT s.installation) FROM sessions s JOIN device_routes d
+          ON d.owner=s.owner AND d.installation=s.installation AND d.id=s.id
+          WHERE s.owner=u.name AND s.expires>:now AND s.seen>=:online_since
+            AND s.controllable AND NOT d.route_conflict) online_count,
         (SELECT count(*) FROM visits
           WHERE owner=u.name AND (ended IS NOT NULL OR expires<=:now)) history_count
         FROM users u LEFT JOIN disabled_users d ON d.name=u.name
@@ -83,28 +85,33 @@ def accounts(db, now, owner=None):
 def current_devices(db, now, owner=None):
     rows = db.execute('''WITH current AS (
         SELECT v.seq,s.owner,s.id,s.name,s.os,v.version,s.seen,
+            s.controllable AND NOT d.route_conflict AND d.id=s.id AS available,
             max(v.started) OVER (PARTITION BY s.owner,s.installation) started,
             max(s.expires) OVER (PARTITION BY s.owner,s.installation) expires,
             row_number() OVER (PARTITION BY s.owner,s.installation ORDER BY s.seen DESC,v.seq DESC) rank
         FROM sessions s JOIN visits v ON v.token=s.token
+        JOIN device_routes d ON d.owner=s.owner AND d.installation=s.installation
         WHERE s.expires>:now AND (:owner IS NULL OR s.owner=:owner)
         )
         SELECT seq,owner,id,name,os,version,started,seen,expires,NULL ended,NULL reason,
-            CASE WHEN seen>=:online_since THEN 'online' ELSE 'offline' END state
+            CASE WHEN available AND seen>=:online_since THEN 'online' ELSE 'offline' END state
         FROM current WHERE rank=1 ORDER BY seen DESC,seq DESC''',
         dict(now=now, online_since=now-ONLINE_SECONDS, owner=owner))
     return [dict(row, online=row['state'] == 'online') for row in rows]
 
 
 def session_history(db, now, owner=None):
-    rows = db.execute('''SELECT seq,owner,id,name,os,version,started,seen,expires,
-        coalesce(ended,CASE WHEN expires<=:now THEN expires END) ended,
-        coalesce(reason,CASE WHEN expires<=:now THEN 'expired' END) reason,
-        CASE WHEN ended IS NOT NULL THEN reason WHEN expires<=:now THEN 'expired'
-             WHEN seen>=:online_since THEN 'online' ELSE 'offline' END state
-        FROM visits WHERE (:owner IS NULL OR owner=:owner)
-          AND (:owner IS NULL OR ended IS NOT NULL OR expires<=:now)
-        ORDER BY CASE WHEN :owner IS NULL THEN seen ELSE coalesce(ended,expires) END DESC,seq DESC''',
+    rows = db.execute('''SELECT v.seq,v.owner,v.id,v.name,v.os,v.version,v.started,v.seen,v.expires,
+        coalesce(v.ended,CASE WHEN v.expires<=:now THEN v.expires END) ended,
+        coalesce(v.reason,CASE WHEN v.expires<=:now THEN 'expired' END) reason,
+        CASE WHEN v.ended IS NOT NULL THEN v.reason WHEN v.expires<=:now THEN 'expired'
+             WHEN v.seen>=:online_since AND s.controllable AND NOT d.route_conflict
+             THEN 'online' ELSE 'offline' END state
+        FROM visits v LEFT JOIN sessions s ON s.token=v.token
+        LEFT JOIN device_routes d ON d.owner=s.owner AND d.installation=s.installation AND d.id=s.id
+        WHERE (:owner IS NULL OR v.owner=:owner)
+          AND (:owner IS NULL OR v.ended IS NOT NULL OR v.expires<=:now)
+        ORDER BY CASE WHEN :owner IS NULL THEN v.seen ELSE coalesce(v.ended,v.expires) END DESC,v.seq DESC''',
         dict(now=now, online_since=now-ONLINE_SECONDS, owner=owner))
     return [dict(row, online=row['state'] == 'online') for row in rows]
 

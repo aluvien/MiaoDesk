@@ -25,6 +25,18 @@ import '../models/state_model.dart';
 
 typedef ShortcutCallback = FutureOr<void> Function();
 
+const macBossShortcut = 'miao_toggle_client_windows';
+const macPrivacyShortcut = 'miao_toggle_shared_screen';
+const macLocalShortcutPrefix = 'miao_local_';
+
+List<Map<String, dynamic>> macSessionDefaults() => [
+  {'action': kShortcutActionToggleRelativeMouseMode, 'mods': ['ctrl', 'alt'], 'key': 'enter'},
+  {'action': kShortcutActionSwitchDisplayPrev, 'mods': ['primary', 'alt'], 'key': 'b'},
+  {'action': kShortcutActionSwitchDisplayNext, 'mods': ['primary', 'alt'], 'key': 'n'},
+  {'action': kShortcutActionToggleMiniWindow, 'mods': ['ctrl', 'alt'], 'key': 'u'},
+  {'action': kShortcutActionToggleViewOnly, 'mods': ['alt', 'shift'], 'key': 'v'},
+];
+
 Iterable<String> _actionsInGroup(String titleKey) {
   final groups = kKeyboardShortcutActionGroups.where((g) => g.titleKey == titleKey);
   return allActionEntries(groups).map((entry) => entry.id);
@@ -98,6 +110,15 @@ class ShortcutModel {
   /// belongs to RustDesk and is never forwarded to the remote.
   void onTriggered(String actionId) {
     if (parent.target?.closed != false) return;
+    if (isMacOS && actionId.startsWith(macLocalShortcutPrefix)) {
+      final binding = config(active: true).bindings
+          .where((item) => item['action'] == actionId).firstOrNull;
+      if (binding != null) {
+        unawaited(kMacOSPermChannel.invokeMethod<void>('performLocalShortcut', binding)
+            .catchError((Object error) => debugPrint('Local shortcut failed: $error')));
+      }
+      return;
+    }
     final option = _toolbarOptionForShortcut[actionId];
     if (option != null && bind.mainGetBuildinOption(key: option) == 'Y') {
       return;
@@ -146,6 +167,29 @@ class ShortcutModel {
           Map<String, dynamic>.of(binding)
       ];
 
+  static List<Map<String, dynamic>> defaultBindings() =>
+      filterDefaultBindingsForPlatform(
+          isMacOS ? macSessionDefaults() : jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
+          currentPlatformCapabilities());
+
+  static Future<bool> updateMacBossKey(Map<String, dynamic> config) async {
+    if (!isMacOS) return true;
+    final previous = ShortcutModel.config().bindings;
+    final requested = shortcutBindingMapsFrom(config['bindings']);
+    if (!previous.any((item) => item['action'] == macBossShortcut) &&
+        !requested.any((item) => item['action'] == macBossShortcut)) return true;
+    final binding = config['enabled'] == true && config['pass_through'] != true
+        ? shortcutBindingMapsFrom(config['bindings'])
+            .where((item) => item['action'] == macBossShortcut).firstOrNull
+        : null;
+    try {
+      return await kMacOSPermChannel.invokeMethod<bool>('setBossShortcut', binding) == true;
+    } catch (e) {
+      debugPrint('Unable to register shortcut: $e');
+      return false;
+    }
+  }
+
   static bool isEnabled() => config().enabled;
 
   static bool isPassThrough() => config().passThrough;
@@ -165,6 +209,10 @@ class ShortcutModel {
       }
     }
     json['pass_through'] = v;
+    if (isMacOS && !await updateMacBossKey(json)) {
+      showToast(translate('Operation failed'));
+      return;
+    }
     await bind.mainSetLocalOption(
         key: kShortcutLocalConfigKey, value: jsonEncode(json));
     bind.mainReloadKeyboardShortcuts();
@@ -187,12 +235,13 @@ class ShortcutModel {
     }
     json['enabled'] = v;
     if (v && shouldSeedDefaultShortcutBindings(json)) {
-      json['bindings'] = filterDefaultBindingsForPlatform(
-        jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
-        currentPlatformCapabilities(),
-      );
+      json['bindings'] = defaultBindings();
     } else if (json.containsKey('bindings')) {
       json['bindings'] = shortcutBindingMapsFrom(json['bindings']);
+    }
+    if (isMacOS && !await updateMacBossKey(json)) {
+      showToast(translate('Operation failed'));
+      return;
     }
     await bind.mainSetLocalOption(
         key: kShortcutLocalConfigKey, value: jsonEncode(json));
@@ -222,7 +271,7 @@ class ShortcutModel {
   ///   * Voice Call: iOS has no audio capture implementation; Web bridge throws
   ///     `UnimplementedError` for both `sessionRequestVoiceCall` and
   ///     `sessionCloseVoiceCall`.
-  static ShortcutPlatformCapabilities currentPlatformCapabilities() {
+  static ShortcutPlatformCapabilities currentPlatformCapabilities({bool macSettings = false}) {
     final desktopLayout = isDesktop || isWeb;
     return ShortcutPlatformCapabilities(
       includeFullscreenShortcut: desktopLayout,
@@ -230,7 +279,8 @@ class ShortcutModel {
       includeRelativeMouseModeShortcut:
           isDesktop && !(isLinux && bind.mainCurrentIsWayland()),
       includeTabShortcuts: isDesktop,
-      includeToolbarShortcut: isLinux || isWeb,
+      includeToolbarShortcut: isLinux || isWeb ||
+          (isMacOS && (macSettings || stateGlobal.usesSessionHeader)),
       includeCloseTabShortcut: isDesktop,
       includeSwitchSidesShortcut: isDesktop,
       includeRecordingShortcut: !isWeb && !isIOS,

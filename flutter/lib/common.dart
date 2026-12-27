@@ -43,6 +43,7 @@ import 'desktop/pages/view_camera_page.dart' as desktop_view_camera;
 import 'package:flutter_hbb/desktop/widgets/remote_toolbar.dart';
 import 'models/model.dart';
 import 'models/platform_model.dart';
+import 'models/miao_account.dart' show miaoAccount;
 
 import 'package:flutter_hbb/native/win32.dart'
     if (dart.library.html) 'package:flutter_hbb/web/win32.dart';
@@ -2579,6 +2580,16 @@ List<String>? urlLinkToCmdArgs(Uri uri) {
   return null;
 }
 
+bool _ambiguousAccountRoute(String id) {
+  if (miaoAccount.directoryFor(miaoAccount.inboxOwner)?.routeConflict(id) != true) {
+    return false;
+  }
+  showToast(translate('Login') == '登录'
+      ? '设备 ID 冲突，请先在设备资料中确认并移除旧记录。'
+      : 'Conflicting device IDs. Check device details and remove the obsolete entry first.');
+  return true;
+}
+
 connectMainDesktop(String id,
     {required bool isFileTransfer,
     required bool isViewCamera,
@@ -2590,6 +2601,7 @@ connectMainDesktop(String id,
     String? connToken,
     bool? isSharedPassword,
     String loginMethod = ''}) async {
+  if (_ambiguousAccountRoute(id)) return;
   if (isFileTransfer) {
     await rustDeskWinManager.newFileTransfer(id,
         loginMethod: loginMethod,
@@ -2659,6 +2671,7 @@ connect(BuildContext context, String id,
   id = id.replaceAll(' ', '');
   final oldId = id;
   id = await bind.mainHandleRelayId(id: id);
+  if (!isDesktop && _ambiguousAccountRoute(id)) return;
   forceRelay = id != oldId || forceRelay;
   assert(!(isFileTransfer && isTcpTunneling && isRDP),
       "more than one connect type");

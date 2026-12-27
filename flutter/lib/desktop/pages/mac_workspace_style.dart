@@ -45,7 +45,7 @@ Widget macSwitch(bool value, ValueChanged<bool>? change) => SizedBox(
             activeColor: const Color(0xff007aff))));
 
 Widget macTool(IconData icon, String name, VoidCallback? onPressed,
-        {double size = 18}) =>
+        {double size = 18, Widget? artwork}) =>
     Tooltip(
         message: translate(name),
         waitDuration: const Duration(milliseconds: 350),
@@ -59,7 +59,7 @@ Widget macTool(IconData icon, String name, VoidCallback? onPressed,
                 splashRadius: 15,
                 hoverColor: const Color(0x15000000),
                 highlightColor: const Color(0x25000000),
-                icon: Icon(icon, size: size,
+                icon: artwork ?? Icon(icon, size: size,
                     color: onPressed == null ? Colors.black26 : const Color(0xff656565)))));
 
 Widget macLabel(String key,

@@ -24,14 +24,24 @@ use std::{
 type Message = RendezvousMessage;
 
 #[cfg(not(target_os = "ios"))]
-pub(super) fn start_listening() -> ResultType<()> {
+pub(super) fn start_listening(
+    #[cfg(target_os = "macos")] console: &crate::platform::ConsoleSession,
+) -> ResultType<()> {
     let addr = SocketAddr::from(([0, 0, 0, 0], get_broadcast_port()));
     let socket = std::net::UdpSocket::bind(addr)?;
     socket.set_read_timeout(Some(std::time::Duration::from_millis(1000)))?;
     log::info!("lan discovery listener started");
     loop {
+        #[cfg(target_os = "macos")]
+        if !console.active() {
+            return Ok(());
+        }
         let mut buf = [0; 2048];
         if let Ok((len, addr)) = socket.recv_from(&mut buf) {
+            #[cfg(target_os = "macos")]
+            if !console.active() {
+                return Ok(());
+            }
             if let Ok(msg_in) = Message::parse_from_bytes(&buf[0..len]) {
                 match msg_in.union {
                     Some(rendezvous_message::Union::PeerDiscovery(p)) => {

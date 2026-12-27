@@ -50,6 +50,13 @@ def init(db):
           ip BLOB NOT NULL, name BLOB NOT NULL, at INTEGER NOT NULL);
         CREATE INDEX IF NOT EXISTS attempts_time ON login_attempts(at);
     """)
+    with db:
+        db.execute('BEGIN IMMEDIATE')
+        columns = {row[1] for row in db.execute('PRAGMA table_info(sessions)')}
+        if 'uuid_hash' not in columns:
+            db.execute('ALTER TABLE sessions ADD COLUMN uuid_hash BLOB')
+        if 'controllable' not in columns:
+            db.execute('ALTER TABLE sessions ADD COLUMN controllable INTEGER NOT NULL DEFAULT 1')
     operations.migrate(db)
     directory.migrate(db)
 
@@ -72,18 +79,54 @@ def field(data, key, limit, optional=False):
     return value
 
 
-def device_id(data):
-    value = field(data, 'id', 32)
+def device_id(data, key='id'):
+    value = field(data, key, 32)
     if not re.fullmatch(r'[a-zA-Z0-9_-]+', value):
-        raise ValueError('id')
+        raise ValueError(key)
     return value
+
+
+def instance(data):
+    if 'instance_id' not in data:
+        return None
+    value = field(data, 'instance_id', 32)
+    if not re.fullmatch(r'[0-9a-f]{32}', value):
+        raise ValueError('instance_id')
+    return digest('instance:' + value)
+
+
+def controllable(data, default):
+    value = data.get('controllable', default)
+    if type(value) is not bool:
+        raise ValueError('controllable')
+    return value
+
+
+def system_name(value):
+    if not isinstance(value, str) or len(value) > 128:
+        raise ValueError('name')
+    value = value.strip()
+    if not value:
+        return ''
+    if not value.isprintable():
+        raise ValueError('name')
+    if (re.fullmatch(r'(?i:localhost)(?:\.local(?:domain)?)?\.?', value)
+            or re.fullmatch(r'(?:\d+\.){3}\d+|\d+|[^\s:]*:\d+', value)
+            or re.fullmatch(r'\[[^\]]+\](?::\d+)?', value)):
+        return ''
+    try:
+        ipaddress.ip_address(value)
+    except ValueError:
+        return value
+    return ''
 
 
 def device_info(data):
     info = data.get('deviceInfo', {})
     if not isinstance(info, dict):
         raise ValueError('deviceInfo')
-    return field(info, 'name', 128, True), field(info, 'os', 32, True)
+    name = system_name(info.get('system_name', '')) or system_name(info.get('name', ''))
+    return name, field(info, 'os', 32, True)
 
 
 def create(db, username, password, display_name=None):
@@ -133,7 +176,9 @@ def allow_login(db, ip, name, now):
 def login(db, data, now, ip):
     name = field(data, 'username', 64).lower()
     password = field(data, 'password', 256)
-    installation = digest(field(data, 'uuid', 256))
+    uuid = digest(field(data, 'uuid', 256))
+    installation = instance(data)
+    available = controllable(data, installation is None)
     ident = device_id(data)
     device_name, device_os = device_info(data)
     if not allow_login(db, ip, name, now):
@@ -150,8 +195,14 @@ def login(db, data, now, ip):
         return 401, {'error': 'Wrong credentials'}
     token = secrets.token_urlsafe(32)
     db.execute('DELETE FROM sessions WHERE expires<=?', (now,))
-    db.execute('INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)', (
-        digest(token), name, installation, ident, device_name, device_os, now, now + 2592000))
+    if installation is not None:
+        # A previous login must never restore an obsolete route on its next heartbeat.
+        for old in db.execute('SELECT token FROM sessions WHERE owner=? AND installation=?',
+                              (name, installation)).fetchall():
+            operations.close(db, now, 'replaced', name, old['token'])
+    db.execute('''INSERT INTO sessions(token,owner,installation,id,name,os,seen,expires,uuid_hash,controllable)
+        VALUES(?,?,?,?,?,?,?,?,?,?)''', (digest(token), name, installation or uuid, ident,
+        device_name, device_os, now, now + 2592000, uuid if installation else None, available))
     operations.record(db, digest(token), data, now)
     directory.remember(db, digest(token))
     session = db.execute('SELECT * FROM sessions WHERE token=?', (digest(token),)).fetchone()
@@ -160,29 +211,39 @@ def login(db, data, now, ip):
 
 
 def heartbeat(db, session, data, now, require_identity=False):
-    if require_identity:
-        if (digest(field(data, 'uuid', 256)) != session['installation']
-                or device_id(data) != session['id']):
-            return False
-    elif 'uuid' in data and digest(field(data, 'uuid', 256)) != session['installation']:
-        return False
+    installation = instance(data)
+    uuid = session['uuid_hash'] or session['installation']
+    if require_identity or 'uuid' in data:
+        if digest(field(data, 'uuid', 256)) != uuid:
+            return None
+    key = 'id' if require_identity else 'device_id'
+    ident = device_id(data, key) if require_identity or key in data else session['id']
+    if session['uuid_hash'] is not None:
+        if installation != session['installation']:
+            return None
+    elif ident != session['id']:
+        return None
+    elif installation is not None:
+        if ('uuid' not in data or key not in data
+                or not directory.claim_legacy(db, session, installation, now)):
+            return None
+        session = db.execute('SELECT * FROM sessions WHERE token=?', (session['token'],)).fetchone()
+    available = controllable(data, bool(session['controllable']))
+    name, platform = session['name'], session['os']
     if 'deviceInfo' in data:
-        name, platform = device_info(data)
-        if 'name' not in data['deviceInfo']:
-            name = session['name']
-        if 'os' not in data['deviceInfo']:
-            platform = session['os']
-        db.execute('UPDATE sessions SET seen=?,name=?,os=? WHERE token=?',
-                   (now, name, platform, session['token']))
-    else:
-        db.execute('UPDATE sessions SET seen=? WHERE token=?', (now, session['token']))
-    db.execute('''UPDATE visits SET seen=?,version=coalesce(?,version),
-        (name,os)=(SELECT name,os FROM sessions WHERE token=?) WHERE token=?''',
-        (now, operations.version(data), session['token'], session['token']))
+        reported_name, reported_os = device_info(data)
+        if 'name' in data['deviceInfo'] or 'system_name' in data['deviceInfo']:
+            name = reported_name
+        if 'os' in data['deviceInfo']:
+            platform = reported_os
+    db.execute('UPDATE sessions SET seen=?,id=?,name=?,os=?,controllable=? WHERE token=?',
+               (now, ident, name, platform, available, session['token']))
+    db.execute('''UPDATE visits SET seen=?,version=coalesce(?,version),id=?,name=?,os=? WHERE token=?''',
+               (now, operations.version(data), ident, name, platform, session['token']))
     directory.remember(db, session['token'])
     if 'deviceInfo' in data:
         directory.update_metadata(db, session, data['deviceInfo'], now)
-    return True
+    return db.execute('SELECT * FROM sessions WHERE token=?', (session['token'],)).fetchone()
 
 
 def wallpaper(db, token, value):
@@ -197,27 +258,53 @@ def wallpaper(db, token, value):
     db.execute('INSERT OR REPLACE INTO wallpapers VALUES(?,?)', (token, value))
 
 
-def snapshot(db, owner, now, previews=False, saved=False):
-    devices = directory.saved_devices(db, owner, now) if saved else db.execute('''SELECT id,name,os,seen,token FROM (
-        SELECT *,row_number() OVER(PARTITION BY installation ORDER BY seen DESC,rowid DESC) AS n
-        FROM sessions WHERE owner=? AND expires>?) WHERE n=1 ORDER BY seen DESC,id''', (owner, now))
+def offline_wallpaper(db, owner, key, now):
+    return db.execute('''SELECT w.jpeg FROM device_routes d
+        JOIN sessions s ON s.owner=d.owner AND s.installation=d.installation AND s.id=d.id
+        JOIN wallpapers w ON w.token=s.token
+        WHERE d.owner=? AND d.device_key=? AND NOT d.route_conflict
+          AND s.expires>? AND s.controllable=1 AND s.seen=d.seen AND s.seen<?
+          AND NOT EXISTS(SELECT 1 FROM sessions other
+            WHERE other.owner=s.owner AND other.token<>s.token AND other.expires>?
+              AND (other.installation=s.installation OR other.id=s.id
+                OR (s.uuid_hash IS NULL AND other.uuid_hash=s.installation)))''',
+        (owner, key, now, now - operations.ONLINE_SECONDS, now)).fetchone()
+
+
+def snapshot(db, owner, now, previews=False, saved=False, offline_previews=False):
+    devices = directory.saved_devices(db, owner, now) if saved else db.execute('''
+        SELECT id,name,os,seen,token,controllable,route_conflict FROM (
+        SELECT s.*,d.route_conflict,row_number() OVER(PARTITION BY s.installation
+            ORDER BY s.seen DESC,s.rowid DESC) AS n
+        FROM sessions s JOIN device_routes d ON d.owner=s.owner AND d.installation=s.installation
+        AND d.id=s.id WHERE s.owner=? AND s.expires>?) WHERE n=1 ORDER BY seen DESC,id''', (owner, now))
     favorites = db.execute('SELECT id,alias,updated FROM favorites WHERE owner=? ORDER BY id', (owner,))
     revision = db.execute('SELECT revision FROM revisions WHERE owner=?', (owner,)).fetchone()
     rows = []
     for device in devices:
         row = dict(device)
         token = row.pop('token')
+        available = row.pop('controllable')
+        row['route_conflict'] = bool(row['route_conflict'])
+        row['name'] = system_name(row['name']) or row['id']
         if saved:
             metadata = json.loads(row.pop('metadata'))
             row['system_name'] = row['name']
             for key in ('cpu', 'memory', 'gpu', 'os_version'):
                 row[key] = metadata.get(key, '')
             row['network_interfaces'] = metadata.get('network_interfaces', [])
-        row['online'] = token is not None and row['seen'] >= now - operations.ONLINE_SECONDS
+        row['online'] = bool(available and not row['route_conflict'] and token is not None
+                             and row['seen'] >= now - operations.ONLINE_SECONDS)
         if previews and row['online']:
             image = db.execute('SELECT jpeg FROM wallpapers WHERE token=?', (token,)).fetchone()
             if image:
                 row['wallpaper'] = image[0]
+        elif saved and previews and offline_previews:
+            image = offline_wallpaper(db, owner, row['device_key'], now)
+            if image:
+                row['offline_wallpaper'] = image[0]
+            else:
+                row['wallpaper'] = None
         rows.append(row)
     profile = db.execute('SELECT member_until FROM profiles WHERE owner=?', (owner,)).fetchone()
     until = profile['member_until'] if profile else None
@@ -250,12 +337,13 @@ def request(db, path, authorization, data, ip='unknown'):
         return operations.feed(db, owner, data)
     if path == '/api/currentUser':
         if not heartbeat(db, session, data, now, require_identity=True):
-            return 401, {'error': 'Device mismatch'}
+            return 401, {'error': 'Unauthenticated'}
         return 200, user_payload(db, owner)
     if path != '/api/miaodesk/sync':
         return 404, {'error': 'Not found'}
-    if not heartbeat(db, session, data, now):
-        return 401, {'error': 'Device mismatch'}
+    session = heartbeat(db, session, data, now)
+    if not session:
+        return 401, {'error': 'Unauthenticated'}
     if 'wallpaper' in data:
         wallpaper(db, token, data['wallpaper'])
     op = data.get('op', 'list')
@@ -288,7 +376,7 @@ def request(db, path, authorization, data, ip='unknown'):
             ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision''', (owner, current + 1))
     saved = data.get('include_saved') is True
     previews = data.get('previews') is True
-    result = snapshot(db, owner, now, previews, saved)
+    result = snapshot(db, owner, now, previews, saved, data.get('offline_previews') is True)
     if saved:
         avatar = db.execute('SELECT jpeg FROM avatars WHERE owner=?', (owner,)).fetchone()
         result['avatar_jpeg'] = avatar['jpeg'] if avatar else None

@@ -1,5 +1,6 @@
 import '../../common/widgets/saved_devices.dart';
 import 'dart:async';
+import 'dart:io' show File;
 
 import 'package:flutter/cupertino.dart' show showCupertinoDialog;
 import 'package:flutter/material.dart';
@@ -227,15 +228,14 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
     await gFFI.userModel.refreshCurrentUser();
   }
 
-  Map<String, _DeviceEntry> _entries() {
+  List<_DeviceEntry> _entries() {
     final owner = gFFI.userModel.userName.value;
     final directory = miaoAccount.failed ? null : miaoAccount.directoryFor(owner);
     final peers = savedAccountPeers(
         directory, owner, gFFI.serverModel.serverId.text);
-    return {
-      for (final peer in peers)
-        peer.id: _DeviceEntry(peer, PeerTabIndex.recent),
-    };
+    return [
+      for (final peer in peers) _DeviceEntry(peer, PeerTabIndex.recent),
+    ];
   }
 
   @override
@@ -251,7 +251,7 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
         miaoAccount,
       ]),
       builder: (context, _) {
-        final entries = _entries().values.toList();
+        final entries = _entries();
         final groups = <String, List<_DeviceEntry>>{
           'Online': [],
           'Offline': [],
@@ -383,13 +383,15 @@ class _MobileDevicesPageState extends State<MobileDevicesPage>
   }
 
   void _openDetails(_DeviceEntry entry) {
-    final device = SavedDeviceRef(entry.peer.id);
+    final device = entry.device;
     Navigator.of(context).push(MaterialPageRoute(
         builder: (_) => ListenableBuilder(
             listenable: miaoAccount,
             builder: (context, _) {
               final current = device.current != null
-                  ? _entries()[entry.peer.id]
+                  ? _entries().where((candidate) =>
+                      candidate.peer.id == device.id &&
+                      candidate.peer.deviceKey == device.deviceKey).singleOrNull
                   : null;
               if (current == null) {
                 return Scaffold(
@@ -436,7 +438,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                 child: AspectRatio(
                   aspectRatio: 16 / 10,
                   child: Stack(children: [
-                    Positioned.fill(child: _DevicePreview(peer: peer, detail: true)),
+                    Positioned.fill(child: _DevicePreview(entry: entry, detail: true)),
                     Positioned(
                       left: 16,
                       right: 16,
@@ -483,7 +485,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
               onTap: () => _showMore(context),
             )),
           ]),
-          RemoveSavedDevice(peer.id),
+          RemoveSavedDevice(peer.id, deviceKey: peer.deviceKey),
         ],
       ),
     );
@@ -540,17 +542,18 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
             IosWorkspaceStyle.gutter, 19, IosWorkspaceStyle.gutter, 32),
         children: [
           if (!peer.online) ...[
-            if (miaoAccount.sessionWallpaperFor(peer.id) != null ||
-                miaoAccount.wallpaperFor(peer.id) != null)
+            if (entry.canPreview &&
+                (miaoAccount.sessionWallpaperFor(peer.id) != null ||
+                    miaoAccount.wallpaperFor(peer.id) != null))
               Padding(
                 padding: const EdgeInsets.only(bottom: 12),
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(IosWorkspaceStyle.radius),
                   child: AspectRatio(aspectRatio: 16 / 9,
-                      child: _DevicePreview(peer: peer, contain: true, detail: true)),
+                      child: _DevicePreview(entry: entry, contain: true, detail: true)),
                 ),
               ),
-            Text(devicePresence(context, peer.id, false), textAlign: TextAlign.center),
+            Text(devicePresence(context, peer.id, false, deviceKey: peer.deviceKey), textAlign: TextAlign.center),
           ],
           if (peer.online)
           ClipRRect(
@@ -563,7 +566,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
                     child: Stack(fit: StackFit.expand, children: [
-                      _DevicePreview(peer: peer, contain: true, detail: true),
+                      _DevicePreview(entry: entry, contain: true, detail: true),
                       const DecoratedBox(
                         decoration: BoxDecoration(
                           gradient: LinearGradient(
@@ -606,8 +609,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                       child: _IosActionTile(
                         icon: Icons.smart_display_outlined,
                         label: translate('Viewing mode'),
-                        onTap: () => connectInPeerTab(context, entry.peer, entry.tab,
-                            loginMethod: iosViewingSession),
+                        onTap: () => _connect(context, loginMethod: iosViewingSession),
                       ),
                     ),
                     if (!isTerminalMenuHidden()) ...[
@@ -646,9 +648,9 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
   }
 
   Widget _deviceMenu(BuildContext context) {
-    final device = SavedDeviceRef(entry.peer.id);
+    final device = entry.device;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
-    return RemoveSavedDevice(entry.peer.id, menu: (label, confirm) =>
+    return RemoveSavedDevice(entry.peer.id, deviceKey: entry.peer.deviceKey, menu: (label, confirm) =>
       PopupMenuButton<_DeviceMenu>(
         tooltip: translate('More'),
         icon: const Icon(Icons.more_vert_rounded),
@@ -691,7 +693,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
   }
 
   void _showMore(BuildContext context) {
-    final device = SavedDeviceRef(entry.peer.id);
+    final device = entry.device;
     final mobile = isMobile && !isWeb;
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     showModalBottomSheet<void>(
@@ -708,14 +710,17 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
           if (mobile && device.current == null) {
             return SafeArea(child: ListTile(title: Text(translate('Device not found'))));
           }
-          final online = !mobile || device.current?['online'] == true;
+          final online = device.canConnect;
           void run(VoidCallback action) {
             Navigator.pop(sheetContext);
-            if (context.mounted && device.current?['online'] == true) action();
+            if (context.mounted && device.canConnect) action();
           }
-          final enabled = mobileDeviceCovers.isEnabled(entry.peer.id);
-          final cover = mobileDeviceCovers.coverFor(entry.peer.id) ??
-              (isIOS ? legacyIosCovers.coverFor(entry.peer.id) : null);
+          final preview = device.current != null && !device.routeConflict;
+          final enabled = preview && mobileDeviceCovers.isEnabled(entry.peer.id);
+          final cover = preview
+              ? mobileDeviceCovers.coverFor(entry.peer.id) ??
+                  (isIOS ? legacyIosCovers.coverFor(entry.peer.id) : null)
+              : null;
           final canEnable = bind.mainGetBuildinOption(
                       key: kOptionHideToolbarScreenshot) !=
                   'Y' &&
@@ -748,8 +753,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                     title: Text(translate('Viewing mode')),
                     enabled: online,
                     onTap: !online ? null : () => run(() =>
-                        connectInPeerTab(context, entry.peer, entry.tab,
-                            loginMethod: iosViewingSession)),
+                        _connect(context, loginMethod: iosViewingSession)),
                   ),
                   if (!isTerminalMenuHidden() && !isHandheldPeer(entry.peer))
                     ListTile(
@@ -778,7 +782,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                     onTap: !online ? null
                         : () => run(() => _connect(context, isViewCamera: true)),
                   ),
-                if (!isIOS && (canEnable || enabled))
+                if (preview && !isIOS && (canEnable || enabled))
                   SwitchListTile(
                     secondary: const Icon(Icons.image_outlined),
                     title: Text(translate('Save device preview')),
@@ -807,6 +811,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                         );
                         if (consent != true) return;
                       }
+                      if (device.current == null || device.routeConflict) return;
                       try {
                         await mobileDeviceCovers.setEnabled(
                             entry.peer.id, value);
@@ -824,6 +829,7 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
                             '${translate('Preview updated')}: ${MaterialLocalizations.of(context).formatMediumDate(cover.capturedAt.toLocal())}')
                         : null,
                     onTap: () async {
+                      if (device.current == null || device.routeConflict) return;
                       try {
                         await mobileDeviceCovers.clear(entry.peer.id);
                         if (isIOS) {
@@ -846,9 +852,11 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
   void _connect(BuildContext context,
       {bool isFileTransfer = false,
       bool isViewCamera = false,
-      bool isTerminal = false}) {
-    if (savedDevice(entry.peer.id)?['online'] != true) return;
+      bool isTerminal = false,
+      String loginMethod = ''}) {
+    if (!entry.device.canConnect) return;
     connectInPeerTab(context, entry.peer, entry.tab,
+        loginMethod: loginMethod,
         isFileTransfer: isFileTransfer,
         isViewCamera: isViewCamera,
         isTerminal: isTerminal);
@@ -856,10 +864,18 @@ class _MobileDeviceDetailsPage extends StatelessWidget {
 }
 
 class _DeviceEntry {
-  const _DeviceEntry(this.peer, this.tab);
+  _DeviceEntry(this.peer, this.tab)
+      : device = SavedDeviceRef(peer.id, deviceKey: peer.deviceKey);
 
-  final Peer peer;
+  final SavedAccountPeer peer;
+  final SavedDeviceRef device;
   final PeerTabIndex tab;
+
+  bool get canPreview {
+    final row = device.current;
+    return row != null && row['route_conflict'] != true && device.hasKey &&
+        device.deviceKey == miaoAccount.wallpaperDeviceKey(peer.id);
+  }
 }
 
 class _SectionHeader extends StatelessWidget {
@@ -898,7 +914,7 @@ class _IosDeviceCard extends StatelessWidget {
                     width: constraints.maxWidth * .357,
                     height: double.infinity,
                     child: Stack(fit: StackFit.expand, children: [
-                      _DevicePreview(peer: peer, contain: true),
+                      _DevicePreview(entry: entry, contain: true),
                       Positioned(
                             left: 4,
                             top: 4,
@@ -920,7 +936,7 @@ class _IosDeviceCard extends StatelessWidget {
                         const SizedBox(height: 5),
                         Row(children: [
                           AppleDeviceBadge(platform: peer.platform, online: peer.online),
-                          if (!peer.online) Expanded(child: Text('  ${devicePresence(context, peer.id, false)}',
+                          if (!peer.online) Expanded(child: Text('  ${devicePresence(context, peer.id, false, deviceKey: peer.deviceKey)}',
                             maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.labelSmall)),
                         ]),
                       ],
@@ -1040,7 +1056,7 @@ class _DeviceCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(10),
                   child: AspectRatio(
                     aspectRatio: 16 / 10,
-                    child: _DevicePreview(peer: peer),
+                    child: _DevicePreview(entry: entry),
                   ),
                 ),
               ),
@@ -1078,9 +1094,9 @@ class _DeviceCard extends StatelessWidget {
 }
 
 class _DevicePreview extends StatelessWidget {
-  const _DevicePreview({required this.peer, this.contain = false, this.detail = false});
+  const _DevicePreview({required this.entry, this.contain = false, this.detail = false});
 
-  final Peer peer;
+  final _DeviceEntry entry;
   final bool contain, detail;
 
   @override
@@ -1091,8 +1107,10 @@ class _DevicePreview extends StatelessWidget {
 
   Widget _preview(BuildContext context) {
     final theme = Theme.of(context);
-    final wallpaper = miaoAccount.wallpaperFor(peer.id);
-    final highResolution = detail ? miaoAccount.sessionWallpaperFor(peer.id) : null;
+    final peer = entry.peer;
+    final preview = entry.canPreview;
+    final wallpaper = preview ? miaoAccount.wallpaperFor(peer.id) : null;
+    final highResolution = preview ? miaoAccount.sessionWallpaperFor(peer.id) : null;
     final color = switch (peer.platform) {
       kPeerPlatformAndroid => const Color(0xff2b8778),
       kPeerPlatformMacOS => const Color(0xff6557a8),
@@ -1121,23 +1139,35 @@ class _DevicePreview extends StatelessWidget {
       color: contain
           ? IosWorkspaceStyle.controlFill(context)
           : theme.colorScheme.primaryContainer,
-      child: highResolution != null
-          ? Image.file(highResolution, fit: BoxFit.cover, filterQuality: FilterQuality.medium,
-              errorBuilder: (_, __, ___) => thumbnail(wallpaper, fallback))
-          : thumbnail(wallpaper, fallback),
+      child: mobileDevicePreview(wallpaper, highResolution, fallback, detail: detail),
     );
   }
+}
 
-  Widget thumbnail(Uint8List? wallpaper, Widget fallback) => wallpaper == null
-      ? fallback
-      : Image.memory(wallpaper, fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => fallback);
+/// Prefer the smaller account image in a list and the session image in details.
+Widget mobileDevicePreview(Uint8List? thumbnail, File? session, Widget fallback,
+    {required bool detail}) {
+  Widget filePreview(Widget Function() onError) => session == null
+      ? onError()
+      : Image.file(session,
+          key: ObjectKey(session),
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+          errorBuilder: (_, __, ___) => onError());
+  Widget accountPreview(Widget Function() onError) => thumbnail == null
+      ? onError()
+      : Image.memory(thumbnail, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => onError());
+
+  return detail
+      ? filePreview(() => accountPreview(() => fallback))
+      : accountPreview(() => filePreview(() => fallback));
 }
 
 class _ConnectionStatus extends StatelessWidget {
   const _ConnectionStatus({required this.peer, this.offline = false});
 
-  final Peer peer;
+  final SavedAccountPeer peer;
   final bool offline;
 
   @override
@@ -1155,11 +1185,15 @@ class _ConnectionStatus extends StatelessWidget {
           decoration: BoxDecoration(color: color, shape: BoxShape.circle),
         ),
         const SizedBox(width: 6),
-        Text(translate(peer.online ? 'Online' : 'Offline'),
+        Flexible(child: Text(
+            peer.routeConflict
+                ? devicePresence(context, peer.id, false, deviceKey: peer.deviceKey)
+                : translate(peer.online ? 'Online' : 'Offline'),
+            maxLines: 1, overflow: TextOverflow.ellipsis,
             style: Theme.of(context)
                 .textTheme
                 .labelMedium
-                ?.copyWith(color: color)),
+                ?.copyWith(color: color))),
       ],
     );
   }

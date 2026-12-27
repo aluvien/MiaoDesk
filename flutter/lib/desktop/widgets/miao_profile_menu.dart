@@ -22,8 +22,9 @@ void showMiaoProfileMenu(BuildContext anchor, {VoidCallback? onLogout}) {
     context: anchor,
     barrierColor: Colors.transparent,
     builder: (dialog) => LayoutBuilder(builder: (context, constraints) {
-      final left = (point.dx - 220)
-          .clamp(8.0, (constraints.maxWidth - 296).clamp(8.0, double.infinity));
+      final width = isMacOS ? 240.0 : 288.0;
+      final left = (point.dx - (isMacOS ? 192 : 220)).clamp(
+          8.0, (constraints.maxWidth - width - 8).clamp(8.0, double.infinity));
       final top = (point.dy + 4)
           .clamp(0.0, (constraints.maxHeight - 80).clamp(0.0, double.infinity));
       return Stack(children: [
@@ -33,8 +34,10 @@ void showMiaoProfileMenu(BuildContext anchor, {VoidCallback? onLogout}) {
             child: Material(
               color: Colors.transparent,
               child: ConstrainedBox(
-                constraints:
-                    BoxConstraints(maxHeight: constraints.maxHeight - top),
+                constraints: BoxConstraints(
+                    maxHeight: constraints.maxHeight - top,
+                    maxWidth: (constraints.maxWidth - left)
+                        .clamp(0.0, double.infinity)),
                 child: SingleChildScrollView(
                     child: ListenableBuilder(
                   listenable: Listenable.merge(
@@ -150,18 +153,23 @@ class MiaoProfileMenu extends StatelessWidget {
                   fontWeight: FontWeight.w600)),
     );
     return SizedBox(
-      width: 288,
+      width: isMacOS ? 240 : 288,
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Align(
-          alignment: Alignment(((arrowX - 144) / 134).clamp(-1.0, 1.0), 0),
+          alignment: Alignment(
+              ((arrowX - (isMacOS ? 120 : 144)) / (isMacOS ? 110 : 134))
+                  .clamp(-1.0, 1.0),
+              0),
           child:
               CustomPaint(size: const Size(20, 10), painter: _ArrowPainter()),
         ),
         Container(
-          padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+          padding: isMacOS
+              ? const EdgeInsets.fromLTRB(12, 8, 12, 12)
+              : const EdgeInsets.fromLTRB(16, 14, 16, 16),
           decoration: BoxDecoration(
             color: Colors.white,
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: BorderRadius.circular(isMacOS ? 14 : 20),
             border: Border.all(color: const Color(0xffdfe3e8)),
             boxShadow: const [
               BoxShadow(
@@ -185,8 +193,12 @@ class MiaoProfileMenu extends StatelessWidget {
                 ),
               ),
             ),
-            MemberAvatar(size: 62, editable: true, fallback:
-                buildAvatarWidget(avatar: avatar, size: 62, fallback: fallback) ?? fallback),
+            MemberAvatar(
+                size: 62,
+                editable: true,
+                fallback: buildAvatarWidget(
+                        avatar: avatar, size: 62, fallback: fallback) ??
+                    fallback),
             const SizedBox(height: 10),
             Row(mainAxisAlignment: MainAxisAlignment.center, children: [
               Flexible(
@@ -213,10 +225,10 @@ class MiaoProfileMenu extends StatelessWidget {
                 ),
               ],
             ]),
-            const SizedBox(height: 16),
+            SizedBox(height: isMacOS ? 10 : 16),
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(14),
+              padding: EdgeInsets.all(isMacOS ? 10 : 14),
               decoration: BoxDecoration(
                   color: const Color(0xfffff7e6),
                   border: Border.all(color: const Color(0xfff1d7a1)),
@@ -234,7 +246,7 @@ class MiaoProfileMenu extends StatelessWidget {
                             color: Color(0xff71572c), fontSize: 13)),
                   ]),
             ),
-            const SizedBox(height: 14),
+            SizedBox(height: isMacOS ? 10 : 14),
             Text(
                 '${label('Online devices (excluding this device)', '在线设备（不含本机）', '線上裝置（不含本機）')}  ${onlineCount?.toString() ?? unavailableText}',
                 style: const TextStyle(color: Color(0xff667085), fontSize: 12)),

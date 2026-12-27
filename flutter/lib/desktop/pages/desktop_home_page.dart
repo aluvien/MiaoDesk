@@ -42,9 +42,12 @@ import 'workspace_directory.dart';
 import '../../models/miao_account.dart';
 import '../../mobile/widgets/device_information.dart';
 import '../widgets/favorite_device_dialog.dart';
+import '../widgets/desktop_credentials.dart' show showSettingsPinDialog;
 import '../widgets/miao_profile_menu.dart';
 import '../widgets/miaodesk_dialog.dart';
 import 'mac_workspace_style.dart';
+import 'mac_workspace_icons.dart';
+import 'mac_device_tools.dart';
 import 'desktop_message_center.dart';
 import 'website_inbox.dart';
 
@@ -204,6 +207,34 @@ class _DesktopHomePageState extends State<DesktopHomePage>
         remoteDevice: const ConnectionPage(assistOnly: true),
       );
 
+  Widget _savedDeviceRow(BuildContext context, SavedAccountPeer peer) {
+    final ref = SavedDeviceRef(peer.id, deviceKey: peer.deviceKey);
+    final status = devicePresence(context, peer.id, peer.online,
+        deviceKey: peer.deviceKey);
+    return WorkspaceDeviceRow(
+      name: peer.hostname.isEmpty ? peer.id : peer.hostname,
+      detail: '${peer.platform} · ${peer.id} · $status',
+      icon: isMobileAccountPeer(peer)
+          ? Icons.phone_android_outlined
+          : Icons.desktop_windows_outlined,
+      action: Row(mainAxisSize: MainAxisSize.min, children: [
+        if (peer.routeConflict)
+          IconButton(
+            tooltip: translate('Details'),
+            icon: const Icon(Icons.info_outline),
+            onPressed: () => openDeviceInformation(context, ref),
+          ),
+        RemoveSavedDevice(peer.id, deviceKey: peer.deviceKey, closeDetails: false),
+        TextButton(
+          onPressed: peer.online ? () {
+            if (ref.canConnect) connect(context, peer.id);
+          } : null,
+          child: Text(translate('Connect')),
+        ),
+      ]),
+    );
+  }
+
   Widget _buildDevices(BuildContext context, {required bool favoritesOnly}) {
     final favorites = gFFI.favoritePeersModel;
     final visible = gFFI.peerTabModel.isVisibleEnabled;
@@ -224,20 +255,7 @@ class _DesktopHomePageState extends State<DesktopHomePage>
                 WorkspaceDeviceSection(
                   title: '${translate('My devices')} (${peers.length})',
                   rows: [
-                    for (final peer in peers)
-                      WorkspaceDeviceRow(
-                        name: peer.hostname.isEmpty ? peer.id : peer.hostname,
-                        detail: '${peer.platform} · ${peer.id} · ${devicePresence(context, peer.id, peer.online)}',
-                        icon: isMobileAccountPeer(peer)
-                            ? Icons.phone_android_outlined
-                            : Icons.desktop_windows_outlined,
-                        action: Row(mainAxisSize: MainAxisSize.min, children: [
-                          RemoveSavedDevice(peer.id, closeDetails: false),
-                          TextButton(
-                          onPressed: peer.online ? () => connect(context, peer.id) : null,
-                          child: Text(translate('Connect')),
-                        )]),
-                      ),
+                    for (final peer in peers) _savedDeviceRow(context, peer),
                   ],
                 ),
             ],
@@ -919,8 +937,11 @@ class _DesktopHomePageState extends State<DesktopHomePage>
     rustDeskWinManager.setMethodHandler((call, fromWindowId) async {
       // Wallpaper bytes are private session data and must never reach the window log.
       if (call.method == 'miaoWallpaperScope') {
-        return fromWindowId > 0 && call.arguments is String
-            ? miaoAccount.sessionWallpaperScope(call.arguments as String) : null;
+        if (fromWindowId <= 0 || call.arguments is! String) return null;
+        final id = call.arguments as String;
+        return isMacOS || isWindows
+            ? miaoAccount.verifiedSessionWallpaperScope(id)
+            : miaoAccount.sessionWallpaperScope(id);
       }
       if (call.method == 'miaoSessionWallpaper') {
         final args = call.arguments;

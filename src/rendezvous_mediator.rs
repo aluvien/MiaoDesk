@@ -306,6 +306,8 @@ pub struct RendezvousMediator {
 
 impl RendezvousMediator {
     pub fn restart() {
+        #[cfg(target_os = "macos")]
+        crate::platform::reset_registration_error();
         SHOULD_EXIT.store(true, Ordering::SeqCst);
         MANUAL_RESTARTED.store(true, Ordering::SeqCst);
         MANUAL_RESTART_NOTIFY.notify_waiters();
@@ -325,22 +327,101 @@ impl RendezvousMediator {
             crate::updater::start_auto_update();
         }
         check_zombie();
-        let server = new_server();
+        #[cfg(target_os = "macos")]
+        Self::serve_console().await;
+        #[cfg(not(target_os = "macos"))]
+        Self::serve(new_server()).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    async fn serve_console() {
+        loop {
+            if !crate::platform::can_host() {
+                sleep(0.5).await;
+                continue;
+            }
+            let session = match crate::platform::ConsoleSession::subscribe() {
+                Ok(session) => session,
+                Err(err) => {
+                    hbb_common::throttled_log!(
+                        Duration::from_secs(60),
+                        error,
+                        "Console monitor: {err}"
+                    );
+                    sleep(1.).await;
+                    continue;
+                }
+            };
+            if !session.active() {
+                continue;
+            }
+            match tokio::task::spawn_blocking(crate::platform::prepare_registration).await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    hbb_common::throttled_log!(
+                        Duration::from_secs(60),
+                        error,
+                        "Device registration unavailable: {err}"
+                    );
+                    sleep(1.).await;
+                    continue;
+                }
+                Err(err) => {
+                    log::error!("Cannot check device registration: {err}");
+                    sleep(1.).await;
+                    continue;
+                }
+            }
+            if !session.active() {
+                continue;
+            }
+            let server = new_server();
+            server.write().unwrap().console = Some(session.clone());
+            if crate::platform::is_installed() {
+                let lan = session.clone();
+                std::thread::spawn(move || {
+                    while lan.active() {
+                        if let Err(err) = super::lan::start_listening(&lan) {
+                            hbb_common::throttled_log!(
+                                Duration::from_secs(60),
+                                warn,
+                                "LAN listener: {err}"
+                            );
+                            std::thread::sleep(Duration::from_secs(1));
+                        }
+                    }
+                });
+            }
+            tokio::select! {
+                _ = session.watch() => {}
+                _ = direct_server(server.clone()) => {}
+                _ = Self::serve(server.clone()) => {}
+            }
+            session.cancellation().cancel();
+            server.write().unwrap().close_connections();
+            Config::reset_online();
+        }
+    }
+
+    async fn serve(server: ServerPtr) {
         if config::option2bool("stop-service", &Config::get_option("stop-service")) {
             crate::test_rendezvous_server();
         }
-        let server_cloned = server.clone();
-        tokio::spawn(async move {
-            direct_server(server_cloned).await;
-        });
-        #[cfg(target_os = "android")]
-        let start_lan_listening = true;
-        #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        let start_lan_listening = crate::platform::is_installed();
-        if start_lan_listening {
-            std::thread::spawn(move || {
-                allow_err!(super::lan::start_listening());
+        #[cfg(not(target_os = "macos"))]
+        {
+            let server_cloned = server.clone();
+            tokio::spawn(async move {
+                direct_server(server_cloned).await;
             });
+            #[cfg(target_os = "android")]
+            let start_lan_listening = true;
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            let start_lan_listening = crate::platform::is_installed();
+            if start_lan_listening {
+                std::thread::spawn(move || {
+                    allow_err!(super::lan::start_listening());
+                });
+            }
         }
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
@@ -359,7 +440,14 @@ impl RendezvousMediator {
                     let server = server.clone();
                     let timeout = timeout.clone();
                     futs.push(tokio::spawn(async move {
-                        if let Err(err) = Self::start(server, host).await {
+                        #[cfg(target_os = "macos")]
+                        let result = tokio::select! {
+                            _ = crate::server::console_ended(&Arc::downgrade(&server)) => return,
+                            result = Self::start(server.clone(), host) => result,
+                        };
+                        #[cfg(not(target_os = "macos"))]
+                        let result = Self::start(server, host).await;
+                        if let Err(err) = result {
                             #[cfg(target_os = "macos")]
                             if crate::platform::is_host_unreachable_error(&err) {
                                 // An app update can briefly invalidate its Local Network policy.
@@ -540,6 +628,16 @@ impl RendezvousMediator {
         server: &ServerPtr,
         update_latency: &mut impl FnMut(),
     ) -> ResultType<()> {
+        #[cfg(target_os = "macos")]
+        if !server
+            .read()
+            .unwrap()
+            .console
+            .as_ref()
+            .is_some_and(|session| session.active())
+        {
+            bail!("Inactive macOS console");
+        }
         match msg {
             Some(rendezvous_message::Union::RegisterPeerResponse(rpr)) => {
                 update_latency();
@@ -1313,6 +1411,9 @@ impl RendezvousMediator {
         }
         let mut msg_out = Message::new();
         let pk = Config::get_key_pair().1;
+        #[cfg(target_os = "macos")]
+        let uuid = crate::platform::registration_uuid()?;
+        #[cfg(not(target_os = "macos"))]
         let uuid = hbb_common::get_uuid();
         let id = Config::get_id();
         msg_out.set_register_pk(RegisterPk {
@@ -1332,6 +1433,12 @@ impl RendezvousMediator {
             let mut solving = SOLVING_PK_MISMATCH.lock().await;
             if solving.is_empty() || *solving == self.host {
                 log::info!("UUID_MISMATCH received from {}", self.host);
+                #[cfg(target_os = "macos")]
+                if crate::platform::reject_legacy_registration()? {
+                    Config::set_key_confirmed(false);
+                    Config::reset_online();
+                    bail!("Existing macOS registration rejected. Check the server or change the ID before retrying");
+                }
                 Config::set_key_confirmed(false);
                 Config::update_id();
                 *solving = self.host.clone();
@@ -1483,6 +1590,10 @@ enum Sink<'a> {
 
 impl Sink<'_> {
     async fn send(self, msg: &Message) -> ResultType<()> {
+        #[cfg(target_os = "macos")]
+        if !crate::platform::can_host() {
+            bail!("Inactive macOS console");
+        }
         match self {
             Sink::Framed(socket, addr) => socket.send(msg, addr.to_owned()).await,
             Sink::Stream(stream) => stream.send(msg).await,

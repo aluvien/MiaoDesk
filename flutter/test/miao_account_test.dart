@@ -7,12 +7,71 @@ import 'package:flutter_hbb/models/miao_account.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  test('Mac retries unreadable wallpaper without deleting the session preview',
+  const remoteKey = '0123456789abcdef0123456789abcdef';
+  AccountDirectory directory({bool conflict = false}) => AccountDirectory.fromJson({
+        'owner': 'test', 'revision': 1, 'favorites': [],
+        'current_device_id': '100001', 'current_device_key': 'local',
+        'devices': [
+          {'id': '100001', 'device_key': 'local'},
+          {'id': '100002', 'device_key': remoteKey, 'route_conflict': conflict},
+        ],
+      });
+
+  test('Session wallpaper scope waits only for an in-flight first account sync', () async {
+    final account = MiaoAccount();
+    addTearDown(account.clear);
+    expect(await account.verifiedSessionWallpaperScope('100002'), isNull);
+    account.signIn('https://example.invalid', 'first', 'test', () {});
+    expect(await account.verifiedSessionWallpaperScope('100002'), isNull);
+    account.busy = true;
+    final pending = account.verifiedSessionWallpaperScope('100002');
+    account.directory = directory();
+    account.busy = false;
+    account.notifyListeners();
+    expect(await pending, {'key': remoteKey, 'generation': account.generation});
+    expect(await account.verifiedSessionWallpaperScope('100001'), isNull);
+    account.directory = directory(conflict: true);
+    expect(await account.verifiedSessionWallpaperScope('100002'), isNull);
+  });
+
+  test('Session wallpaper scope rejects an account change or a failed sync', () async {
+    final account = MiaoAccount();
+    addTearDown(account.clear);
+    account.signIn('https://example.invalid', 'first', 'test', () {});
+    account.busy = true;
+    final previous = account.verifiedSessionWallpaperScope('100002');
+    account.signIn('https://example.invalid', 'second', 'test', () {});
+    account.directory = directory();
+    expect(await previous, isNull);
+
+    account.directory = null;
+    account.busy = true;
+    final failed = account.verifiedSessionWallpaperScope('100002');
+    account.busy = false;
+    account.failed = true;
+    account.notifyListeners();
+    expect(await failed, isNull);
+  });
+
+  testWidgets('Session wallpaper scope times out when the directory never arrives',
+      (tester) async {
+    final account = MiaoAccount()
+      ..signIn('https://example.invalid', 'first', 'test', () {})
+      ..busy = true;
+    try {
+      final pending = account.verifiedSessionWallpaperScope('100002');
+      await tester.pump(const Duration(seconds: 6));
+      expect(await pending, isNull);
+    } finally {
+      account.clear();
+    }
+  });
+
+  test('Desktop retries unreadable wallpaper without deleting the session preview',
       () async {
     const channel = MethodChannel('org.rustdesk.rustdesk/host');
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    debugDefaultTargetPlatformOverride = TargetPlatform.macOS;
     addTearDown(() {
       debugDefaultTargetPlatformOverride = null;
       messenger.setMockMethodCallHandler(channel, null);
@@ -20,24 +79,50 @@ void main() {
     final account = MiaoAccount();
     Uint8List? data;
     messenger.setMockMethodCallHandler(channel, (call) async => data);
-    expect(await account.wallpaperUpdate(), isEmpty);
-    expect(account.wallpaperUnavailable, isTrue);
-    data = Uint8List.fromList([255, 216, 255, 224, 255, 217]);
-    expect(await account.wallpaperUpdate(), {'wallpaper': '/9j/4P/Z'});
-    expect(account.wallpaperUnavailable, isFalse);
-    data = null;
-    expect(await account.wallpaperUpdate(), isEmpty);
-    account.clear();
-    expect(account.wallpaperUnavailable, isFalse);
-    account.signIn('https://example.invalid', 'one', 'demo', () {});
-    addTearDown(account.clear);
-    expect(await account.authorizeWallpaper('select'), isNull);
-    messenger.setMockMethodCallHandler(channel, (call) async {
-      expect(call.method, 'authorizeWallpaperThumbnail');
-      account.clear();
-      return Uint8List.fromList([255, 216, 255, 224, 255, 217]);
+    for (final platform in [TargetPlatform.macOS, TargetPlatform.windows]) {
+      debugDefaultTargetPlatformOverride = platform;
+      expect(await account.wallpaperUpdate(), isEmpty);
+      data = Uint8List.fromList([255, 216, 255, 224, 255, 217]);
+      expect(await account.wallpaperUpdate(), {'wallpaper': '/9j/4P/Z'});
+      data = null;
+      expect(await account.wallpaperUpdate(), isEmpty);
+    }
+  });
+
+  test('distinct instances sharing a route stay visible but cannot connect', () {
+    final directory = AccountDirectory.fromJson({
+      'owner': 'test', 'revision': 1, 'current_device_id': '123456789',
+      'current_device_key': 'local', 'favorites': [],
+      'devices': [
+        for (final key in ['local', 'a', 'b'])
+          {'device_key': key, 'id': '123456789', 'online': true,
+            'wallpaper': 'x', 'offline_wallpaper': 'y'},
+      ],
     });
-    expect(await account.authorizeWallpaper('select'), isNull);
+    final rows = directory.savedDevices('test', '');
+    expect(rows.map((row) => row['device_key']), ['a', 'b']);
+    expect(rows.every((row) => row['online'] == false &&
+        !row.containsKey('wallpaper') && !row.containsKey('offline_wallpaper')), isTrue);
+    expect(directory.deviceFor('123 456 789'), isNull);
+    expect(directory.routeConflict('123456789'), isTrue);
+  });
+
+  test('an invalid device key cannot address a cached preview', () {
+    final account = MiaoAccount()..directory = directory();
+    account.directory!.devices.last['device_key'] = 42;
+    expect(account.wallpaperDeviceKey('100002'), isNull);
+    expect(account.sessionWallpaperFor('100002'), isNull);
+  });
+
+  test('manual names win and network endpoints are never default names', () {
+    const original = {'id': '1000000001', 'system_name': '小林的 Mac Studio'};
+    expect(AccountDirectory.deviceName(original), original['system_name']);
+    expect(AccountDirectory.deviceName({...original, 'custom_name': '192.0.2.1'}), '192.0.2.1');
+    for (final bad in ['', ' ', 'localhost', '192.0.2.1', '192.0.2.1:3344',
+      '::1', '[2001:db8::1]:1234', 'fe80::1%en0']) {
+      expect(AccountDirectory.deviceName({...original, 'system_name': bad}), original['id']);
+      expect(AccountDirectory.deviceName({...original, 'system_name': bad, 'name': 'Test Mac'}), 'Test Mac');
+    }
   });
 
   test('only a confirmed expired or revoked session clears saved login', () {

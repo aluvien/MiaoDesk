@@ -42,7 +42,7 @@ void _withVerificationAccess(
     }
   }
 
-  if (unlocked || !bind.mainIsInstalled()) {
+  if (unlocked || !MacSettingsWindow.installed) {
     await run();
   } else {
     _unlockSettings(run);

@@ -684,8 +684,8 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                     break;
                                 }
                                 Ok(Some(data)) => {
-                                    // On Linux/macOS, the protected `_service` channel is used only for
-                                    // syncing config between root service and the active user process.
+                                    // Linux syncs the active user's settings here. macOS only
+                                    // acknowledges the service probe and keeps settings local.
                                     //
                                     // NOTE: `is_service_ipc_postfix()` also includes `_uinput_*`, but those
                                     // channels are handled by the dedicated uinput listener/protocol in
@@ -702,7 +702,18 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                                 ipc_auth::log_rejected_sync_client(err);
                                                 break;
                                             }
+                                            #[cfg(target_os = "linux")]
                                             handle(data, &mut stream).await;
+                                            #[cfg(target_os = "macos")]
+                                            {
+                                                // A root profile cannot serve as another user's
+                                                // source of identity, secrets or device grants.
+                                                // The existing service liveness probe accepts this reply.
+                                                allow_err!(stream.send(&Data::SecurityConfigError(
+                                                    "macOS service configuration is private to its user".into(),
+                                                )).await);
+                                                break;
+                                            }
                                         } else {
                                             log::warn!(
                                                 "Rejected non-sync data on protected _service IPC channel: postfix={}, data_kind={:?}, peer_uid={:?}",
@@ -714,6 +725,7 @@ pub(crate) async fn start_with_listener(postfix: &str, mut incoming: Incoming) {
                                             // alive while repeatedly receiving invalid traffic.
                                             break;
                                         }
+                                        #[cfg(target_os = "linux")]
                                         continue;
                                     }
                                     handle(data, &mut stream).await;
@@ -948,6 +960,12 @@ async fn handle(data: Data, stream: &mut Connection) {
         }
         Data::OnlineStatus(_) => {
             let x = config::get_online_state();
+            #[cfg(target_os = "macos")]
+            let x = if !crate::platform::can_host() {
+                -1
+            } else {
+                x
+            };
             let confirmed = Config::get_key_confirmed();
             allow_err!(stream.send(&Data::OnlineStatus(Some((x, confirmed)))).await);
         }
@@ -1000,6 +1018,11 @@ async fn handle(data: Data, stream: &mut Connection) {
         Data::Config((name, value)) => match value {
             None => {
                 let value;
+                #[cfg(all(target_os = "macos", feature = "flutter"))]
+                if name == "miaodesk-account-route" {
+                    allow_err!(stream.send(&Data::Config((name, crate::miao_instance::host_route()))).await);
+                    return;
+                }
                 if name == "id" {
                     value = Some(Config::get_id());
                 } else if name == "temporary-password" {
@@ -1052,6 +1075,59 @@ async fn handle(data: Data, stream: &mut Connection) {
                 allow_err!(stream.send(&Data::Config((name, value))).await);
             }
             Some(value) => {
+                #[cfg(target_os = "macos")]
+                if name == "miaodesk-commit-id" {
+                    let mut ack = None;
+                    if stream.peer_uid() == Some(0) && !Config::is_disable_change_id() {
+                        if let Some((previous, rest)) = value.split_once(':') {
+                            if let Some((encoded, next)) = rest.split_once(':') {
+                                if previous == Config::get_id()
+                                    && hbb_common::is_valid_custom_id(next)
+                                    && crate::platform::registration_uuid()
+                                        .is_ok_and(|uuid| crate::encode64(uuid) == encoded)
+                                {
+                                    Config::set_key_confirmed(false);
+                                    Config::set_id(next);
+                                    RendezvousMediator::restart();
+                                    ack = Some(next.to_owned());
+                                }
+                            }
+                        }
+                    }
+                    allow_err!(stream.send(&Data::Config((name, ack))).await);
+                    return;
+                }
+                #[cfg(target_os = "macos")]
+                if name == "miaodesk-registration-uuid" {
+                    let uuid = if stream.peer_uid() == Some(0)
+                        && crate::platform::is_console_owner()
+                        && value == Config::get_id()
+                    {
+                        crate::platform::registration_uuid().ok().map(crate::encode64)
+                    } else {
+                        None
+                    };
+                    allow_err!(stream.send(&Data::Config((name, uuid))).await);
+                    return;
+                }
+                #[cfg(all(target_os = "macos", feature = "flutter"))]
+                if name == "miaodesk-legacy-owner" {
+                    let uid = unsafe { hbb_common::libc::geteuid() };
+                    let mut ack = None;
+                    if stream.peer_uid() == Some(uid)
+                        && ipc_auth::ensure_peer_executable_matches_current_by_pid_opt(stream.peer_pid(), "").is_ok()
+                    {
+                        match crate::platform::confirm_legacy_owner(&value) {
+                            Ok(()) => {
+                                RendezvousMediator::restart();
+                                ack = Some(value);
+                            }
+                            Err(err) => log::warn!("Legacy registration confirmation failed: {err}"),
+                        }
+                    }
+                    allow_err!(stream.send(&Data::Config((name, ack))).await);
+                    return;
+                }
                 let mut updated = true;
                 if name == "id" {
                     // An empty id would wipe the local id and unconfirm the key (cf. #15626).
@@ -1061,6 +1137,8 @@ async fn handle(data: Data, stream: &mut Connection) {
                     } else {
                         Config::set_key_confirmed(false);
                         Config::set_id(&value);
+                        #[cfg(target_os = "macos")]
+                        RendezvousMediator::restart();
                     }
                 } else if name == "temporary-password" {
                     password::update_temporary_password();
@@ -1597,7 +1675,13 @@ fn user_main_ipc_server_uid() -> ResultType<u32> {
     let prefer_root = crate::platform::linux::is_login_screen_wayland();
     #[cfg(target_os = "macos")]
     let prefer_root = false;
-    select_server_uid_for_user_main_ipc(&server_uids, active_uid(), prefer_root)
+    let active = active_uid();
+    let uid = select_server_uid_for_user_main_ipc(&server_uids, active, prefer_root)?;
+    #[cfg(target_os = "macos")]
+    if Some(uid) != active {
+        bail!("No server for the active console user");
+    }
+    Ok(uid)
 }
 
 #[cfg(target_os = "macos")]
@@ -1883,6 +1967,100 @@ where
             }
         }
     }
+}
+
+#[cfg(all(target_os = "macos", feature = "flutter"))]
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn confirm_legacy_owner(id: String) -> ResultType<()> {
+    const TIMEOUT_MS: u64 = 1000;
+    const KEY: &str = "miaodesk-legacy-owner";
+    let uid = unsafe { hbb_common::libc::geteuid() };
+    let mut conn = unix_credentials::verified_main(TIMEOUT_MS, uid).await?;
+    verify_main_profile(&mut conn, TIMEOUT_MS).await?;
+    conn.send(&Data::Config((KEY.to_owned(), Some(id.clone())))).await?;
+    if !matches!(conn.next_timeout(TIMEOUT_MS).await?,
+        Some(Data::Config((name, Some(ack)))) if name == KEY && ack == id)
+    {
+        bail!("The host did not confirm legacy ownership");
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) async fn user_registration(old_id: &str) -> ResultType<(Connection, Vec<u8>, Vec<String>)> {
+    const TIMEOUT_MS: u64 = 1000;
+    const KEY: &str = "miaodesk-registration-uuid";
+    if unsafe { hbb_common::libc::geteuid() } != 0 || old_id.is_empty() {
+        bail!("Expected root and a known user device ID");
+    }
+    let uid = user_main_ipc_server_uid()?;
+    if uid == 0 {
+        bail!("No active macOS user");
+    }
+    let mut conn = unix_credentials::verified_main(TIMEOUT_MS, uid).await?;
+    conn.send(&Data::Config((KEY.to_owned(), Some(old_id.to_owned())))).await?;
+    let Some(Data::Config((name, Some(uuid)))) = conn.next_timeout(TIMEOUT_MS).await? else {
+        bail!("The active user did not confirm the registration");
+    };
+    if name != KEY || active_uid() != Some(uid) {
+        bail!("The active macOS profile changed");
+    }
+    let bytes = crate::decode64(&uuid)?;
+    if bytes.is_empty() {
+        bail!("Missing active user registration");
+    }
+    conn.send(&Data::Config(("rendezvous_servers".into(), None))).await?;
+    let Some(Data::Config((key, Some(servers)))) = conn.next_timeout(TIMEOUT_MS).await? else {
+        bail!("Missing registration servers");
+    };
+    if key != "rendezvous_servers" || servers.is_empty() || active_uid() != Some(uid) {
+        bail!("The active macOS profile changed");
+    }
+    Ok((conn, bytes, servers.split(',').map(str::to_owned).collect()))
+}
+
+// Keep the authenticated stream open across the registration request. A new
+// connection after a console switch would target the next user's service.
+#[cfg(target_os = "macos")]
+pub(crate) async fn commit_user_id(
+    mut conn: Connection, previous: &str, uuid: &[u8], next: &str,
+) -> ResultType<()> {
+    const KEY: &str = "miaodesk-commit-id";
+    let payload = format!("{previous}:{}:{next}", crate::encode64(uuid));
+    conn.send(&Data::Config((KEY.into(), Some(payload)))).await?;
+    if !matches!(conn.next_timeout(1000).await?,
+        Some(Data::Config((key, Some(id)))) if key == KEY && id == next)
+    {
+        bail!("The original macOS host did not confirm its ID change");
+    }
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", feature = "flutter"))]
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn account_route(instance: &str, id: &str) -> bool {
+    const TIMEOUT_MS: u64 = 1000;
+    let query = async {
+        let uid = unsafe { hbb_common::libc::geteuid() };
+        let mut conn = unix_credentials::verified_main(TIMEOUT_MS, uid).await?;
+        verify_main_profile(&mut conn, TIMEOUT_MS).await?;
+        verify_account_route(&mut conn, instance, id, TIMEOUT_MS).await
+    };
+    matches!(timeout(TIMEOUT_MS, query).await, Ok(Ok(true)))
+}
+
+#[cfg(all(target_os = "macos", feature = "flutter"))]
+async fn verify_account_route<T: AsyncRead + AsyncWrite + Unpin>(
+    conn: &mut ConnectionTmpl<T>,
+    instance: &str,
+    id: &str,
+    ms_timeout: u64,
+) -> ResultType<bool> {
+    const KEY: &str = "miaodesk-account-route";
+    conn.send(&Data::Config((KEY.to_owned(), None))).await?;
+    let reply = conn.next_timeout(ms_timeout).await?;
+    Ok(matches!(reply, Some(Data::Config((name, Some(route))))
+        if name == KEY && route == format!("{instance}:{id}")))
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -2757,4 +2935,33 @@ async fn mac_main_ipc_rejects_another_home_before_sync() {
         let (result, ()) = tokio::join!(verify_main_profile(&mut client, 1000), reply);
         assert_eq!(result.is_ok(), same_home);
     }
+}
+
+#[cfg(all(test, target_os = "macos", feature = "flutter"))]
+#[tokio::test]
+async fn account_route_requires_a_live_matching_host() {
+    for (route, expected) in [
+        (Some("instance:1234567890"), true),
+        (Some("another:1234567890"), false),
+        (Some("instance:600000000"), false),
+        (None, false),
+    ] {
+        let (a, b) = tokio::io::duplex(4096);
+        let mut client = ConnectionTmpl::new(a);
+        let mut server = ConnectionTmpl::new(b);
+        let reply = async {
+            let Some(Data::Config((name, None))) = server.next().await.unwrap() else {
+                panic!("Missing account-route request");
+            };
+            server.send(&Data::Config((name, route.map(str::to_owned)))).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            verify_account_route(&mut client, "instance", "1234567890", 1000), reply
+        );
+        assert_eq!(result.unwrap(), expected);
+    }
+    let (a, b) = tokio::io::duplex(4096);
+    drop(b);
+    assert!(verify_account_route(&mut ConnectionTmpl::new(a), "instance", "1234567890", 1000)
+        .await.is_err());
 }

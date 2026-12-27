@@ -37,6 +37,10 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
 
   bool _hasCustomShortcuts() {
     final current = shortcutBindingMapsFrom(_readJson()['bindings']);
+    if (widget.macSettings) {
+      current.removeWhere((item) =>
+          (item['action'] as String).startsWith(macLocalShortcutPrefix));
+    }
     final defaults = _defaultBindings();
     if (current.length != defaults.length) return true;
     return !defaults.every((item) => current.any((binding) =>
@@ -72,6 +76,12 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
   Widget _workspaceShortcuts(bool enabled) {
     final groups = _groupsForCurrentPlatform();
     final available = {for (final e in allActionEntries(groups)) e.id: e};
+    if (widget.macSettings) {
+      available[macBossShortcut] = const KeyboardShortcutActionEntry(
+          macBossShortcut, 'Hide or show all client windows');
+      available[macPrivacyShortcut] = const KeyboardShortcutActionEntry(
+          macPrivacyShortcut, 'Turn the privacy screen on or off');
+    }
     final dim = translate('Not available in this version');
     const grey = TextStyle(fontSize: 11, color: Colors.black54);
 
@@ -125,6 +135,15 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
     Widget footer(String label, VoidCallback? action) =>
         Align(alignment: Alignment.centerRight, child: button(label, action));
 
+    List<String> keycaps(String shortcut) {
+      final keys = shortcut.split('+');
+      if (widget.macSettings && keys.length == 3 &&
+          keys[0] == 'Cmd' && keys[1] == 'Option') {
+        return ['Option', 'Cmd', keys.last];
+      }
+      return keys;
+    }
+
     Widget keycap(String key) => Container(
         constraints: const BoxConstraints(minWidth: 27, minHeight: 20),
         margin: const EdgeInsets.only(left: 6),
@@ -146,7 +165,15 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
       return Tooltip(
           message: entry == null
               ? dim
-              : enabled
+              : entry.id == macBossShortcut
+                  ? (Localizations.localeOf(context).languageCode == 'zh'
+                      ? '在本机隐藏或显示妙连的所有窗口。'
+                      : 'Hide or show all MiaoDesk windows on this Mac.')
+                  : entry.id == macPrivacyShortcut
+                      ? (Localizations.localeOf(context).languageCode == 'zh'
+                          ? '仅适用于支持共享防窥屏保的 Mac，并受远端授权限制。'
+                          : 'Requires a Mac with shared privacy screen support and remote permission.')
+                      : enabled
                   ? ''
                   : translate('Enable keyboard shortcuts in remote session'),
           child: Row(children: [
@@ -161,9 +188,12 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
                       alignment: Alignment.centerRight,
                       fit: BoxFit.scaleDown,
                       child: Row(children: [
-                        for (final key in shortcut.split('+')) keycap(key)
+                        for (final key in keycaps(shortcut)) keycap(key)
                       ]))),
-            SizedBox(
+            if (widget.macSettings)
+              const SizedBox(width: 16)
+            else
+              SizedBox(
                 width: 32,
                 height: 30,
                 child: shortcut == null
@@ -177,6 +207,23 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
           ]));
     }
 
+    final functions = <String, String?>{
+      for (final item in _functions.entries) ...{
+        if (widget.macSettings && item.value == kShortcutActionSwitchDisplayPrev)
+          'Disable privacy mode while being controlled': null,
+        if (widget.macSettings && item.value == kShortcutActionToggleMute)
+          'Show or hide the floating button': null,
+        if (widget.macSettings && item.value == kShortcutActionSendCtrlAltDel)
+          'Hide or show all client windows': macBossShortcut,
+        if (widget.macSettings && item.value == kShortcutActionCloseTab)
+          'Turn the privacy screen on or off': macPrivacyShortcut,
+        item.key: item.value,
+      },
+    };
+    final local = widget.macSettings
+        ? ShortcutModel.readBindings().where((b) =>
+            (b['action'] as String).startsWith(macLocalShortcutPrefix)).toList()
+        : <Map<String, dynamic>>[];
     final extra = {
       for (final group in groups)
         group.titleKey: allActionEntries([group])
@@ -184,18 +231,23 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
             .toList(),
     };
     return ListView(padding: const EdgeInsets.all(20), children: [
-      // Restore when local shortcuts can be added and persisted.
-      // section(
-      //     'Local-only shortcuts', 'Keyboard shortcuts are handled locally.'),
-      // card([
-      //   Row(children: [
-      //     Expanded(
-      //         child: Text(translate('No shortcuts configured'),
-      //             style: const TextStyle(fontSize: 13, color: Colors.black54))),
-      //     Text(dim, style: grey),
-      //   ]),
-      //   Tooltip(message: dim, child: footer('Add local shortcut', null)),
-      // ]),
+      if (widget.macSettings) ...[
+        if (!enabled) widget.headerBanner!,
+        section('Local-only shortcuts', Localizations.localeOf(context).languageCode == 'zh'
+            ? '远控时组合键仅在本机响应。没有对应菜单操作的按键会被拦截。'
+            : 'Only local menu commands run during remote sessions. Other assigned keys are blocked.'),
+        card([
+          if (local.isEmpty)
+            Align(alignment: Alignment.centerLeft,
+                child: Text(translate('No shortcuts configured'),
+                    style: const TextStyle(fontSize: 13, color: Colors.black54))),
+          for (final binding in local)
+            shortcutRow(translate('Local-only shortcuts'),
+                KeyboardShortcutActionEntry(binding['action'] as String, 'Local-only shortcuts')),
+          footer('Add local shortcut', enabled ? () => _onEdit(
+              const KeyboardShortcutActionEntry(macLocalShortcutPrefix, 'Local-only shortcuts')) : null),
+        ]),
+      ],
       section(
           'Function shortcuts',
           !enabled
@@ -203,13 +255,14 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
               : ShortcutModel.isPassThrough()
                   ? 'shortcut-passthrough-tip'
                   : 'These shortcuts trigger local actions without being sent to the remote device.',
-          controls: widget.headerBanner),
+          controls: widget.macSettings ? null : widget.headerBanner),
       card([
-        for (final item in _functions.entries)
+        for (final item in functions.entries)
           shortcutRow(translate(item.key), available[item.value]),
         footer('Restore default shortcuts',
             enabled && _hasCustomShortcuts() ? _confirmWorkspaceReset : null),
       ]),
+      if (widget.macSettings && enabled) widget.headerBanner!,
       // Restore when Windows mappings can be edited and reset.
       // section('Remote Windows key mapping',
       //     'Map local keys to the corresponding keys on a remote Windows device.'),

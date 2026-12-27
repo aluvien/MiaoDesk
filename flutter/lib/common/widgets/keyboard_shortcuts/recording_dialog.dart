@@ -28,7 +28,8 @@ class RecordingResult {
   /// the new one.
   final String? clearActionId;
 
-  RecordingResult(this.binding, this.clearActionId);
+  final bool clear;
+  RecordingResult(this.binding, this.clearActionId, {this.clear = false});
 }
 
 /// Show the recording dialog.
@@ -42,6 +43,7 @@ class RecordingResult {
 Future<RecordingResult?> showRecordingDialog({
   required BuildContext context,
   bool workspace = false,
+  bool allowClear = false,
   required String actionId,
   required String actionLabel,
   required List<Map<String, dynamic>> existingBindings,
@@ -53,6 +55,7 @@ Future<RecordingResult?> showRecordingDialog({
     barrierColor: workspace ? const Color(0x33000000) : null,
     builder: (ctx) => _RecordingDialog(
       workspace: workspace,
+      allowClear: allowClear,
       actionId: actionId,
       actionLabel: actionLabel,
       existingBindings: existingBindings,
@@ -63,6 +66,7 @@ Future<RecordingResult?> showRecordingDialog({
 
 class _RecordingDialog extends StatefulWidget {
   final bool workspace;
+  final bool allowClear;
   final String actionId;
   final String actionLabel;
   final List<Map<String, dynamic>> existingBindings;
@@ -70,6 +74,7 @@ class _RecordingDialog extends StatefulWidget {
 
   const _RecordingDialog({
     required this.workspace,
+    required this.allowClear,
     required this.actionId,
     required this.actionLabel,
     required this.existingBindings,
@@ -462,6 +467,12 @@ class _RecordingDialogState extends State<_RecordingDialog> {
           ),
         ),
         actions: [
+          if (widget.allowClear)
+            MiaoDesktopDialogButton(
+              label: translate('Clear'),
+              onPressed: () => Navigator.of(context).pop(
+                  RecordingResult({}, null, clear: true)),
+            ),
           MiaoDesktopDialogButton(
             label: translate('Cancel'),
             onPressed: () => Navigator.of(context).pop(),

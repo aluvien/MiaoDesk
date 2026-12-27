@@ -107,6 +107,23 @@ class MacSettingsWindow extends StatefulWidget {
 
   static const sessionShortcutsMethod = 'openSessionShortcuts';
 
+  // The core also uses its legacy installation check for system services.
+  // Recognize the branded bundle for settings without changing those services.
+  static bool isInstalledBundle(String executable) =>
+      executable == '/Applications/MiaoDesk.app/Contents/MacOS/RustDesk';
+
+  static bool get installed => bind.mainIsInstalled() ||
+      (isMacOS && isInstalledBundle(Platform.resolvedExecutable));
+
+  static Future<void> lockIfOpen() async {
+    final id = _id;
+    if (!isMacOS || id == null || isUnlockPinDisabled() ||
+        bind.mainGetUnlockPin().isEmpty) return;
+    if ((await DesktopMultiWindow.getAllSubWindowIds()).contains(id)) {
+      await DesktopMultiWindow.invokeMethod(id, 'lockClientSettings', null);
+    }
+  }
+
   static bool get _sessionShortcutsAllowed =>
       (isMacOS || isWindows) &&
       !bind.isDisableSettings() &&
@@ -287,12 +304,148 @@ class _DesktopSettingsGuardState extends State<DesktopSettingsGuard>
       });
 }
 
-class _MacSettingsWindowState extends State<MacSettingsWindow> {
+class _MacSettingsWindowState extends State<MacSettingsWindow>
+    with WidgetsBindingObserver {
+  static const _mobilePathKey = 'miaodesk-mobile-transfer-directory';
+  String? _loginStatus;
+  bool? _keepAwake;
+  String _mobilePath = '';
+  bool _changingLogin = false;
+  bool _changingAwake = false;
+  bool _choosingPath = false;
+  late bool _clientLocked = isMacOS && MacSettingsWindow.installed &&
+      !isUnlockPinDisabled() && bind.mainGetUnlockPin().isNotEmpty;
+
+  String _text(String zh, String en) =>
+      Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (isMacOS && state == AppLifecycleState.resumed && selected == 'general') {
+      _refreshGeneral();
+    }
+  }
+
+  Future<void> _refreshGeneral() async {
+    Future<void> read<T>(String label, Future<T> Function() load,
+        ValueChanged<T> apply, T fallback) async {
+      T value;
+      try {
+        value = await load();
+      } catch (e) {
+        debugPrint('Cannot read $label: $e');
+        value = fallback;
+      }
+      if (mounted) setState(() => apply(value));
+    }
+
+    await Future.wait([
+      read<String?>('login item',
+          () => kMacOSPermChannel.invokeMethod<String>('loginItemStatus'),
+          (status) {
+            if (!_changingLogin) _loginStatus = status ?? 'unavailable';
+          }, 'unavailable'),
+      read<bool?>('sleep preference',
+          () => kMacOSPermChannel.invokeMethod<bool>('keepSystemAwake'),
+          (awake) {
+            if (!_changingAwake) _keepAwake = awake;
+          }, null),
+      read<String>('mobile transfer directory', () async {
+        final path = bind.mainGetLocalOption(key: _mobilePathKey);
+        return path.isEmpty ? await bind.mainGetHomeDir() : path;
+      }, (path) {
+        if (!_choosingPath) _mobilePath = path;
+      }, ''),
+    ]);
+  }
+
+  Future<void> _setLogin(bool value) async {
+    if (_changingLogin) return;
+    setState(() => _changingLogin = true);
+    try {
+      final status = await kMacOSPermChannel.invokeMethod<String>('setLoginItem', value);
+      if (!mounted) return;
+      setState(() => _loginStatus = status);
+      if (value ? status != 'enabled' && status != 'approval'
+          : status != 'disabled' && status != 'missing') {
+        showToast(translate('Operation failed'));
+      }
+    } catch (e) {
+      debugPrint('Cannot change login item: $e');
+      if (mounted) showToast(translate('Operation failed'));
+    } finally {
+      if (mounted) {
+        setState(() => _changingLogin = false);
+        await _refreshGeneral();
+      }
+    }
+  }
+
+  Future<void> _setAwake(bool value) async {
+    if (_changingAwake) return;
+    setState(() => _changingAwake = true);
+    try {
+      final enabled = await kMacOSPermChannel.invokeMethod<bool>('keepSystemAwake', value);
+      if (mounted) setState(() => _keepAwake = enabled);
+    } catch (e) {
+      debugPrint('Cannot change sleep preference: $e');
+      if (mounted) showToast(translate('Operation failed'));
+    } finally {
+      if (mounted) setState(() => _changingAwake = false);
+    }
+  }
+
+  Future<void> _chooseMobilePath() async {
+    if (_choosingPath) return;
+    setState(() => _choosingPath = true);
+    try {
+      final path = await kMacOSPermChannel.invokeMethod<String>(
+          'selectMobileTransferDirectory', _mobilePath);
+      if (!mounted || path == null || path.isEmpty) return;
+      await bind.mainSetLocalOption(key: _mobilePathKey, value: path);
+      if (bind.mainGetLocalOption(key: _mobilePathKey) != path) {
+        throw StateError('Directory preference could not be saved');
+      }
+      if (mounted) setState(() => _mobilePath = path);
+    } catch (e) {
+      debugPrint('Cannot set mobile transfer directory: $e');
+      if (mounted) showToast(translate('Operation failed'));
+    } finally {
+      if (mounted) setState(() => _choosingPath = false);
+    }
+  }
+
+  Future<void> _openMobilePath() async {
+    try {
+      if (await kMacOSPermChannel.invokeMethod<bool>(
+          'openMobileTransferDirectory', _mobilePath) == true) return;
+    } catch (e) {
+      debugPrint('Cannot open mobile transfer directory: $e');
+    }
+    if (mounted) showToast(translate('Operation failed'));
+  }
+
+  Widget _mobileDirectory() => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Row(children: [
+          Expanded(child: macLabel('Mobile file storage location', size: 13)),
+          macButton('Change path', _choosingPath ? null : _chooseMobilePath),
+          const SizedBox(width: 7),
+          macButton('Open folder', _mobilePath.isEmpty ? null : _openMobilePath),
+        ]),
+        const SizedBox(height: 3),
+        Tooltip(
+            message: _text('用于移动设备首次连接时的默认目录，已保存的目录优先。',
+                'Default directory for a new mobile connection. A saved directory takes precedence.'),
+            child: Text(_mobilePath, maxLines: 1, overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12, color: Colors.black54))),
+      ]));
   late final controller = WindowController.fromWindowId(widget.id);
   late String selected;
   late bool advanced;
-  bool securityLocked = bind.mainIsInstalled(),
-      networkLocked = bind.mainIsInstalled();
+  bool securityLocked = MacSettingsWindow.installed,
+      networkLocked = MacSettingsWindow.installed;
   bool _editingNetwork = false;
   Future<bool>? _proxyStatus;
   late final _statusMenu = DesktopMultiWindow.invokeMethod(
@@ -305,9 +458,21 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     Get.put<RxBool>(mainGetBoolOptionSync(kOptionStopService).obs,
         tag: 'stop-service');
     DesktopMultiWindow.setMethodHandler((call, from) async {
+      if (call.method == 'lockClientSettings' && mounted && isMacOS &&
+          !isUnlockPinDisabled() && bind.mainGetUnlockPin().isNotEmpty) {
+        Navigator.of(context).popUntil((route) => route.isFirst);
+        gFFI.dialogManager.dismissAll();
+        setState(() {
+          _clientLocked = true;
+          securityLocked = true;
+          networkLocked = true;
+        });
+        return;
+      }
       if (call.method == 'settingsPage' && mounted) {
         // A second Settings command must not discard an open code editor.
         if (ModalRoute.of(context)?.isCurrent == false) return;
@@ -319,6 +484,7 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     DesktopMultiWindow.setMethodHandler(null);
     super.dispose();
   }
@@ -330,11 +496,13 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
       selected = name.replaceFirst('advanced-', '');
       advanced = name.startsWith('advanced-') || !tabs.containsKey(selected);
     });
+    if (isMacOS && selected == 'general' && !advanced) _refreshGeneral();
     final showUnlock = (selected == 'safety' && securityLocked) ||
         (selected == 'network' && networkLocked);
     final size = advanced
         ? MacSettingsWindow.detailSize
-        : Size(640, tabs[selected]!.$3 + (showUnlock ? 50 : 0));
+        : Size(640, (isMacOS && selected == 'safety' ? 434 : tabs[selected]!.$3) +
+            (showUnlock ? 50 : 0));
     final frame = await controller.getFrame();
     final areas = first ? const <Rect>[] : await _settingsWorkAreas(frame);
     if (!mounted || _editingNetwork ||
@@ -355,6 +523,13 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
       await controller.setPreventClose(false);
       await controller.show();
       await controller.focus();
+      if (isMacOS) {
+        try {
+          await kMacOSPermChannel.invokeMethod<void>('enableSettingsCloseShortcut');
+        } catch (error) {
+          debugPrint('Settings close shortcut unavailable: $error');
+        }
+      }
     }
   }
 
@@ -400,7 +575,25 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                               Align(alignment: Alignment.centerRight,
                                   child: macTool(Icons.close, 'Close', controller.close)),
                           ]))),
-                  if (advanced)
+                  if (_clientLocked)
+                    Expanded(child: Center(child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(Icons.lock_outline, size: 26, color: Colors.black54),
+                        const SizedBox(height: 10),
+                        macLabel('Lock client settings', weight: FontWeight.w600),
+                        const SizedBox(height: 12),
+                        macButton('Unlock Security Settings', () => _unlockSettings(() {
+                          if (!mounted) return;
+                          setState(() {
+                            _clientLocked = false;
+                            securityLocked = false;
+                            networkLocked = false;
+                          });
+                        })),
+                      ],
+                    )))
+                  else if (advanced)
                     Expanded(
                         child: DesktopSettingPage._detail(
                             key: ValueKey(standard), initialTabkey: standard))
@@ -450,7 +643,11 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                     child: Column(
                         mainAxisAlignment: MainAxisAlignment.center,
                         children: [
-                          Icon(icon, size: 23, color: color),
+                          if (isMacOS)
+                            CustomPaint(size: const Size.square(23),
+                                painter: _SettingsIcon(name, color))
+                          else
+                            Icon(icon, size: 23, color: color),
                           macLabel(label,
                               size: 11, weight: FontWeight.w600, color: color)
                         ])))));
@@ -487,7 +684,6 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                     ])),
                 control,
               ])));
-  // ignore: unused_element, unused_element_parameter
   Widget _unavailableSwitch(String label, {String? subtitle}) => _row(
       label,
       Row(mainAxisSize: MainAxisSize.min, children: [
@@ -578,9 +774,34 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
         isOptionFixed(kOptionKeepAwakeDuringIncomingSessions);
     return [
         _group([
-          // Restore when login item registration is wired.
-          // _unavailableSwitch('Start at login'),
-          if (tabs.containsKey('safety'))
+          if (isMacOS)
+            _row('Start at login',
+                macSwitch(_loginStatus == 'enabled' || _loginStatus == 'approval',
+                    _changingLogin || !const {'enabled', 'disabled', 'missing', 'approval'}.contains(_loginStatus)
+                        ? null : _setLogin),
+                subtitle: switch (_loginStatus) {
+                  'approval' => _text('请在系统设置的“登录项”中允许妙连启动。',
+                      'Allow MiaoDesk in Login Items in System Settings.'),
+                  'unsupported' => _text('需要 macOS 13 或更高版本。', 'Requires macOS 13 or later.'),
+                  'unavailable' => translate('Not available in this version'),
+                  _ => null,
+                }),
+          if (isMacOS && tabs.containsKey('safety'))
+            _row(_text('让这台 Mac 保持唤醒状态', 'Keep this Mac awake'),
+                Row(mainAxisSize: MainAxisSize.min, children: [
+                  if (securityLocked || keepAwakeFixed) ...[
+                    desktopReadOnlyLock(reason: keepAwakeFixed ? 'Settings' : 'Unlock Security Settings'),
+                    const SizedBox(width: 6),
+                  ],
+                  macSwitch(_keepAwake == true,
+                      _keepAwake == null || _changingAwake || securityLocked || keepAwakeFixed
+                          ? null : _setAwake),
+                ]),
+                onTap: securityLocked && !keepAwakeFixed
+                    ? () => _unlockSection('safety') : null,
+                subtitle: _text('妙连运行时防止电脑自动睡眠，保持远程访问。屏幕仍可休眠。',
+                    'Prevent automatic sleep while MiaoDesk runs. The display can still sleep.'))
+          else if (tabs.containsKey('safety'))
             _row(
                 isWindows ? 'keep-awake-during-incoming-sessions-label' : 'Keep this Mac awake during remote sessions',
                 macSwitch(
@@ -605,29 +826,20 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                 future: _statusMenu,
                 builder: (_, state) => _closePreference(state.data == true)),
         ]),
-        // Restore when file drop is supported during sessions.
-        // _group([
-        //   _unavailableSwitch('Show a file drop window during remote control',
-        //       subtitle: 'Send files to the controlling device during remote assistance.')
-        // ]),
-        // Restore when the mobile storage location can be opened and changed.
-        // _group([
-        //   _row(
-        //       'Mobile file storage location',
-        //       Row(children: [
-        //         macButton('Change path', null),
-        //         const SizedBox(width: 7),
-        //         macButton('Open folder', null)
-        //       ]),
-        //       subtitle: 'Not available in this version',
-        //       dim: true)
-        // ]),
+        if (isMacOS) ...[
+          _group([
+            _unavailableSwitch('Show a file drop window during remote control',
+                subtitle: _text('可在独立的文件传输窗口中拖拽文件。',
+                    'Drag files in the separate file transfer window.')),
+          ]),
+          _group([_mobileDirectory()]),
+        ],
     ];
   }
 
   List<Widget> _security() {
     final access = bind.mainGetOptionSync(key: kOptionAccessMode);
-    final pinAvailable = bind.mainIsInstalled() && !isUnlockPinDisabled();
+    final pinAvailable = MacSettingsWindow.installed && !isUnlockPinDisabled();
     final pinSet = pinAvailable && bind.mainGetUnlockPin().isNotEmpty;
     final pinRestriction = desktopPinRestriction(
         available: pinAvailable,
@@ -641,8 +853,10 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
       if (securityLocked) _unlockRow('safety', 'Unlock Security Settings'),
       if (bind.mainGetBuildinOption(key: kOptionHideStopService) != 'Y')
         _group([
-          // Restore when account control works, moving the service guard to its row.
-          // _unavailableSwitch('Allow devices on this account to control this device'),
+          if (isMacOS)
+            _unavailableSwitch('Allow devices on this account to control this device',
+                subtitle: _text('同账号设备仍须按下方方式验证。',
+                    'Devices on this account must use the verification method below.')),
           _row(
               'Allow remote assistance',
               Obx(() => desktopAssistanceSwitch(
@@ -666,7 +880,13 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                       'Verification for incoming assistance',
                       _choice(label, disabled: securityLocked),
                       dim: securityLocked));
-            })
+            }),
+        if (isMacOS)
+          _row(_text('自定义验证码', 'Custom verification code'),
+              macButton(_text('修改', 'Change'), securityLocked ||
+                  isChangePermanentPasswordDisabled() ? null : () =>
+                  editDesktopVerificationCode(context, unlocked: true), width: 72),
+              dim: securityLocked || isChangePermanentPasswordDisabled()),
       ]),
       _group([
         _row(
@@ -690,7 +910,7 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
             Row(mainAxisSize: MainAxisSize.min, children: [
               if (fileRestriction != null) ...[
                 Tooltip(
-                    message: '${translate("Settings")} · ${translate("Read-only")}',
+                    message: '${translate(fileRestriction)} · ${translate("Read-only")}',
                     child: const Icon(Icons.lock_outline,
                         size: 14, color: Colors.black45)),
                 const SizedBox(width: 6),
@@ -704,8 +924,10 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
                           if (mounted) setState(() {});
                         }),
             ]),
-            subtitle: fileRestriction ??
-                'Allow file transfers between the two devices during remote assistance.')
+            subtitle: isMacOS
+                ? _text('允许双向传输，可在文件窗口拖拽。复制粘贴还需双方支持文件剪贴板。',
+                    'Transfer in both directions by dragging files in the transfer window. Copy and paste requires file clipboard support on both devices.')
+                : fileRestriction ?? 'Allow file transfers between the two devices during remote assistance.')
       ]),
     ];
   }
@@ -733,6 +955,14 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
   List<Widget> _network() {
     final proxy = bind.mainGetBuildinOption(key: kOptionHideProxySetting) != 'Y';
     final server = bind.mainGetBuildinOption(key: kOptionHideServerSetting) != 'Y';
+    if (isMacOS && !proxy && !server) {
+      return [
+        _group([
+          _row(_text('网络设置由管理员管理', 'Network settings are managed by your administrator'),
+              desktopReadOnlyLock(), dim: true),
+        ]),
+      ];
+    }
     return [
       if (networkLocked) _unlockRow('network', 'Unlock Network Settings'),
       if (proxy || server)
@@ -771,6 +1001,26 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
 
   Widget _keyboard() {
     final enabled = ShortcutModel.isEnabled();
+    if (isMacOS) {
+      return KeyboardShortcutsPageBody(
+          workspace: true,
+          macSettings: true,
+          showMasterToggles: false,
+          headerBanner: _group([
+            _row('Enable keyboard shortcuts in remote session',
+                macSwitch(enabled, (v) async {
+                  await ShortcutModel.setEnabled(v);
+                  if (mounted) setState(() {});
+                })),
+            _row('Pass-through to remote',
+                macSwitch(ShortcutModel.isPassThrough(), enabled ? (v) async {
+                  await ShortcutModel.setPassThrough(v);
+                  if (mounted) setState(() {});
+                } : null),
+                subtitle: 'shortcut-passthrough-tip',
+                dim: !enabled),
+          ]));
+    }
     return KeyboardShortcutsPageBody(
         workspace: true,
         showMasterToggles: false,
@@ -792,4 +1042,66 @@ class _MacSettingsWindowState extends State<MacSettingsWindow> {
               })),
         ]));
   }
+}
+
+class _SettingsIcon extends CustomPainter {
+  const _SettingsIcon(this.name, this.color);
+  final String name;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final pen = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.25
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round;
+    canvas.save();
+    canvas.translate(size.width / 2, size.height / 2);
+    switch (name) {
+      case 'general':
+        final tooth = Path()
+          ..moveTo(-1.5, -10)
+          ..lineTo(1.5, -10)
+          ..lineTo(2, -8.4)
+          ..lineTo(4.5, -7.4)
+          ..lineTo(6.01, -8.13);
+        for (int i = 0; i < 8; i++) {
+          canvas.drawPath(tooth, pen);
+          canvas.rotate(0.7853981633974483);
+        }
+        canvas.drawCircle(Offset.zero, 3.5, pen);
+      case 'safety':
+        canvas.drawRRect(RRect.fromRectAndRadius(
+            const Rect.fromLTWH(-6.1, -1.5, 12.2, 10.5), const Radius.circular(2)), pen);
+        canvas.drawPath(Path()
+          ..moveTo(-4.4, -1.5)
+          ..lineTo(-4.4, -5.5)
+          ..cubicTo(-4.4, -11.5, 4.4, -11.5, 4.4, -5.5)
+          ..lineTo(4.4, -1.5), pen);
+      case 'keyboard':
+        canvas.drawRRect(RRect.fromRectAndRadius(
+            const Rect.fromLTWH(-8.6, -9.2, 17.2, 18.4), const Radius.circular(2)), pen);
+        canvas.drawPath(Path()
+          ..moveTo(-3.5, 4)
+          ..lineTo(0, -4)
+          ..lineTo(3.5, 4)
+          ..moveTo(-2.4, 1.5)
+          ..lineTo(2.4, 1.5), pen);
+      case 'network':
+        canvas.drawCircle(Offset.zero, 9.8, pen);
+        canvas.drawOval(const Rect.fromLTWH(-4.9, -9.8, 9.8, 19.6), pen);
+        canvas.drawLine(const Offset(0, -9.8), const Offset(0, 9.8), pen);
+        canvas.drawLine(const Offset(-9.8, 0), const Offset(9.8, 0), pen);
+        for (final y in [-5.0, 5.0]) {
+          canvas.drawPath(Path()..moveTo(-8.4, y)..quadraticBezierTo(0, y * .5, 8.4, y), pen);
+        }
+    }
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_SettingsIcon oldDelegate) =>
+      name != oldDelegate.name || color != oldDelegate.color;
 }

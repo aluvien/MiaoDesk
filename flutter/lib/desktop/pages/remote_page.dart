@@ -110,6 +110,7 @@ class _RemotePageState extends State<RemotePage>
   final _menuOpen = false.obs;
   final _elapsed = Stopwatch();
   final _showFullScreenHeader = false.obs;
+  final _hideViewingHeader = false.obs;
 
   void _controlCenterChanged(bool open) {
     if (!mounted || _menuOpen.value == open) return;
@@ -234,6 +235,24 @@ class _RemotePageState extends State<RemotePage>
             toolbarState:
                 widget.sessionHeader == null ? widget.toolbarState : null);
         registerToolbarShortcuts(context, widget.id, _ffi);
+        if (isMacOS && widget.sessionHeader != null) {
+          _ffi.shortcutModel.register(macPrivacyShortcut, () {
+            final model = _ffi.ffiModel;
+            if (!mounted || !_isSelectedTab || model.viewOnly ||
+                model.pi.platform != kPeerPlatformMacOS ||
+                model.pi.platformAdditions[kSharedScreen] != true) return;
+            final state = PrivacyModeState.find(widget.id);
+            if (state.isNotEmpty && state.value != kSharedScreen) return;
+            final options = toolbarPrivacyMode(state, context, widget.id, _ffi);
+            if (options.isNotEmpty) options.first.onChanged?.call(state.isEmpty);
+          });
+          _ffi.shortcutModel.register(kShortcutActionToggleToolbar, () {
+            if (mounted && _isSelectedTab && _ffi.ffiModel.viewOnly && !_menuOpen.value) {
+              _hideViewingHeader.toggle();
+              _showFullScreenHeader.value = !_hideViewingHeader.value;
+            }
+          });
+        }
       }
     });
     _ffi.canvasModel.initializeEdgeScrollFallback(this);
@@ -966,6 +985,7 @@ class _RemotePageState extends State<RemotePage>
           backgroundColor: Theme.of(context).colorScheme.background,
           body: viewport);
     }
+    final viewing = isMacOS && context.select<FfiModel, bool>((model) => model.viewOnly);
     final canvas = Obx(() {
       // The selected session changes before PageView jumps to its page.
       final inactive = !_isSelectedTab;
@@ -998,17 +1018,20 @@ class _RemotePageState extends State<RemotePage>
       backgroundColor: kColorCanvas,
       body: SizedBox.expand(
           child: Stack(children: [
-        Obx(() =>
-            Positioned.fill(top: stateGlobal.tabBarHeight, child: canvas)),
+        Obx(() => Positioned.fill(
+            top: viewing && _hideViewingHeader.value ? 0 : stateGlobal.tabBarHeight,
+            child: canvas)),
         Obx(() {
           final full = stateGlobal.fullscreen.value;
           if (full && _ffi.inputModel.relativeMouseMode.value) {
             return const SizedBox.shrink();
           }
-          final visible =
-              !full || _showFullScreenHeader.value || _menuOpen.value;
+          final hidden = viewing && _hideViewingHeader.value;
+          final visible = !hidden &&
+              (!full || _showFullScreenHeader.value || _menuOpen.value);
           return MouseRegion(
             onEnter: (_) {
+              if (hidden) _hideViewingHeader.value = false;
               if (full) _showFullScreenHeader.value = true;
             },
             onExit: (_) => _showFullScreenHeader.value = false,

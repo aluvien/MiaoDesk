@@ -7,18 +7,33 @@ import '../../models/miao_account.dart';
 import '../../models/platform_model.dart' show bind;
 import 'login.dart';
 
-Map<String, dynamic>? savedDevice(String id) {
+Map<String, dynamic>? savedDevice(String id, {String? deviceKey}) {
+  if (miaoAccount.failed) return null;
   final owner = gFFI.userModel.userName.value;
-  return miaoAccount
-      .directoryFor(owner)
-      ?.savedDevices(owner, gFFI.serverModel.serverId.text)
-      .where((row) => row['id'] == id)
-      .firstOrNull;
+  final directory = miaoAccount.directoryFor(owner);
+  if (directory == null || (deviceKey == null && directory.routeConflict(id))) {
+    return null;
+  }
+  return directory
+      .savedDevices(owner, gFFI.serverModel.serverId.text)
+      .where((row) => row['id'] == id &&
+          (deviceKey == null || row['device_key'] == deviceKey))
+      .singleOrNull;
 }
 
-String devicePresence(BuildContext context, String id, bool online) {
+String _deviceSuffix(String key) =>
+    key.length > 6 ? '…${key.substring(key.length - 6)}' : key;
+
+String devicePresence(BuildContext context, String id, bool online,
+    {String? deviceKey}) {
+  final row = savedDevice(id, deviceKey: deviceKey);
+  if (row?['route_conflict'] == true) {
+    final zh = Localizations.localeOf(context).languageCode == 'zh';
+    final label = zh ? '设备 ID 冲突' : 'Device ID conflict';
+    return deviceKey == null ? label : '$label · ${_deviceSuffix(deviceKey)}';
+  }
   if (online) return translate('Online');
-  final seen = savedDevice(id)?['seen'];
+  final seen = row?['seen'];
   final offline = translate('Offline');
   if (seen is! int || seen <= 0 || seen > 8640000000000) return offline;
   final date = DateTime.fromMillisecondsSinceEpoch(seen * 1000);
@@ -79,24 +94,31 @@ class SavedDevicesPlaceholder extends StatelessWidget {
 }
 
 class RemoveSavedDevice extends StatelessWidget {
-  const RemoveSavedDevice(this.id, {super.key, this.closeDetails = true, this.menu});
+  const RemoveSavedDevice(this.id,
+      {super.key, this.deviceKey, this.closeDetails = true, this.menu});
   final Widget Function(String label, VoidCallback? confirm)? menu;
   final String id;
+  final String? deviceKey;
   final bool closeDetails;
 
   @override
   Widget build(BuildContext context) {
-    final row = savedDevice(id);
+    final row = savedDevice(id, deviceKey: deviceKey);
     final key = row?['device_key'];
     final zh = Localizations.localeOf(context).languageCode == 'zh';
     final label = zh ? '移除设备' : 'Remove device';
     if (key is! String || key.isEmpty) {
       return menu?.call(label, null) ?? const SizedBox.shrink();
     }
+    final target = row?['route_conflict'] == true
+        ? '${AccountDirectory.deviceName(row!)} ($id · ${_deviceSuffix(key)})'
+        : id;
+    final generation = miaoAccount.generation;
     final VoidCallback? confirm = miaoAccount.busy
             ? null
             : () async {
-                final generation = miaoAccount.generation;
+                if (generation != miaoAccount.generation ||
+                    savedDevice(id, deviceKey: key) == null) return;
                 final nav = Navigator.of(context);
                 final route = ModalRoute.of(context);
                 final yes = await showAdaptiveDialog<bool>(
@@ -114,8 +136,8 @@ class RemoveSavedDevice extends StatelessWidget {
                             : AlertDialog.adaptive(
                                 title: Text(label),
                                 content: Text(zh
-                                    ? '将退出设备 $id 上的当前账号。重新登录后可再次加入，收藏不会删除。'
-                                    : 'Sign this account out on $id? Signing in again adds it back. Favorites are kept.'),
+                                    ? '将退出设备 $target 上的当前账号。重新登录后可再次加入，收藏不会删除。'
+                                    : 'Sign this account out on $target? Signing in again adds it back. Favorites are kept.'),
                                 actions: [
                                     TextButton(
                                         onPressed: () => Navigator.pop(dialog),
@@ -132,7 +154,7 @@ class RemoveSavedDevice extends StatelessWidget {
                 }
                 if (!context.mounted ||
                     generation != miaoAccount.generation ||
-                    savedDevice(id)?['device_key'] != key) return;
+                    savedDevice(id, deviceKey: key) == null) return;
                 final ok = await miaoAccount.removeDevice(key);
                 if (generation != miaoAccount.generation ||
                     !nav.mounted ||

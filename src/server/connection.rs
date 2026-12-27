@@ -840,10 +840,20 @@ impl Connection<'_> {
         }
 
         let mut manual_disconnect = false;
+        #[cfg(target_os = "macos")]
+        let console = conn.server.upgrade().and_then(|s| {
+            s.read().unwrap().console.as_ref().map(|session| session.cancellation())
+        });
+        let session_end = super::console_ended(&conn.server);
+        tokio::pin!(session_end);
         loop {
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
+                _ = &mut session_end, if cfg!(target_os = "macos") => {
+                    conn.on_close("Console session ended", true).await;
+                    break;
+                }
                 // Both end an unauthorized connection at once, not on the next timer tick:
                 // told to go to make room, or past the grace for its authorization. Neither
                 // fires once the connection has authorized.
@@ -1151,6 +1161,11 @@ impl Connection<'_> {
                     }
                 },
                 res = conn.stream.next() => {
+                    #[cfg(target_os = "macos")]
+                    if console.as_ref().is_some_and(|session| session.is_cancelled()) {
+                        conn.on_close("Console session ended", true).await;
+                        break;
+                    }
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
@@ -1536,8 +1551,13 @@ impl Connection<'_> {
             log::info!("Running port forwarding loop");
             self.stream.set_raw();
             let mut hbbs_rx = crate::hbbs_http::sync::signal_receiver();
+            let session_end = super::console_ended(&self.server);
+            tokio::pin!(session_end);
             loop {
                 tokio::select! {
+                    _ = &mut session_end, if cfg!(target_os = "macos") => {
+                        bail!("Console session ended");
+                    }
                     Some(data) = rx_from_cm.recv() => {
                         match data {
                             ipc::Data::Close => {
@@ -2099,6 +2119,12 @@ impl Connection<'_> {
             return false;
         }
         #[cfg(target_os = "macos")]
+        if self.server.upgrade().map_or(true, |s| {
+            s.read().unwrap().console.as_ref().is_some_and(|session| !session.active())
+        }) {
+            return false;
+        }
+        #[cfg(target_os = "macos")]
         if self.is_remote() && !crate::platform::macos::is_can_screen_recording(false) {
             self.send_login_error_before_close("config_screen").await;
             return false;
@@ -2474,6 +2500,16 @@ impl Connection<'_> {
         self.update_scoped_login_options().await;
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
+            #[cfg(target_os = "macos")]
+            let dir = if dir.is_empty()
+                && matches!(
+                    self.lr.my_platform.as_str(),
+                    "iOS" | "Unknown: iOS" | "Android" | "Unknown: Android"
+                ) {
+                config::LocalConfig::get_option_from_file("miaodesk-mobile-transfer-directory")
+            } else {
+                dir
+            };
             let is_existing_dir = !dir.is_empty() && std::path::Path::new(&dir).is_dir();
             #[cfg(target_os = "android")]
             let is_existing_dir = is_existing_dir || fs::android::is_path(std::path::Path::new(&dir));

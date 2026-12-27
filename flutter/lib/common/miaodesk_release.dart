@@ -457,18 +457,37 @@ Future<void> showMiaoDeskAbout(BuildContext context) async {
   final source = '$_repo/tree/v${info.version}-build.${info.buildNumber}';
   final title = zh ? '妙连 · MiaoDesk' : 'MiaoDesk';
   Widget content(BuildContext c) => Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: Platform.isMacOS
+            ? CrossAxisAlignment.center
+            : CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (Platform.isMacOS) ...[
+            Text(title,
+                style:
+                    const TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 12),
+          ],
           Text('${info.version} (${info.buildNumber})'),
+          if (Platform.isMacOS)
+            TextButton(
+                onPressed: () => _open(c, Uri.parse(_repo)),
+                child: const Text('github.com/aluvien/MiaoDesk')),
           const SizedBox(height: 12),
-          Text(zh
-              ? '基于 RustDesk 独立修改，按 GNU AGPL v3 发布，不提供担保。所有远程用户均可免费获取对应源码。'
-              : 'An independent modification of RustDesk under GNU AGPL v3, without warranty. Corresponding source is freely available to all remote users.'),
+          Text(
+              zh
+                  ? '基于 RustDesk 独立修改，按 GNU AGPL v3 发布，不提供担保。所有远程用户均可免费获取对应源码。'
+                  : 'An independent modification of RustDesk under GNU AGPL v3, without warranty. Corresponding source is freely available to all remote users.',
+              textAlign: Platform.isMacOS ? TextAlign.center : TextAlign.start),
           const SizedBox(height: 8),
-          const Text('© Purslane Tech Pte. Ltd. & RustDesk contributors'),
+          Text('© Purslane Tech Pte. Ltd. & RustDesk contributors',
+              textAlign: Platform.isMacOS ? TextAlign.center : TextAlign.start),
           const Divider(),
-          Wrap(children: [
+          Wrap(
+            direction: Platform.isMacOS ? Axis.vertical : Axis.horizontal,
+            crossAxisAlignment: Platform.isMacOS
+                ? WrapCrossAlignment.center : WrapCrossAlignment.start,
+            children: [
             TextButton(
                 onPressed: () => _open(c, Uri.parse(source)),
                 child: Text(zh ? '获取对应源码' : 'Source code')),
@@ -555,8 +574,9 @@ Future<void> showMiaoDeskAbout(BuildContext context) async {
 }
 
 class MiaoUpdateIndicator extends StatefulWidget {
-  const MiaoUpdateIndicator({super.key, required this.enabled});
+  const MiaoUpdateIndicator({super.key, required this.enabled, this.onAvailable});
   final bool Function() enabled;
+  final ValueChanged<String?>? onAvailable;
 
   @override
   State<MiaoUpdateIndicator> createState() => _MiaoUpdateIndicatorState();
@@ -583,7 +603,10 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
 
   Future<void> _check() async {
     if (!widget.enabled()) {
-      if (_available != null) setState(() => _available = null);
+      if (_available != null) {
+        setState(() => _available = null);
+        widget.onAvailable?.call(null);
+      }
       return;
     }
     if (_checking) return;
@@ -592,6 +615,7 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
     _checking = false;
     if (!mounted || result == null) return;
     setState(() => _available = widget.enabled() ? result.update : null);
+    widget.onAvailable?.call(_available?.label);
   }
 
   @override
@@ -616,8 +640,11 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
           dimension: 37,
           child: IconButton(
             padding: EdgeInsets.zero,
-            tooltip: '${_zh(context) ? "下载更新" : "Download update"} · ${release.label}',
-            onPressed: () => _installUpdate(context, release),
+            tooltip: Platform.isMacOS
+                ? '${_zh(context) ? "查看更新" : "View update"} · ${release.label}'
+                : '${_zh(context) ? "下载更新" : "Download update"} · ${release.label}',
+            onPressed: Platform.isMacOS ? () => checkMiaoDeskUpdate(context)
+                : () => _installUpdate(context, release),
             icon: const Icon(Icons.arrow_circle_up_outlined,
                 size: 22, color: Color(0xff21bd46)),
           ),

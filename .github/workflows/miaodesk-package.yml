@@ -74,8 +74,9 @@ jobs:
             const {data: run} = await github.rest.actions.getWorkflowRun(params);
             if (run.path !== '.github/workflows/miaodesk-native.yml' ||
                 run.head_repository.full_name !== context.payload.repository.full_name ||
-                run.head_branch !== 'main' || run.event !== 'workflow_dispatch') {
-              throw new Error('Expected a native build from the main branch.');
+                run.head_branch !== 'main' || run.event !== 'workflow_dispatch' ||
+                run.head_sha !== context.sha) {
+              throw new Error('Expected a native build from the same main commit as this installer.');
             }
             for (let attempt = 0; ; attempt++) {
               const {data: jobs} = await github.rest.actions.listJobsForWorkflowRun(params);

@@ -11,10 +11,14 @@ class FavoriteDeviceDialog extends StatefulWidget {
     required this.localId,
     required this.favorites,
     required this.save,
+    this.account = false,
     this.deviceId,
     this.alias = '',
   });
 
+  static bool validAccountId(String id) => RegExp(r'^[a-zA-Z0-9_-]{1,32}$').hasMatch(id);
+
+  final bool account;
   final String localId;
   final List<String> favorites;
   final String? deviceId;
@@ -45,7 +49,9 @@ class _FavoriteDeviceDialogState extends State<FavoriteDeviceDialog> {
     if (_deviceId == trimID(widget.localId)) return 'Local device ID';
     if (widget.favorites.contains(_deviceId)) return 'Already exists';
     // Desktop IDs may have fewer than nine digits and mobile IDs may have ten.
-    if (!RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(_deviceId)) {
+    if (widget.account
+        ? !FavoriteDeviceDialog.validAccountId(_deviceId)
+        : !RegExp(r'^[a-zA-Z0-9_.-]{1,64}$').hasMatch(_deviceId)) {
       return 'Invalid ID';
     }
     return null;

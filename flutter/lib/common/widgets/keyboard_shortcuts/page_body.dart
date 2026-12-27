@@ -52,6 +52,7 @@ part 'workspace_shortcuts.dart';
 class KeyboardShortcutsPageBody extends StatefulWidget {
   final bool compact;
   final bool workspace;
+  final bool macSettings;
   final String? editButtonHint;
   final Widget? headerBanner;
 
@@ -67,6 +68,7 @@ class KeyboardShortcutsPageBody extends StatefulWidget {
     Key? key,
     this.compact = true,
     this.workspace = false,
+    this.macSettings = false,
     this.editButtonHint,
     this.headerBanner,
     this.showMasterToggles = true,
@@ -96,6 +98,10 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   }
 
   Future<void> _writeJson(Map<String, dynamic> json) async {
+    if (widget.macSettings && !await ShortcutModel.updateMacBossKey(json)) {
+      if (mounted) showToast(translate('Operation failed'));
+      return;
+    }
     await bind.mainSetLocalOption(
         key: kShortcutLocalConfigKey, value: jsonEncode(json));
     // Refresh the matcher cache so writes take effect immediately. On native
@@ -142,6 +148,14 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     // — the same helper feeds the first-enable seed pass, this Reset action,
     // and the action-list filter below, so the three can never disagree on
     // which actions belong on this platform.
+    if (widget.macSettings) {
+      final local = ShortcutModel.readBindings().where(
+          (item) => (item['action'] as String).startsWith(macLocalShortcutPrefix));
+      return ShortcutModel.defaultBindings().where((value) =>
+          !local.any((item) => value['key'] == item['key'] &&
+              setEquals(shortcutModSetFrom(value['mods']),
+                  shortcutModSetFrom(item['mods'])))).toList();
+    }
     return filterDefaultBindingsForPlatform(
       jsonDecode(bind.mainGetDefaultKeyboardShortcuts()) as List,
       ShortcutModel.currentPlatformCapabilities(),
@@ -150,12 +164,20 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
 
   Future<void> _resetToDefaults() async {
     final json = _readJson();
-    json['bindings'] = _defaultBindings();
+    json['bindings'] = [
+      ..._defaultBindings(),
+      if (widget.macSettings)
+        ...shortcutBindingMapsFrom(json['bindings']).where((item) =>
+            (item['action'] as String).startsWith(macLocalShortcutPrefix)),
+    ];
     await _writeJson(json);
   }
 
   String _labelFor(String actionId) {
     if (widget.workspace) {
+      if (actionId.startsWith(macLocalShortcutPrefix)) return translate('Local-only shortcuts');
+      if (actionId == macBossShortcut) return translate('Hide or show all client windows');
+      if (actionId == macPrivacyShortcut) return translate('Turn the privacy screen on or off');
       for (final action in _WorkspaceShortcuts._functions.entries) {
         if (action.value == actionId) return translate(action.key);
       }
@@ -190,7 +212,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
   /// the actions whose handlers the matcher can dispatch here.
   List<KeyboardShortcutActionGroup> _groupsForCurrentPlatform() {
     return filterKeyboardShortcutActionGroupsForPlatform(
-      ShortcutModel.currentPlatformCapabilities(),
+      ShortcutModel.currentPlatformCapabilities(macSettings: widget.macSettings),
     );
   }
 
@@ -208,8 +230,25 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
           : translate(entry.labelKey),
       existingBindings: bindings,
       actionLabelLookup: _labelFor,
+      allowClear: widget.macSettings && bindings.any((b) => b['action'] == entry.id),
     );
-    if (result == null) return;
+    if (result == null || !mounted) return;
+    if (result.clear) return _onClear(entry);
+    if (entry.id.startsWith(macLocalShortcutPrefix)) {
+      final binding = result.binding;
+      final action = '$macLocalShortcutPrefix${binding['key']}_'
+          '${(binding['mods'] as List).join('_')}';
+      // An older edit can leave the original chord's ID on a different key.
+      final used = bindings
+          .where((item) => item['action'] != entry.id &&
+              item['action'] != result.clearActionId)
+          .map((item) => item['action']).toSet();
+      var id = action;
+      for (var suffix = 2; used.contains(id); suffix++) {
+        id = '${action}_$suffix';
+      }
+      binding['action'] = id;
+    }
     await _setBinding(
       entry.id,
       binding: result.binding,

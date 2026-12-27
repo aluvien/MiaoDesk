@@ -70,6 +70,25 @@ bool isUnresolvedMiaoAccountApi(String base) {
       miaoAccountOrigin(base) == null;
 }
 
+bool get _desktopAccount => !kIsWeb &&
+    const {TargetPlatform.macOS, TargetPlatform.windows, TargetPlatform.linux}
+        .contains(defaultTargetPlatform);
+
+Future<Map<String, dynamic>> _desktopIdentity() async {
+  final value = jsonDecode(
+      await bind.mainGetOption(key: 'miaodesk-account-instance'));
+  if (value is! Map ||
+      value['instance_id'] is! String ||
+      !RegExp(r'^[a-f0-9]{32}$').hasMatch(value['instance_id']) ||
+      value['controllable'] is! bool) {
+    throw const FormatException('Device identity unavailable');
+  }
+  return {
+    'instance_id': value['instance_id'],
+    'controllable': value['controllable'],
+  };
+}
+
 Future<http.Response> miaoRequest(
     String origin, String path, Map<String, dynamic> data,
     {String? token}) async {
@@ -86,6 +105,14 @@ Future<http.Response> miaoRequest(
         '/api/miaodesk/messages'
       }.contains(path)) {
     throw const FormatException('HTTPS required');
+  }
+  if (_desktopAccount && (path == '/api/login' ||
+      path == '/api/currentUser' || path == '/api/miaodesk/sync')) {
+    data = {
+      ...data,
+      ...await _desktopIdentity(),
+      if (data['controllable'] == false) 'controllable': false,
+    };
   }
   final client = http.Client();
   try {
@@ -180,7 +207,33 @@ class AccountDirectory {
         currentDeviceKey = json['current_device_key'] is String
             ? json['current_device_key'] as String
             : null,
-        toolOrder = _readToolOrder(json['tool_order']);
+        toolOrder = _readToolOrder(json['tool_order']) {
+    final routes = <String, String>{};
+    for (final device in devices) {
+      final id = _deviceId(device['id']);
+      final key = device['device_key'];
+      if (id == null) continue;
+      if (device['route_conflict'] == true ||
+          (key is String && key.isNotEmpty &&
+              routes.putIfAbsent(id, () => key) != key)) {
+        _conflicts.add(id);
+      }
+    }
+    // A legacy snapshot can contain an unkeyed copy of a registered row.
+    devices.removeWhere((row) => routes.containsKey(_deviceId(row['id'])) &&
+        (row['device_key'] is! String || row['device_key'] == ''));
+    for (var i = 0; i < devices.length; i++) {
+      final row = devices[i];
+      if (_conflicts.contains(_deviceId(row['id']))) {
+        devices[i] = {...row, 'online': false, 'route_conflict': true}
+          ..remove('wallpaper')
+          ..remove('offline_wallpaper');
+      }
+    }
+  }
+
+  final _conflicts = <String>{};
+  bool routeConflict(String id) => _conflicts.contains(trimID(id));
 
   static List<String> _readToolOrder(Object? value) =>
       value is List && value.length == accountDeviceTools.length &&
@@ -193,14 +246,23 @@ class AccountDirectory {
           ? row['device_key'] == currentDeviceKey
           : row['id'] == currentDeviceId || row['id'] == _deviceId(local);
 
-  Map<String, dynamic>? deviceFor(String id) =>
-      devices.where((d) => d['id'] == trimID(id)).firstOrNull;
+  Map<String, dynamic>? deviceFor(String id) => routeConflict(id)
+      ? null
+      : devices.where((d) => _deviceId(d['id']) == trimID(id)).firstOrNull;
 
   static String deviceName(Map<String, dynamic> row) {
     final custom = row['custom_name'];
-    return custom is String && custom.trim().isNotEmpty
-        ? custom
-        : (row['system_name'] ?? row['name'] ?? row['id'] ?? '').toString();
+    if (custom is String && custom.trim().isNotEmpty) return custom;
+    for (final value in [row['system_name'], row['name']]) {
+      if (value is! String) continue;
+      final name = value.trim();
+      if (name.isEmpty || name.toLowerCase() == 'localhost' ||
+          RegExp(r'^(?:\[[^\]]+\]|[^:]+):[0-9]+$').hasMatch(name) ||
+          RegExp(r'^\[?[0-9a-fA-F:]*:[0-9a-fA-F:]+(?:%[\w.-]+)?\]?$').hasMatch(name) ||
+          RegExp(r'^(?:[0-9]{1,3}\.){3}[0-9]{1,3}$').hasMatch(name)) continue;
+      return name;
+    }
+    return (row['id'] ?? '').toString();
   }
 
   static final _validDeviceId = RegExp(r'^[a-zA-Z0-9_-]{1,32}$');
@@ -225,9 +287,11 @@ class AccountDirectory {
     for (final row in devices) {
       final id = _deviceId(row['id']);
       if (id == null || isCurrentDevice(row, local)) continue;
-      final old = saved[id];
+      final key = row['device_key'];
+      final slot = key is String && key.isNotEmpty ? 'key:$key' : 'id:$id';
+      final old = saved[slot];
       if (old == null || (old['online'] != true && row['online'] == true)) {
-        saved[id] = {...row, 'id': id};
+        saved[slot] = {...row, 'id': id};
       }
     }
     return [
@@ -241,11 +305,13 @@ class MiaoAccount extends ChangeNotifier {
   AccountDirectory? directory;
   final _wallpapers = <String, Uint8List>{};
 
-  IosAccountWallpapers? _iosWallpapers;
+  IosAccountWallpapers? _previewCache;
   AccountSessionWallpapers? _sessionWallpapers;
 
-  String? wallpaperDeviceKey(String id) =>
-      directory?.deviceFor(id)?['device_key'] as String?;
+  String? wallpaperDeviceKey(String id) {
+    final key = directory?.deviceFor(id)?['device_key'];
+    return key is String ? key : null;
+  }
 
   File? sessionWallpaperFor(String id) {
     final key = wallpaperDeviceKey(id);
@@ -255,6 +321,36 @@ class MiaoAccount extends ChangeNotifier {
   Map<String, dynamic>? sessionWallpaperScope(String id) {
     final key = wallpaperDeviceKey(id);
     return key == null || !signedIn ? null : {'key': key, 'generation': _generation};
+  }
+
+  Future<Map<String, dynamic>?> verifiedSessionWallpaperScope(String id) async {
+    if (!signedIn || failed) return null;
+    final generation = _generation;
+    if (directory == null && busy) {
+      // The remote window asks once, before the first sync publishes its directory.
+      final ready = Completer<void>();
+      void onChange() {
+        if (!ready.isCompleted &&
+            (generation != _generation || !busy || failed || directory != null)) {
+          ready.complete();
+        }
+      }
+
+      addListener(onChange);
+      try {
+        await ready.future.timeout(const Duration(seconds: 5));
+      } on TimeoutException {
+        return null;
+      } finally {
+        removeListener(onChange);
+      }
+    }
+    if (generation != _generation || failed) return null;
+    final snapshot = directoryFor(inboxOwner);
+    final device = snapshot?.deviceFor(id);
+    if (snapshot == null || !snapshot.knowsCurrentDevice('') ||
+        device == null || snapshot.isCurrentDevice(device)) return null;
+    return sessionWallpaperScope(id);
   }
 
   Future<void> cacheSessionWallpaper(String id, String key, int generation,
@@ -269,13 +365,11 @@ class MiaoAccount extends ChangeNotifier {
   }
 
   Uint8List? wallpaperFor(String id) =>
-      _iosWallpapers?.wallpaperFor(trimID(id)) ?? _wallpapers[id];
-
-  bool wallpaperUnavailable = false;
+      directory?.routeConflict(id) == true ? null :
+          _previewCache?.wallpaperFor(trimID(id), wallpaperDeviceKey(id)) ?? _wallpapers[id];
 
   Future<Map<String, String?>> wallpaperUpdate() async {
     final generation = _generation;
-    final mac = defaultTargetPlatform == TargetPlatform.macOS;
     String? image;
     try {
       final bytes = await const MethodChannel('org.rustdesk.rustdesk/host')
@@ -287,35 +381,14 @@ class MiaoAccount extends ChangeNotifier {
     } catch (_) {
       debugPrint('Desktop wallpaper unavailable');
     }
-    if (generation != _generation) return {};
-    if (mac) {
-      wallpaperUnavailable = image == null;
-      // The sync API treats an explicit null as deletion.
-      if (image == null) return {};
-    }
+    // A failed desktop read is not a request to delete the last valid preview.
+    if (generation != _generation || image == null) return {};
     return {'wallpaper': image};
   }
 
-  Future<bool?> authorizeWallpaper(String message) async {
-    if (!signedIn || busy || defaultTargetPlatform != TargetPlatform.macOS) {
-      return false;
-    }
-    final generation = _generation;
-    try {
-      final bytes = await const MethodChannel('org.rustdesk.rustdesk/host')
-          .invokeMethod<Uint8List>('authorizeWallpaperThumbnail', message);
-      if (bytes == null || generation != _generation) return null;
-      if (bytes.isEmpty || bytes.length > 32768) return false;
-      final image = base64Encode(bytes);
-      final ok = await _sync(inboxOwner, change: {'wallpaper': image});
-      if (generation != _generation) return null;
-      return ok && !wallpaperUnavailable;
-    } on PlatformException {
-      return false;
-    } on MissingPluginException {
-      return false;
-    }
-  }
+  static const _console = MethodChannel('me.aluvien.miaodesk/console-session');
+  bool _consoleInactive = false;
+  bool _refreshConsole = false;
 
   bool conflict = false;
   bool failed = false;
@@ -338,14 +411,28 @@ class MiaoAccount extends ChangeNotifier {
   void signIn(
       String origin, String token, String owner, VoidCallback onExpired) {
     clear();
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
-      _iosWallpapers = IosAccountWallpapers(origin, owner, token);
+    if (!kIsWeb && const {
+      TargetPlatform.macOS, TargetPlatform.windows,
+      TargetPlatform.android, TargetPlatform.iOS,
+    }.contains(defaultTargetPlatform)) {
+      _previewCache = IosAccountWallpapers(origin, owner, token);
     }
     if (!kIsWeb) _sessionWallpapers = AccountSessionWallpapers(origin, owner, token);
     _origin = origin;
     _token = token;
     _owner = owner;
     _onExpired = onExpired;
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      _console.setMethodCallHandler((call) async {
+        if (call.method != 'consoleActive' || call.arguments is! bool) return;
+        _consoleInactive = call.arguments == false;
+        if (busy) {
+          _refreshConsole = true;
+        } else {
+          await sync(owner);
+        }
+      });
+    }
     _heartbeat = Timer.periodic(const Duration(minutes: 1), (_) => sync(owner));
     notifyListeners();
   }
@@ -379,17 +466,20 @@ class MiaoAccount extends ChangeNotifier {
 
   void clear() {
     ++_generation;
+    if (_token != null && !kIsWeb && defaultTargetPlatform == TargetPlatform.macOS) {
+      _console.setMethodCallHandler(null);
+    }
+    _consoleInactive = _refreshConsole = false;
     _heartbeat?.cancel();
     _heartbeat = null;
     _onExpired = null;
     _token = null;
     _origin = null;
     _owner = null;
-    unawaited(_iosWallpapers?.clear());
-    _iosWallpapers = null;
+    unawaited(_previewCache?.clear());
+    _previewCache = null;
     unawaited(_sessionWallpapers?.clear());
     _sessionWallpapers = null;
-    wallpaperUnavailable = false;
     _wallpapers.clear();
     directory = null;
     conflict = false;
@@ -451,11 +541,19 @@ class MiaoAccount extends ChangeNotifier {
         debugPrint('Client version unavailable');
       }
       final hardware = change == null ? await accountDeviceHardware() : const <String, dynamic>{};
+      final deviceId = _desktopAccount ? trimID(await bind.mainGetMyId()) : null;
+      if (_desktopAccount && (deviceId == null || deviceId.isEmpty || deviceId == '0')) {
+        throw const FormatException('Device route unavailable');
+      }
+      final offlinePreviews = _previewCache != null;
       final identity = {
+        if (deviceId != null) 'device_id': deviceId,
+        if (_consoleInactive) 'controllable': false,
         'previews': true,
         'include_saved': true,
+        if (offlinePreviews) 'offline_previews': true,
         if (change != null) ...change,
-        if (change == null && !kIsWeb &&
+        if (change == null && !_consoleInactive && !kIsWeb &&
             (defaultTargetPlatform == TargetPlatform.macOS ||
                 defaultTargetPlatform == TargetPlatform.windows))
           ...await wallpaperUpdate(),
@@ -503,23 +601,36 @@ class MiaoAccount extends ChangeNotifier {
            (change!['avatar_jpeg'] == null ? body['avatar_jpeg'] != null : next.avatar == null))) return false;
       if (change?['op'] == 'remove_device' &&
           next.devices.any((d) => d['device_key'] == change!['device_key'])) return false;
-      if (defaultTargetPlatform == TargetPlatform.macOS &&
-          next.currentDeviceId != null && change?['op'] == null) {
-        final sent = identity['wallpaper'];
-        wallpaperUnavailable = !next.devices.any((d) =>
-            d['id'] == next.currentDeviceId &&
-            d['wallpaper'] is String &&
-            (sent == null || d['wallpaper'] == sent));
+      if (defaultTargetPlatform == TargetPlatform.macOS && deviceId != null &&
+          next.currentDeviceId == deviceId && next.currentDeviceKey != null) {
+        final here = next.devices.where(next.isCurrentDevice).firstOrNull;
+        if (here != null && here['route_conflict'] is bool) {
+          final action = next.routeConflict(deviceId) ? 'blocked' : 'clear';
+          await bind.mainSetLocalOption(key: 'miaodesk-route-conflict',
+              value: '$action:$deviceId');
+          if (generation != _generation) return false;
+        }
       }
-      final ios = _iosWallpapers;
-      if (ios != null) {
-        await ios.sync(next.savedDevices(owner, ''));
+      final cache = _previewCache;
+      final saved = next.savedDevices(owner, '');
+      Future<void> retainSessionWallpapers(Set<String> invalidated, Set<String> revoked) async {
+        if (generation != _generation) return;
+        await _sessionWallpapers?.retain(
+            saved.where((row) => row['route_conflict'] != true)
+                .map((row) => row['device_key']).whereType<String>()
+                .where((key) => !revoked.contains(key)),
+            invalidated: invalidated);
+      }
+      if (cache != null) {
+        await cache.sync(saved, offlinePreviews: offlinePreviews,
+            beforeSave: retainSessionWallpapers);
         if (generation != _generation) return false;
       }
       _wallpapers.clear();
       for (final device in next.devices) {
+        device.remove('offline_wallpaper');
         final image = device.remove('wallpaper');
-        if (ios == null && image is String &&
+        if (cache == null && image is String &&
             image.length <= 43692 &&
             device['online'] == true) {
           try {
@@ -529,8 +640,7 @@ class MiaoAccount extends ChangeNotifier {
           }
         }
       }
-      await _sessionWallpapers?.retain(
-          next.savedDevices(owner, '').map((row) => row['device_key']).whereType<String>());
+      if (cache == null) await retainSessionWallpapers(const {}, const {});
       if (generation != _generation) return false;
       directory = next;
       failed = false;
@@ -542,6 +652,10 @@ class MiaoAccount extends ChangeNotifier {
       if (generation == _generation) {
         busy = false;
         notifyListeners();
+        if (_refreshConsole) {
+          _refreshConsole = false;
+          unawaited(sync(owner));
+        }
       }
     }
   }

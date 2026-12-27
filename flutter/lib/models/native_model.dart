@@ -194,11 +194,23 @@ class PlatformFFI {
       if (isAndroid) {
         AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
         name = '${androidInfo.brand}-${androidInfo.model}';
+        try {
+          final systemName = await _toAndroidChannel
+              .invokeMethod<String>('get_system_device_name')
+              .timeout(const Duration(seconds: 2));
+          if (systemName != null && systemName.trim().isNotEmpty) {
+            name = systemName.trim();
+          }
+        } catch (_) {
+          // The activity channel may not be available on every engine.
+        }
         id = androidInfo.id.hashCode.toString();
         androidVersion = androidInfo.version.sdkInt;
       } else if (isIOS) {
         IosDeviceInfo iosInfo = await deviceInfo.iosInfo;
-        name = iosInfo.utsname.machine;
+        name = iosInfo.name.trim().isNotEmpty
+            ? iosInfo.name.trim()
+            : iosInfo.utsname.machine;
         id = iosInfo.identifierForVendor.hashCode.toString();
       } else if (isLinux) {
         LinuxDeviceInfo linuxInfo = await deviceInfo.linuxInfo;
@@ -222,8 +234,7 @@ class PlatformFFI {
         id = macOsInfo.systemGUID ?? '';
       }
       if (isAndroid || isIOS) {
-        debugPrint(
-            '_appType:$_appType,info1-id:$id,info2-name:$name,dir:$_dir,homeDir:$_homeDir');
+        debugPrint('Initialized mobile device information');
       } else {
         debugPrint(
             '_appType:$_appType,info1-id:$id,info2-name:$name,dir:$_dir');

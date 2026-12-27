@@ -14,7 +14,7 @@ class _Labels extends Fake implements RustdeskImpl {
 void main() {
   Future<void> open(
       WidgetTester tester, Future<String?> Function(String, String) save,
-      {String? id, String alias = ''}) async {
+      {String? id, String alias = '', bool account = false}) async {
     platformFFI.setBindingForTesting(_Labels());
     await tester.pumpWidget(const MaterialApp(home: Scaffold()));
     showDialog<void>(
@@ -22,6 +22,7 @@ void main() {
         builder: (_) => FavoriteDeviceDialog(
               localId: '111 222 333',
               favorites: const ['222333444'],
+              account: account,
               deviceId: id,
               alias: alias,
               save: save,
@@ -72,6 +73,23 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved, ['127.0.0.1:21118', '']);
     expect(find.byType(Dialog), findsNothing);
+  });
+
+  testWidgets('only account favorites reject dotted and overlong IDs before save',
+      (tester) async {
+    for (final account in [true, false]) {
+      await open(tester, (_, __) async => null, account: account);
+      for (final value in ['office.pc', 'a' * 33, 'b' * 32]) {
+        await tester.enterText(find.byType(TextField).first, value);
+        await tester.pump();
+        final add = tester.widget<TextButton>(find.widgetWithText(TextButton, 'Add'));
+        final invalid = account && value != 'b' * 32;
+        expect(add.onPressed == null, invalid);
+        expect(find.text('Invalid ID'), invalid ? findsOneWidget : findsNothing);
+      }
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    }
   });
 
   testWidgets('A late duplicate keeps the draft until the user cancels',

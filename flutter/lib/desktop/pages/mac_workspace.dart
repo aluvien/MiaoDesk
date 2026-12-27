@@ -2,6 +2,13 @@ part of 'desktop_home_page.dart';
 
 const workspaceCloseKey = 'workspace-close-action';
 
+Widget workspaceDevicePreview(Uint8List? thumb, File? session, Widget badge) {
+  Widget fallback() => session == null ? badge : Image.file(session,
+      key: ObjectKey(session), fit: BoxFit.cover, errorBuilder: (_, __, ___) => badge);
+  return thumb == null ? fallback() : Image.memory(thumb,
+      fit: BoxFit.cover, errorBuilder: (_, __, ___) => fallback());
+}
+
 Future<bool> canUseWorkspaceSensitiveAction() async {
   if (!isMacOS) return true;
   try {
@@ -67,6 +74,9 @@ Future<void> _installMacStatusMenu() async {
       case 'show':
         await windowOnTop(null);
         break;
+      case 'settings':
+        if (!bind.isDisableSettings()) await MacSettingsWindow.openDefault();
+        break;
       case 'security':
         await MacSettingsWindow.open(SettingsTabKey.safety);
         break;
@@ -115,6 +125,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       reveal = false;
   SavedDeviceRef? _selectedDevice;
   bool _showAddDevice = true;
+  String? _updateLabel;
+  bool _locked = false;
   final target = TextEditingController();
   final _panel = GlobalKey();
   final _inbox = WebsiteInbox();
@@ -166,7 +178,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
   }
 
   void _selectDevice(Peer peer) {
-    final ref = SavedDeviceRef(peer.id);
+    final ref = SavedDeviceRef(peer.id,
+        deviceKey: peer is SavedAccountPeer ? peer.deviceKey : null);
     if (ref.current == null) return;
     if (page != HomeDestination.devices) widget.host._navigate(HomeDestination.devices);
     setState(() => _selectedDevice = ref);
@@ -176,11 +189,42 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
         listenable: miaoAccount,
         builder: (_, __) => Column(children: [
           for (final peer in _savedDevices().where((p) => !isMobileAccountPeer(p)))
+            if (isMacOS)
+              Material(
+                key: ValueKey('device-sidebar-${peer.deviceKey ?? peer.id}'),
+                color: page == HomeDestination.devices &&
+                    _selectedDevice?.id == peer.id && _selectedDevice?.deviceKey == peer.deviceKey &&
+                    _selectedDevice?.current != null
+                    ? const Color(0xffdfdfdf) : Colors.transparent,
+                borderRadius: BorderRadius.circular(5),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(5),
+                  onTap: () => _selectDevice(peer),
+                  child: Padding(
+                    padding: EdgeInsets.only(left: tight ? 20 : 35, right: 8),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(minHeight: 34),
+                      child: Row(children: [
+                        AppleDeviceBadge(platform: peer.platform, size: 20, online: peer.online),
+                        const SizedBox(width: 8),
+                        Expanded(child: Tooltip(
+                          message: devicePresence(context, peer.id, peer.online, deviceKey: peer.deviceKey),
+                          child: Text(_name(peer), maxLines: 1, overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(fontSize: 14)))),
+                        if (peer.routeConflict)
+                          const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange, size: 15),
+                      ]),
+                    ),
+                  ),
+                ),
+              )
+            else
             ListTile(
               dense: true, visualDensity: VisualDensity.compact,
-              key: ValueKey('device-sidebar-${peer.id}'),
+              key: ValueKey('device-sidebar-${peer.deviceKey ?? peer.id}'),
               selected: page == HomeDestination.devices &&
-                  _selectedDevice?.id == peer.id && _selectedDevice?.current != null,
+                  _selectedDevice?.id == peer.id && _selectedDevice?.deviceKey == peer.deviceKey &&
+                  _selectedDevice?.current != null,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
               contentPadding: EdgeInsets.only(left: tight ? 14 : 26, right: 8),
               selectedTileColor: const Color(0xffdce9fc),
@@ -201,6 +245,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
 
   @override
   Widget build(BuildContext context) {
+    if (_locked) return _lockedWorkspace();
     final title = page == HomeDestination.assist
         ? 'Remote assistance'
         : DesktopWorkspace.titles[page]!;
@@ -216,7 +261,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               final narrow = box.maxWidth < 850;
               final tight = box.maxWidth < 730;
               final deviceGutter = narrow ? 18.0 : 40.0;
-              final sidebarWidth = tight ? 155.0 : narrow ? 199.0 : 239.0;
+              final sidebarWidth = tight ? 155.0 : narrow ? 199.0 : isMacOS ? 240.0 : 239.0;
               final scaledSidebar = sidebarWidth +
                   ((MediaQuery.textScalerOf(context).scale(14) - 14) * 4.5)
                       .clamp(0.0, 44.0);
@@ -258,7 +303,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           border: Border(
                               bottom: BorderSide(color: macLine, width: .6))),
                       padding: EdgeInsets.only(
-                          left: page == HomeDestination.devices
+                          left: !isMacOS && page == HomeDestination.devices
                               ? deviceGutter
                               : narrow ? 18 : 32,
                           right: 8),
@@ -268,7 +313,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           builder: (context, _) {
                             final ref = page == HomeDestination.devices ? _selectedDevice : null;
                             final peer = ref?.current == null ? null :
-                                _savedDevices().where((p) => p.id == ref!.id).firstOrNull;
+                                _savedDevices().where((p) => p.id == ref!.id && p.deviceKey == ref.deviceKey).firstOrNull;
+                            if (isMacOS) {
+                              return _macTitle(title, peer, ref);
+                            }
                             return Row(children: [
                               Expanded(child: _drag(Row(children: [
                                 Flexible(child: Text(peer == null ? translate(title) : _name(peer),
@@ -278,7 +326,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                   const SizedBox(width: 8),
                                   Icon(Icons.circle, size: 7, color: peer.online ? const Color(0xff168657) : Colors.black38),
                                   const SizedBox(width: 4),
-                                  Flexible(child: Text(devicePresence(context, peer.id, peer.online),
+                                  Flexible(child: Text(devicePresence(context, peer.id, peer.online, deviceKey: ref?.deviceKey),
                                       maxLines: 1, overflow: TextOverflow.ellipsis,
                                       style: TextStyle(fontSize: 11, color: peer.online ? const Color(0xff168657) : Colors.black45))),
                                 ],
@@ -295,6 +343,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           },
                         )),
                         MiaoUpdateIndicator(
+                            onAvailable: isMacOS ? (label) => _updateLabel = label : null,
                             enabled: () => mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)),
                         _tools(),
                         if (isWindows && !kUseCompatibleUiMode) ...[
@@ -338,6 +387,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                           deviceGutter,
                                           28),
                                       children: [
+                                        if (isMacOS) _legacyNotice(),
                                         if (page == HomeDestination.assist)
                                           ..._assistance()
                                         else
@@ -365,7 +415,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               constraints: const BoxConstraints(minHeight: 36),
               child: Row(children: [
                 const SizedBox(width: 8),
-                Icon(icon, size: 18, color: const Color(0xff30343b)),
+                if (isMacOS)
+                  MacWorkspaceIcon(title == 'My devices' ? MacWorkspaceGlyph.devices : MacWorkspaceGlyph.assistance)
+                else
+                  Icon(icon, size: 18, color: const Color(0xff30343b)),
                 const SizedBox(width: 7),
                 Expanded(
                   child: Text(translate(title),
@@ -417,6 +470,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                     Icon(Icons.bookmark_rounded, color: macBlue, size: 20),
                     Icon(Icons.star, size: 10, color: Colors.white)
                   ])
+                else if (isMacOS)
+                  const MacWorkspaceIcon(MacWorkspaceGlyph.start, size: 20, color: macBlue)
                 else
                   const Icon(Icons.connected_tv_rounded,
                       color: macBlue, size: 20),
@@ -429,11 +484,268 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 const SizedBox(width: 8),
               ])))));
 
+  void _lockOrConfigure() {
+    workspaceSensitiveAction(() {
+      if (!mounted) return;
+      if (bind.mainGetUnlockPin().isEmpty) {
+        MacSettingsWindow.open(SettingsTabKey.safety);
+        return;
+      }
+      _revealTimer?.cancel();
+      setState(() {
+        reveal = false;
+        _locked = true;
+      });
+      MacSettingsWindow.lockIfOpen();
+    });
+  }
+
+  Widget _lockedWorkspace() {
+    final zh = translate('Login') == '登录';
+    return Material(color: Colors.white, child: Center(child: Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Icon(Icons.lock_outline, size: 28),
+        const SizedBox(height: 12),
+        Text(zh ? '主界面已锁定' : 'Main window locked', style: heading),
+        const SizedBox(height: 6),
+        Text(zh ? '已建立的远控会话不受影响。' : 'Existing remote sessions remain active.'),
+        const SizedBox(height: 14),
+        macButton('Unlock with PIN', () => workspaceSensitiveAction(() {
+          if (!mounted || !_locked) return;
+          showSettingsPinDialog(
+            submit: (pin) => pin.isNotEmpty && pin == bind.mainGetUnlockPin() ? '' : 'Wrong PIN',
+            onSuccess: () => workspaceSensitiveAction(() {
+              if (mounted) setState(() => _locked = false);
+            }),
+          );
+        })),
+      ],
+    )));
+  }
+
+  Widget _legacyNotice() {
+    final id = trimID(gFFI.serverModel.serverId.text);
+    if (id.isEmpty || id == '-') return const SizedBox.shrink();
+    const key = 'miaodesk-legacy-owner';
+    final status = bind.mainGetLocalOption(key: key);
+    if (!const {'confirm', 'conflict', 'unavailable', 'restart'}.contains(status)) {
+      return const SizedBox.shrink();
+    }
+    final zh = translate('Login') == '登录';
+    final confirm = status == 'confirm';
+    final explanation = status == 'restart'
+        ? (zh ? '独立身份已准备好。请退出并重新登录当前 macOS 用户，完成独立配置切换。'
+            : 'Independent profile ready. Sign out of macOS and sign back in to switch profiles.')
+        : confirm
+        ? (zh ? '检测到旧版设备号。确认归属前，这台 Mac 暂停接受远控。'
+            : 'Confirm the owner of the previous ID to allow incoming connections.')
+        : status == 'conflict'
+            ? (zh ? '另一系统用户已保留此旧号。为防止串控，此用户暂停接受连接。'
+                : 'Another user owns the previous ID. Incoming connections are blocked.')
+            : (zh ? '暂时无法确认旧号归属。请检查本机用户和共享目录权限后重启妙连。'
+                : 'Ownership unavailable. Check local users and shared-folder permissions, then restart MiaoDesk.');
+    return Padding(padding: const EdgeInsets.only(bottom: 12),
+      child: macPanel(Row(children: [
+        const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange, size: 19),
+        const SizedBox(width: 8),
+        Expanded(child: Text(explanation, style: const TextStyle(fontSize: 13))),
+        if (confirm || status == 'conflict') TextButton(
+          onPressed: () async {
+            if (!await canUseWorkspaceSensitiveAction() || !mounted) return;
+            final choice = await showMiaoDesktopDialog<String>(context,
+                builder: (dialog) => MiaoDesktopDialog(
+                  title: zh ? '选择设备身份' : 'Choose this device’s identity',
+                  content: SizedBox(width: 408, child: Text(zh
+                      ? (confirm ? '仅当设备号 $id 原本属于此用户时才保留。其他用户将无法托管这个号码。\n\n' : '旧号 $id 已由另一用户保留。\n\n') +
+                          '新建独立身份后，下次登录 macOS 时将使用新的九位设备号和空白配置。不会复制旧密码、信任授权或连接记录。旧配置保留在此用户的原目录中。'
+                      : (confirm ? 'Keep $id only if it belongs to this macOS user.\n\n' : 'Another user owns $id.\n\n') +
+                          'A separate profile starts with a new nine-digit ID and fresh settings at next macOS login. Passwords, trusted devices and history stay in the previous profile.')),
+                  actions: [
+                    MiaoDesktopDialogButton(label: translate('Cancel'), autofocus: true,
+                        onPressed: () => Navigator.pop(dialog)),
+                    MiaoDesktopDialogButton(label: zh ? '新建独立身份' : 'New profile',
+                        onPressed: () => Navigator.pop(dialog, 'separate:$id')),
+                    if (confirm)
+                      MiaoDesktopDialogButton(label: zh ? '保留原号' : 'Keep my ID',
+                          primary: true, onPressed: () => Navigator.pop(dialog, id)),
+                  ],
+                ));
+            if (choice == null || !mounted || !await canUseWorkspaceSensitiveAction() ||
+                !mounted || trimID(gFFI.serverModel.serverId.text) != id ||
+                bind.mainGetLocalOption(key: key) != status) return;
+            await bind.mainSetLocalOption(key: key, value: choice);
+            if (!mounted) return;
+            setState(() {});
+            final next = bind.mainGetLocalOption(key: key);
+            if (next != 'restart') {
+              showToast(next.isEmpty ? (zh ? '已确认归属' : 'Ownership confirmed') : translate('Operation failed'));
+            }
+          }, child: Text(zh ? '选择身份' : 'Review')),
+      ]), padding: const EdgeInsets.all(12)));
+  }
+
+  Widget _macTitle(String title, SavedAccountPeer? peer, SavedDeviceRef? ref) {
+    final zh = translate('Login') == '登录';
+    const style = TextStyle(fontSize: 15, fontWeight: FontWeight.w600);
+    final generation = miaoAccount.generation;
+    PopupMenuItem<String> item(String id, IconData icon, String label, {bool enabled = true}) =>
+        PopupMenuItem(value: id, height: peer != null && ref != null ? 24 : 27, enabled: enabled,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Row(children: [
+            Icon(icon, size: 15, color: !enabled ? Colors.black26 :
+                id == 'delete' ? Colors.red.shade700 : Colors.black87),
+            const SizedBox(width: 7),
+            Flexible(child: Text(label, style: TextStyle(fontSize: 13,
+                color: !enabled ? Colors.black38 : id == 'delete' ? Colors.red.shade700 : Colors.black87))),
+          ]));
+    final shape = RoundedRectangleBorder(borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: Color(0x26000000)));
+    if (peer == null || ref == null) {
+      final isList = page == HomeDestination.devices || page == HomeDestination.favorites;
+      final imports = page == HomeDestination.favorites && miaoAccount.signedIn
+          ? _favoriteImports(_directory(favorites: true)) : <Peer>[];
+      return Row(children: [
+        Flexible(child: PopupMenuButton<Object>(
+          key: const ValueKey('workspace-title-menu'),
+          tooltip: isList ? (zh ? '刷新 · 管理设备' : '${translate('Refresh')} · ${translate('Manage devices')}') : translate('Status'),
+          shape: shape, elevation: 8, position: PopupMenuPosition.under,
+          onSelected: (action) {
+            if (!mounted || generation != miaoAccount.generation) return;
+            switch (action) {
+              case Peer peer:
+                if (page == HomeDestination.favorites && miaoAccount.signedIn &&
+                    !miaoAccount.busy && miaoAccount.directory != null) {
+                  _favorite(peer, true);
+                }
+              case 'refresh':
+                if (page == HomeDestination.favorites) _reloadFavorites();
+                gFFI.userModel.refreshCurrentUser();
+              case 'manage':
+                _go(HomeDestination.manage);
+              case 'status':
+                _popover(1);
+            }
+          },
+          itemBuilder: (_) => [
+            if (isList) ...[
+              item('refresh', Icons.refresh, zh ? '刷新' : translate('Refresh'), enabled: !miaoAccount.busy),
+              item('manage', Icons.tune, translate('Manage devices')),
+              for (final peer in imports)
+                PopupMenuItem<Peer>(value: peer, height: 27,
+                    enabled: !miaoAccount.busy && miaoAccount.directory != null,
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    child: Text(zh ? '导入本机收藏 · ${_name(peer)}'
+                                   : 'Import favorite · ${_name(peer)}',
+                        maxLines: 1, overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(fontSize: 13))),
+            ],
+            item('status', Icons.sensors_outlined, translate('Status')),
+          ],
+          child: Padding(padding: const EdgeInsets.symmetric(vertical: 8),
+              child: Text(translate(title), style: style, maxLines: 1, overflow: TextOverflow.ellipsis)),
+        )),
+        Expanded(child: _drag(const SizedBox(height: 52))),
+      ]);
+    }
+    final presence = devicePresence(context, peer.id, peer.online, deviceKey: peer.deviceKey);
+    final online = peer.online && ref.canConnect;
+    return Row(children: [
+      const SizedBox(width: 4),
+      Tooltip(message: presence, child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        decoration: BoxDecoration(borderRadius: BorderRadius.circular(12),
+            color: online ? const Color(0xffdff6e8) : const Color(0xffe6e6e6)),
+        child: Text(peer.routeConflict ? (zh ? '冲突' : 'Conflict') :
+            translate(online ? 'Online' : 'Offline'), maxLines: 1,
+            style: TextStyle(fontSize: 11, color: online ? const Color(0xff168657) : Colors.black54)),
+      )),
+      const SizedBox(width: 9),
+      Flexible(child: InkWell(onTap: () => _deviceInformation(ref, peer: peer),
+        child: Tooltip(message: translate('Details'), child: Text(_name(peer),
+            maxLines: 1, overflow: TextOverflow.ellipsis, style: style)))),
+      RemoveSavedDevice(peer.id, deviceKey: ref.deviceKey, closeDetails: false,
+        menu: (label, remove) => PopupMenuButton<String>(
+          key: const ValueKey('device-actions'), tooltip: translate('More'),
+          shape: shape, elevation: 8, position: PopupMenuPosition.under,
+          menuPadding: const EdgeInsets.symmetric(vertical: 5),
+          offset: const Offset(0, 2),
+          constraints: const BoxConstraints(minWidth: 140, maxWidth: 206),
+          onSelected: (action) async {
+            if (generation != miaoAccount.generation || ref.current == null || !mounted) return;
+            switch (action) {
+              case 'refresh':
+                await miaoAccount.sync(gFFI.userModel.userName.value);
+                if (!mounted || generation != miaoAccount.generation) return;
+                if (miaoAccount.failed || ref.current == null) {
+                  showToast(translate(miaoAccount.failed ? 'Operation failed' : 'Device not found'));
+                } else {
+                  showToast(zh ? '设备状态已刷新' : 'Device refreshed');
+                }
+              case 'rename':
+                await showMacDeviceRename(context, ref);
+              case 'delete':
+                remove?.call();
+            }
+          },
+          itemBuilder: (_) => [
+            item('refresh', Icons.refresh, zh ? '刷新' : translate('Refresh'), enabled: !miaoAccount.busy),
+            item('rename', Icons.edit_outlined, zh ? '重命名' : 'Rename',
+                enabled: ref.hasKey && !miaoAccount.busy),
+            item('delete', Icons.delete_outline, label, enabled: remove != null),
+          ],
+          child: const SizedBox.square(dimension: 26, child: Icon(Icons.more_vert, size: 17, color: Colors.black54)),
+        )),
+    ]);
+  }
+
+  Widget _macGuide(bool zh) {
+    final url = miaoDeskDownloadPage();
+    final titleHeight = (MediaQuery.textScalerOf(context).scale(14) * 1.45)
+        .clamp(22.0, double.infinity);
+    final compact = MediaQuery.sizeOf(context).width < 730 ||
+        MediaQuery.textScalerOf(context).scale(14) > 19;
+    Future<void> download() async {
+      try {
+        if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+      } catch (error) {
+        debugPrint('Cannot open MiaoDesk download page: ${error.runtimeType}');
+      }
+      if (mounted) showToast(translate('Operation failed'));
+    }
+    return macPanel(Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(padding: EdgeInsets.only(top: (titleHeight - 16) / 2), child: const Icon(Icons.info, color: macBlue, size: 16)),
+      const SizedBox(width: 7),
+      Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(compact ? (zh ? '添加设备' : 'Add device') : (zh ? '添加你的其他设备' : 'Add your other devices'),
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.45)),
+        const SizedBox(height: 4),
+        DefaultTextStyle(style: const TextStyle(fontSize: 12, height: 1.5, color: Color(0xff56565a)),
+          child: Text.rich(TextSpan(children: [
+            if (!compact) TextSpan(text: zh ? '在另一台设备打开 ' : 'On another device, visit '),
+            WidgetSpan(alignment: PlaceholderAlignment.middle, child: InkWell(
+              onTap: download,
+              child: Text(zh ? '妙连下载页' : (compact ? 'Download' : 'MiaoDesk downloads'),
+                  textScaler: TextScaler.noScaling,
+                  style: const TextStyle(fontSize: 12, color: Color(0xff236ec5))))),
+            if (compact) TextSpan(text: zh ? '，安装并登录同一账号。' : ' and sign in.')
+            else TextSpan(text: zh ? ' 下载安装客户端，登录同一账号后即可在这里远程办公、连接桌面或传输文件。'
+                : ' to download MiaoDesk. Sign in with the same account to access its desktop and transfer files.'),
+          ]))),
+      ])),
+      SizedBox(width: 22, height: titleHeight, child: IconButton(
+          padding: EdgeInsets.zero, iconSize: 16, color: Colors.black54, tooltip: translate('Close'),
+          onPressed: () => setState(() => _showAddDevice = false), icon: const Icon(Icons.close))),
+    ]), padding: const EdgeInsets.fromLTRB(14, 11, 13, 11));
+  }
+
   Widget _tools() => Container(
       key: _panel,
       height: 37,
       decoration: BoxDecoration(
-          border: Border.all(color: const Color(0xffededed)),
+          border: Border.all(
+              width: isMacOS ? .75 : 1,
+              color: isMacOS ? const Color(0xffdadadd) : const Color(0xffededed)),
           borderRadius: BorderRadius.circular(23),
           gradient: const LinearGradient(
               begin: Alignment.topCenter,
@@ -444,8 +756,6 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
           child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 2.5),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
-                // Restore when wireless display discovery and layout are connected.
-                // macTool(Icons.filter_none_rounded, 'Wireless second screen', () => _popover(0)),
                 ListenableBuilder(
                     listenable: _inbox,
                     builder: (_, __) => Badge.count(
@@ -453,8 +763,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                         isLabelVisible: _inbox.unread > 0,
                         child: macTool(Icons.notifications_none_rounded,
                             'Message center', () => DesktopMessageCenter.open(context, _inbox),
-                            size: 20))),
-                const SizedBox(width: 6),
+                            size: 20, artwork: isMacOS
+                                ? const MacWorkspaceIcon(MacWorkspaceGlyph.bell,
+                                    size: 20, color: Color(0xff8c8c8e))
+                                : null))),
+                SizedBox(width: isMacOS ? 12 : 6),
                 Obx(() {
                   final signedIn = gFFI.userModel.isLogin;
                   return SizedBox.square(
@@ -493,9 +806,12 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                           color: const Color(0xff28b86a)))),
                           ]))));
                 }),
-                const SizedBox(width: 6),
+                SizedBox(width: isMacOS ? 12 : 6),
                 macTool(Icons.menu_rounded, 'More', () => _popover(3),
-                    size: 20),
+                    size: 20, artwork: isMacOS
+                        ? const MacWorkspaceIcon(MacWorkspaceGlyph.menu,
+                            size: 20, color: Color(0xff8c8c8e))
+                        : null),
               ]))));
 
   Widget _avatar(double radius) => CircleAvatar(
@@ -527,7 +843,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                             },
                       child: Padding(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 5),
+                              horizontal: 8, vertical: 4),
                           child: Row(children: [
                             Icon(icon,
                                 size: 16,
@@ -535,41 +851,36 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     ? Colors.black26
                                     : Colors.black87),
                             const SizedBox(width: 6),
-                            macLabel(label,
+                            Flexible(child: macLabel(label,
                                 size: 13,
                                 color: tap == null
                                     ? Colors.black38
-                                    : Colors.black87),
+                                    : Colors.black87)),
                           ]))));
           return Stack(children: [
             Positioned(
                 top: anchor.localToGlobal(Offset(0, anchor.size.height)).dy + 5,
-                right: right + (index == 0 ? 9 : 0),
+                right: right,
                 child: Material(
                     elevation: 10,
                     color: const Color(0xfffdfdfd),
                     shadowColor: Colors.black38,
                     borderRadius: BorderRadius.circular(index == 3 ? 13 : 15),
                     child: Container(
-                        width: [282.0, 258.0, 240.0, 176.0][index],
+                        width: switch (index) {
+                          1 => 258.0,
+                          2 => 240.0,
+                          _ => isMacOS ? 155.0 : 176.0,
+                        },
+                        decoration: isMacOS ? BoxDecoration(
+                            border: Border.all(color: const Color(0x30000000)),
+                            borderRadius: BorderRadius.circular(index == 3 ? 13 : 15)) : null,
                         padding: EdgeInsets.all(index == 3 ? 6 : 14),
                         child: Column(
                             mainAxisSize: MainAxisSize.min,
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              if (index == 0) ...[
-                                macLabel('Wireless second screen',
-                                    weight: FontWeight.w600),
-                                const SizedBox(height: 5),
-                                macLabel('Not available in this version',
-                                    size: 12, color: Colors.black54),
-                                const Divider(),
-                                action(
-                                    'Connectable devices', Icons.refresh, null),
-                                const Divider(),
-                                action('Layout direction',
-                                    Icons.screen_rotation_outlined, null)
-                              ] else if (index == 1) ...[
+                              if (index == 1) ...[
                                 macLabel('Status',
                                     weight: FontWeight.w600),
                                 const Divider(),
@@ -597,19 +908,19 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                   ]
                                 ])),
                               ] else ...[
-                                // Restore when this shortcut opens the security lock.
-                                // action(
-                                //     'Security lock', Icons.lock_outline, null),
+                                if (isMacOS && settings && MacSettingsWindow.installed && !isUnlockPinDisabled())
+                                  action(bind.mainGetUnlockPin().isNotEmpty
+                                      ? (translate('Login') == '登录' ? '锁定主界面' : 'Lock main window')
+                                      : (translate('Login') == '登录' ? '设置安全锁' : 'Set up PIN'),
+                                    Icons.lock_outline, _lockOrConfigure),
                                 if (settings)
                                   action('Settings', Icons.settings_outlined,
                                       MacSettingsWindow.openDefault),
-                                action('Status', Icons.sensors_rounded,
-                                    () => _popover(1)),
+                                if (!isMacOS)
+                                  action('Status', Icons.sensors_rounded,
+                                      () => _popover(1)),
                                 action('Help and feedback', Icons.help_outline,
                                     () => openMiaoDeskFeedback(context)),
-                                // Restore when online support has a destination.
-                                // action('Online support',
-                                //     Icons.headset_mic_outlined, null),
                                 action(
                                     'About',
                                     Icons.info_outline,
@@ -619,6 +930,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                     Icons.arrow_circle_up_outlined, () {
                                   checkMiaoDeskUpdate(context);
                                 }),
+                                if (isMacOS && _updateLabel != null &&
+                                    mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate))
+                                  Padding(padding: const EdgeInsets.only(left: 30, right: 5, bottom: 3),
+                                    child: Text(_updateLabel!, style: const TextStyle(
+                                        fontSize: 11, color: macBlue))),
                               ]
                             ]))))
           ]);
@@ -646,6 +962,23 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     return widget.favorites ? withFavoriteDeviceDetails(peers, known) : peers;
   }
 
+  List<Peer> _favoriteImports(List<Peer> peers) => _localFavorites()
+      .where((p) => !peers.any((f) => f.id == p.id))
+      .toList();
+
+  String _systemName() {
+    final local = trimID(gFFI.serverModel.serverId.text);
+    try {
+      final info = jsonDecode(bind.mainGetLoginDeviceInfo());
+      if (info is Map<String, dynamic>) {
+        return AccountDirectory.deviceName({...info, 'id': local});
+      }
+    } catch (error) {
+      debugPrint('Computer name unavailable: ${error.runtimeType}');
+    }
+    return local;
+  }
+
   String _name(Peer p) {
     if (p.alias.isNotEmpty) return p.alias;
     if (!miaoAccount.signedIn && storedFavorites.contains(p.id)) {
@@ -661,7 +994,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       trimID(gFFI.serverModel.serverId.text),
       favorites: favorites);
 
-  List<Peer> _savedDevices() {
+  List<SavedAccountPeer> _savedDevices() {
     final owner = gFFI.userModel.userName.value;
     return savedAccountPeers(
         miaoAccount.failed ? null : miaoAccount.directoryFor(owner),
@@ -673,17 +1006,6 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     final cloud = miaoAccount.signedIn;
     final zh = translate('Login') == '登录';
     final syncing = miaoAccount.busy;
-    void updateWallpaper() => workspaceSensitiveAction(() async {
-      if (!mounted) return;
-      final ok = await miaoAccount.authorizeWallpaper(zh
-          ? '请选择当前桌面正在使用的壁纸原图。妙连只同步缩略图，不会更改墙纸。'
-          : 'Select the current wallpaper. Only a thumbnail will be shared. Your wallpaper will not change.');
-      if (!mounted || ok == null) return;
-      showToast(ok
-          ? (zh ? '缩略图已同步，请在手机上刷新设备列表' : 'Preview synced. Refresh the device list on your phone.')
-          : (zh ? '未同步，请确认选中了当前壁纸原图并重试' : 'Sync failed. Check the selected wallpaper and retry.'));
-    });
-
     final refresh = Row(children: [
       if (syncing)
         const SizedBox.square(
@@ -697,12 +1019,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       : '',
               maxLines: 2, overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 12, color: Colors.black54))),
-      if (isMacOS && cloud && !miaoAccount.wallpaperUnavailable &&
-          page != HomeDestination.favorites)
-        macTool(Icons.wallpaper_outlined,
-            zh ? '更新壁纸预览' : 'Refresh wallpaper preview',
-            syncing ? null : updateWallpaper),
-      macTool(Icons.refresh_rounded, 'Refresh',
+      if (!isMacOS) macTool(Icons.refresh_rounded, 'Refresh',
           syncing ? null : () {
             gFFI.userModel.refreshCurrentUser();
           }),
@@ -710,11 +1027,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     if (page == HomeDestination.favorites) {
       final peers = cloud ? _directory(favorites: true) : _localFavorites();
       final generation = miaoAccount.generation;
-      final imports = cloud
-          ? _localFavorites()
-              .where((p) => !peers.any((f) => f.id == p.id))
-              .toList()
-          : <Peer>[];
+      final imports = cloud && !isMacOS ? _favoriteImports(peers) : <Peer>[];
       final disabled = cloud && (syncing || miaoAccount.directory == null);
       return [
         Row(children: [
@@ -748,7 +1061,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     }
     final selected = _selectedDevice;
     if ((isMacOS || isWindows) && selected != null && selected.current != null) {
-      final peer = _savedDevices().where((p) => p.id == selected.id).firstOrNull;
+      final peer = _savedDevices().where((p) => p.id == selected.id && p.deviceKey == selected.deviceKey).firstOrNull;
       if (peer != null) return [_singleDevice(peer, selected, zh)];
     }
     final peers = _savedDevices();
@@ -764,7 +1077,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 height: 45,
                 child: Row(children: [
                   const SizedBox(width: 4),
-                  Icon(
+                  if (isMacOS)
+                    RotatedBox(quarterTurns: expanded ? 1 : 0,
+                      child: const MacWorkspaceIcon(MacWorkspaceGlyph.chevron, size: 18))
+                  else Icon(
                       expanded
                           ? Icons.keyboard_arrow_down
                           : Icons.chevron_right,
@@ -782,29 +1098,10 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
           if (first) Expanded(flex: 2, child: refresh),
         ]);
     return [
-      if (isMacOS && cloud && miaoAccount.wallpaperUnavailable)
-        Padding(
-          padding: const EdgeInsets.only(bottom: 12),
-          child: Row(children: [
-            const Icon(Icons.wallpaper_outlined, size: 18),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                zh
-                    ? '本机壁纸缩略图未同步。选择当前壁纸原图，仅向同账号设备同步缩略图。'
-                    : 'Wallpaper preview unavailable. Select your current wallpaper to share its thumbnail with your devices.',
-                style: const TextStyle(fontSize: 12),
-              ),
-            ),
-            const SizedBox(width: 8),
-            macButton(zh ? '授权当前壁纸' : 'Select wallpaper',
-                syncing ? null : updateWallpaper),
-          ]),
-        ),
       if (desktop && _showAddDevice)
         Padding(
-          padding: const EdgeInsets.only(bottom: 14),
-          child: macPanel(ListTile(
+          padding: EdgeInsets.only(bottom: isMacOS ? 19 : 14),
+          child: isMacOS ? _macGuide(zh) : macPanel(ListTile(
             leading: const Icon(Icons.add_to_queue_outlined, size: 21),
             title: Text(zh ? '添加设备' : 'Add a device'),
             subtitle: Text(zh ? '在另一台设备安装妙连并登录同一账号。'
@@ -848,14 +1145,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   child: SingleChildScrollView(
                     child: DeviceInformation(
                       device: ref,
-                      sessionName: ref.local && mayShow ? Platform.localHostname : null,
+                      sessionName: ref.local && mayShow ? _systemName() : null,
                       sessionPlatform: ref.local && mayShow ? (isWindows ? 'Windows' : 'macOS') : null,
                     ),
                   ),
                 )),
                 actions: [
                   if (current != null && peer != null)
-                    RemoveSavedDevice(peer.id),
+                    RemoveSavedDevice(peer.id, deviceKey: ref.deviceKey),
                   MiaoDesktopDialogButton(
                     label: translate('Close'), onPressed: () => Navigator.pop(dialog)),
                 ],
@@ -863,9 +1160,19 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             }));
   }
 
+  bool _matchesPreview(Peer peer, SavedDeviceRef ref) {
+    if (isWindows) {
+      final row = ref.current;
+      if (row == null || row['route_conflict'] == true || !ref.hasKey) return false;
+    }
+    return !(isMacOS || isWindows) ||
+        ref.deviceKey == miaoAccount.wallpaperDeviceKey(peer.id);
+  }
+
   Widget _singleDevice(Peer peer, SavedDeviceRef ref, bool zh) {
-    final thumb = miaoAccount.wallpaperFor(peer.id);
-    final detail = miaoAccount.sessionWallpaperFor(peer.id);
+    final sameDevice = _matchesPreview(peer, ref);
+    final thumb = sameDevice ? miaoAccount.wallpaperFor(peer.id) : null;
+    final detail = sameDevice ? miaoAccount.sessionWallpaperFor(peer.id) : null;
     final fallback = Center(child: AppleDeviceBadge(platform: peer.platform, size: 58));
     final preview = thumb == null ? fallback : Image.memory(thumb,
         fit: BoxFit.cover, errorBuilder: (_, __, ___) => fallback);
@@ -873,13 +1180,19 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     final available = ordered.where((key) =>
         key != 'shutdown' || peer.platform == kPeerPlatformWindows ||
         peer.platform == kPeerPlatformMacOS).toList();
+    if (isMacOS) {
+      return _macDeviceCard(peer, ref, zh,
+          detail == null ? preview : Image.file(detail, key: ObjectKey(detail), fit: BoxFit.cover,
+              filterQuality: FilterQuality.medium, errorBuilder: (_, __, ___) => preview),
+          ordered, available);
+    }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       ClipRRect(
         borderRadius: BorderRadius.circular(12),
         child: AspectRatio(aspectRatio: 2.5, child: Stack(fit: StackFit.expand, children: [
           ColoredBox(color: const Color(0xffeaf0f9),
             child: detail == null ? preview : Image.file(detail,
-                fit: BoxFit.cover, filterQuality: FilterQuality.medium,
+                key: isWindows ? ObjectKey(detail) : null, fit: BoxFit.cover, filterQuality: FilterQuality.medium,
                 errorBuilder: (_, __, ___) => preview)),
           Positioned(left: 16, bottom: 16, child: FilledButton.icon(
             onPressed: peer.online ? () => _deviceTool(peer, ref, 'desktop') : null,
@@ -919,6 +1232,72 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
         ]);
       }),
     ]);
+  }
+
+  Widget _macDeviceCard(Peer peer, SavedDeviceRef ref, bool zh, Widget image,
+      List<String> ordered, List<String> available) {
+    final canUse = peer.online && ref.canConnect;
+    final enabled = canUse ? available : const <String>[];
+    Future<void> tools() async {
+      final generation = miaoAccount.generation;
+      final order = await showMacDeviceTools(context, order: ordered,
+          enabled: enabled, zh: zh, label: (key) => _toolLabel(key, zh),
+          onTool: (key) {
+            if (mounted && generation == miaoAccount.generation && enabled.contains(key)) {
+              _deviceTool(peer, ref, key);
+            }
+          });
+      if (order == null || !mounted || ref.current == null ||
+          generation != miaoAccount.generation || !await canUseWorkspaceSensitiveAction()) return;
+      if (!mounted || ref.current == null || generation != miaoAccount.generation) return;
+      if (!await miaoAccount.setToolOrder(order) && mounted) {
+        showToast(translate('Operation failed'));
+      }
+    }
+
+    const divider = VerticalDivider(
+        width: 1, thickness: .7, color: Color(0xffd9d9db), indent: 16, endIndent: 16);
+    final color = canUse ? const Color(0xff313135) : const Color(0xffa2a2a6);
+    return Padding(padding: const EdgeInsets.only(top: 6),
+      child: Material(
+        color: Colors.white, clipBehavior: Clip.antiAlias,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6),
+            side: const BorderSide(color: macLine)),
+        child: Column(children: [
+          AspectRatio(aspectRatio: 2.5, child: Stack(fit: StackFit.expand, children: [
+            ColoredBox(color: const Color(0xffeaf0f9), child: image),
+            if (canUse)
+              Positioned(left: 16, bottom: 16, child: FilledButton.icon(
+                onPressed: () => _deviceTool(peer, ref, 'desktop'),
+                icon: const Icon(Icons.desktop_windows_outlined),
+                label: Text(zh ? '进入桌面' : 'Enter desktop'))),
+          ])),
+          LayoutBuilder(builder: (context, box) {
+            final compact = box.maxWidth < 440;
+            return SizedBox(height: 52, child: Row(children: [
+              for (final key in available.take(4)) ...[
+                Expanded(child: Tooltip(message: _toolLabel(key, zh), child: InkWell(
+                  onTap: canUse ? () => _deviceTool(peer, ref, key) : null,
+                  child: Center(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 5),
+                    child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      macDeviceToolIcon(key, size: 17, color: color),
+                      if (!compact) ...[
+                        const SizedBox(width: 8),
+                        Text(_toolLabel(key, zh), style: TextStyle(fontSize: 14, color: color)),
+                      ],
+                    ]))),
+                  ),
+                ))),
+                divider,
+              ],
+              SizedBox(width: 50, height: 52, child: IconButton(
+                key: const ValueKey('device-tools'),
+                onPressed: tools, tooltip: zh ? '更多工具' : 'More tools',
+                icon: const MacWorkspaceIcon(MacWorkspaceGlyph.more))),
+            ]));
+          }),
+        ]),
+      ));
   }
 
   IconData _toolIcon(String key) => switch (key) {
@@ -973,9 +1352,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
   }
 
   void _deviceTool(Peer peer, SavedDeviceRef ref, String key) {
-    if (!peer.online || ref.current?['online'] != true) return;
+    if (!peer.online || !ref.canConnect) return;
     workspaceSensitiveAction(() {
-      if (!mounted || ref.current?['online'] != true) return;
+      if (!mounted || !ref.canConnect) return;
       connect(context, peer.id, isFileTransfer: key == 'file_transfer',
           isTerminal: key == 'terminal', isTcpTunneling: key == 'port_forward',
           loginMethod: switch (key) {
@@ -990,23 +1369,29 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
   Widget _device(Peer? peer, {bool favorite = false}) {
     final generation = miaoAccount.generation;
     final ref = SavedDeviceRef(peer?.id ?? trimID(gFFI.serverModel.serverId.text),
-        local: peer == null);
+        local: peer == null, deviceKey: peer is SavedAccountPeer ? peer.deviceKey : null);
     final name = peer == null
-        ? (ref.current == null ? Platform.localHostname : AccountDirectory.deviceName(ref.current!))
+        ? (ref.current == null ? _systemName() : AccountDirectory.deviceName(ref.current!))
         : _name(peer);
+    final preview = peer != null && !favorite && _matchesPreview(peer, ref);
+    final thumb = preview ? miaoAccount.wallpaperFor(peer.id) : null;
+    final session = preview && (isMacOS || isWindows)
+        ? miaoAccount.sessionWallpaperFor(peer.id) : null;
     return Padding(
-        key: ValueKey(peer == null ? 'own-device' : 'device-row-${peer.id}'),
+        key: ValueKey(peer == null ? 'own-device' : 'device-row-${ref.deviceKey ?? peer.id}'),
         padding: const EdgeInsets.only(bottom: 8),
         child: macPanel(SizedBox(
             height: 54,
             child: Row(children: [
               const SizedBox(width: 15),
-              if (peer != null && miaoAccount.wallpaperFor(peer.id) != null && !favorite)
+              if (peer != null && (thumb != null || session != null))
                 ClipRRect(
                     borderRadius: BorderRadius.circular(4),
-                    child: Image.memory(miaoAccount.wallpaperFor(peer.id)!,
-                        width: 32, height: 32, fit: BoxFit.cover,
-                        errorBuilder: (_, __, ___) => AppleDeviceBadge(platform: peer.platform, size: 32)))
+                    child: SizedBox.square(dimension: 32,
+                        child: workspaceDevicePreview(thumb, session,
+                            AppleDeviceBadge(platform: peer.platform, size: 32))))
+              else if (isMacOS && peer?.platform == 'iOS' && !favorite)
+                const MacPhoneBadge()
               else
                 AppleDeviceBadge(
                     platform: peer?.platform ?? (isWindows ? kPeerPlatformWindows : kPeerPlatformMacOS), size: 32),
@@ -1028,8 +1413,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           borderRadius: BorderRadius.circular(3)),
                       child: macLabel('This device', size: 11, color: macBlue)),
               ])),
-              if (!favorite && peer != null)
-                Expanded(child: Text(devicePresence(context, peer.id, peer.online),
+              if (!favorite && peer != null && (!isMacOS || ref.routeConflict))
+                Expanded(child: Text(devicePresence(context, peer.id, peer.online, deviceKey: ref.deviceKey),
                     overflow: TextOverflow.ellipsis, maxLines: 1,
                     style: TextStyle(fontSize: 12, color: peer.online ? const Color(0xff198754) : Colors.black54))),
               if (favorite && peer != null) ...[
@@ -1067,12 +1452,27 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                       size: 13, color: Colors.red.shade700))
                             ])),
               ] else ...[
-                macTool(Icons.info_outline, 'Details', () => _deviceInformation(ref, peer: peer)),
-                if (peer != null && !isMobileAccountPeer(peer))
-                  macTool(Icons.chevron_right_rounded, 'Open device', () => _selectDevice(peer))
-                else
-                  const SizedBox(width: 32),
-                const SizedBox(width: 15),
+                if (isMacOS) ...[
+                  SizedBox.square(dimension: 32, child: IconButton(
+                    padding: EdgeInsets.zero, tooltip: translate('Details'),
+                    onPressed: () => _deviceInformation(ref, peer: peer),
+                    icon: const MacWorkspaceIcon(MacWorkspaceGlyph.info, size: 17, color: Color(0xff646464)))),
+                  if (peer != null && !isMobileAccountPeer(peer))
+                    SizedBox.square(dimension: 32, child: IconButton(
+                      padding: EdgeInsets.zero, tooltip: translate('Open device'),
+                      onPressed: () => _selectDevice(peer),
+                      icon: const MacWorkspaceIcon(MacWorkspaceGlyph.deviceChevron, size: 12, color: Color(0xffa0a0a0))))
+                  else
+                    const SizedBox(width: 32),
+                  const SizedBox(width: 7),
+                ] else ...[
+                  macTool(Icons.info_outline, 'Details', () => _deviceInformation(ref, peer: peer)),
+                  if (peer != null && !isMobileAccountPeer(peer))
+                    macTool(Icons.chevron_right_rounded, 'Open device', () => _selectDevice(peer))
+                  else
+                    const SizedBox(width: 32),
+                  const SizedBox(width: 15),
+                ],
               ]
             ]))));
   }
@@ -1142,6 +1542,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             : peer.alias;
     await showMiaoDesktopDialog<void>(context,
         builder: (_) => FavoriteDeviceDialog(
+            account: cloud,
             localId: gFFI.serverModel.serverId.text,
             favorites: cloud ? _directory(favorites:true).map((p)=>p.id).toList() : storedFavorites,
             deviceId: peer?.id,
@@ -1151,7 +1552,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               if (!mounted || generation != miaoAccount.generation) return 'Failed';
               if (cloud) {
                 if (miaoAccount.busy || miaoAccount.directory?.owner != owner) return 'Failed';
-                if (!RegExp(r'^[a-zA-Z0-9_-]{1,32}$').hasMatch(id)) return 'Invalid ID';
+                if (!FavoriteDeviceDialog.validAccountId(id)) return 'Invalid ID';
                 if (id == trimID(gFFI.serverModel.serverId.text)) return 'Local device ID';
                 if ((importing || peer == null) && _directory(favorites:true).any((p)=>p.id == id)) return 'Already exists';
                 await miaoAccount.sync(owner,id:id,alias:name);
@@ -1283,7 +1684,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   ]),
                   const SizedBox(height: 20),
                   const Divider(height: 1),
-                  const SizedBox(height: 29),
+                  SizedBox(height: isMacOS ? 27 : 29),
                   Row(children: [
                     Expanded(child: credentials('Local device ID', id)),
                     Expanded(
@@ -1330,7 +1731,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                             child: macLabel('Refresh Password',
                                 size: 12, color: Colors.black45))),
                 ]),
-                padding: const EdgeInsets.fromLTRB(15, 20, 15, 16));
+                padding: EdgeInsets.fromLTRB(15, isMacOS ? 19 : 20, 15, isMacOS ? 13 : 16));
           }),
       const SizedBox(height: 20),
       macPanel(
@@ -1341,9 +1742,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 'Enter the partner device ID and use a verification code or request approval to start remote control.',
                 size: 12,
                 color: Colors.black54),
-            const SizedBox(height: 12),
+            SizedBox(height: isMacOS ? 9 : 12),
             const Divider(height: 1),
-            const SizedBox(height: 26),
+            SizedBox(height: isMacOS ? 27 : 26),
             macLabel('Partner device ID', size: 12),
             const SizedBox(height: 5),
             Row(children: [
@@ -1364,10 +1765,23 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           fillColor: Colors.white,
                           border: OutlineInputBorder(
                               borderRadius: BorderRadius.circular(5)),
+                          enabledBorder: !isMacOS ? null : OutlineInputBorder(
+                              borderSide: const BorderSide(color: Color(0xffe5e5e7)),
+                              borderRadius: BorderRadius.circular(6)),
+                          focusedBorder: !isMacOS ? null : OutlineInputBorder(
+                              borderSide: const BorderSide(color: macBlue, width: 1.5),
+                              borderRadius: BorderRadius.circular(6)),
+                          suffixIconConstraints: isMacOS ? const BoxConstraints.tightFor(width: 30, height: 28) : null,
                           suffixIcon: PopupMenuButton<String>(
                               enabled: partners.isNotEmpty,
                               tooltip: translate('Partner device ID'),
-                              icon: const Icon(Icons.expand_more, size: 16),
+                              icon: !isMacOS ? const Icon(Icons.expand_more, size: 16)
+                                  : Center(child: Container(
+                                      width: 18, height: 17,
+                                      decoration: BoxDecoration(
+                                          color: const Color(0xfff5f5f7),
+                                          borderRadius: BorderRadius.circular(4)),
+                                      child: const Icon(Icons.expand_more, size: 16))),
                               padding: EdgeInsets.zero,
                               position: PopupMenuPosition.under,
                               offset: const Offset(-134, 2),
@@ -1379,12 +1793,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               const SizedBox(width: 36),
               ValueListenableBuilder<TextEditingValue>(
                   valueListenable: target,
-                  builder: (_, v, __) => macButton('Connect',
-                      trimID(v.text).isEmpty ? null : () => _connect(v.text),
-                      width: 80)),
+                  builder: (_, v, __) {
+                    final connect = macButton('Connect',
+                        trimID(v.text).isEmpty ? null : () => _connect(v.text),
+                        width: 80);
+                    return isMacOS ? SizedBox(width: 80, height: 28, child: connect) : connect;
+                  }),
             ]),
           ]),
-          padding: const EdgeInsets.fromLTRB(15, 14, 15, 28)),
+          padding: EdgeInsets.fromLTRB(isMacOS ? 14 : 15, isMacOS ? 12 : 14, 15, isMacOS ? 30 : 28)),
       buildPresetPasswordWarning(),
       Obx(() => widget.host.buildHelpCards(stateGlobal.updateUrl.value)),
     ];

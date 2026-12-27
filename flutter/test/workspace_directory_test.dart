@@ -24,6 +24,31 @@ void main() {
     expect(accountPeers(data, 'another', '1', favorites: true), isEmpty);
     expect(maskedAccount('13800000000'), '138******00');
   });
+  test('saved peers keep each installation and disable conflicting routes', () {
+    final data = AccountDirectory.fromJson({
+      'owner': 'demo',
+      'revision': 1,
+      'current_device_id': '1',
+      'current_device_key': 'local',
+      'devices': [
+        {'id': '1', 'device_key': 'local'},
+        {'id': '2', 'device_key': 'first', 'name': 'Work', 'online': true},
+        {'id': '2', 'device_key': 'second', 'name': 'Home', 'online': true},
+        {'id': '3', 'name': 'Legacy', 'online': true},
+      ],
+      'favorites': [{'id': '2'}],
+    });
+    final rows = savedAccountPeers(data, 'demo', '1');
+    final conflicts = rows.where((peer) => peer.id == '2');
+    expect(conflicts.map((peer) => (peer.deviceKey, peer.hostname)),
+        unorderedEquals([('first', 'Work'), ('second', 'Home')]));
+    expect(conflicts.every((peer) => peer.routeConflict && !peer.online), isTrue);
+    final legacy = rows.singleWhere((peer) => peer.id == '3');
+    expect(legacy.deviceKey, isNull);
+    expect(legacy.online, isTrue);
+    expect(accountPeers(data, 'demo', '1', favorites: true).single.hostname, isEmpty);
+  });
+
   test('partner history keeps recent order without credentials or local device',
       () {
     final recent = ['3', '2', '3', '1', ''].map(

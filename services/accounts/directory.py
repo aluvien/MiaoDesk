@@ -26,6 +26,11 @@ def migrate(db):
           FOREIGN KEY(owner,installation) REFERENCES saved_devices(owner,installation) ON DELETE CASCADE);
         CREATE TABLE IF NOT EXISTS account_tool_order(
           owner TEXT PRIMARY KEY REFERENCES users(name), tool_order TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS saved_devices_route ON saved_devices(owner,id);
+        CREATE VIEW IF NOT EXISTS device_routes AS
+          SELECT d.*, EXISTS(SELECT 1 FROM saved_devices other
+            WHERE other.owner=d.owner AND other.id=d.id AND other.installation<>d.installation)
+            AS route_conflict FROM saved_devices d;
         INSERT OR IGNORE INTO saved_devices(owner,installation,id,name,os,seen)
           SELECT owner,installation,id,name,os,seen FROM sessions ORDER BY seen DESC,rowid DESC;
     """)
@@ -39,6 +44,33 @@ def remember(db, token):
         SELECT owner,installation,id,name,os,seen FROM sessions WHERE token=?
         ON CONFLICT(owner,installation) DO UPDATE SET id=excluded.id,
         name=excluded.name,os=excluded.os,seen=excluded.seen''', (token,))
+
+
+def claim_legacy(db, session, installation, now):
+    # A machine UUID alone cannot prove which OS user owns a saved device.
+    old = session['installation']
+    owner = session['owner']
+    route = session['id']
+    if not db.execute('''SELECT 1 FROM device_routes WHERE owner=? AND installation=?
+                        AND id=? AND name=? AND os=? AND seen=? AND NOT route_conflict''',
+                      (owner, old, route, session['name'], session['os'], session['seen'])).fetchone():
+        return False
+    if db.execute('''SELECT 1 FROM saved_devices WHERE owner=? AND installation=?''',
+                  (owner, installation)).fetchone():
+        return False
+    if db.execute('''SELECT 1 FROM sessions WHERE owner=? AND token<>? AND expires>?
+                    AND (installation=? OR id=? OR (installation=? AND EXISTS(
+                        SELECT 1 FROM device_details WHERE owner=? AND installation=?)))''',
+                  (owner, session['token'], now, installation, route, old, owner, old)).fetchone():
+        return False
+    # Move the original row and its dependent details together, retaining the device key.
+    db.execute('PRAGMA defer_foreign_keys=ON')
+    for table in ('saved_devices', 'device_details'):
+        db.execute(f'UPDATE {table} SET installation=? WHERE owner=? AND installation=?',
+                   (installation, owner, old))
+    db.execute('UPDATE sessions SET installation=?,uuid_hash=? WHERE token=?',
+               (installation, old, session['token']))
+    return True
 
 
 def update_metadata(db, session, info, now):
@@ -92,7 +124,7 @@ def rename(db, owner, key, name):
         raise ValueError('device_key')
     db.execute('''INSERT INTO device_details(owner,installation,custom_name) VALUES(?,?,?)
         ON CONFLICT(owner,installation) DO UPDATE SET custom_name=excluded.custom_name''',
-        (owner, target['installation'], name))
+        (owner, target['installation'], name if name.strip() else ''))
 
 
 def set_tool_order(db, owner, order):
@@ -153,10 +185,10 @@ def set_avatar(db, owner, value):
 
 
 def saved_devices(db, owner, now):
-    return db.execute('''SELECT d.device_key,d.id,d.name,d.os,d.seen,s.token,
+    return db.execute('''SELECT d.device_key,d.id,d.name,d.os,d.seen,s.token,s.controllable,d.route_conflict,
         coalesce(details.custom_name,'') AS custom_name, coalesce(details.metadata,'{}') AS metadata,
         details.hardware_synced_at AS last_sync
-        FROM saved_devices d LEFT JOIN device_details details ON details.owner=d.owner
+        FROM device_routes d LEFT JOIN device_details details ON details.owner=d.owner
           AND details.installation=d.installation LEFT JOIN sessions s ON s.rowid=(
           SELECT x.rowid FROM sessions x WHERE x.owner=d.owner AND x.installation=d.installation
           AND x.id=d.id AND x.expires>? AND x.seen>=? ORDER BY x.seen DESC,x.rowid DESC LIMIT 1)

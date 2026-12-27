@@ -1,5 +1,7 @@
 import 'package:flutter_hbb/models/miao_account.dart';
 import 'dart:convert';
+import 'dart:io' show File;
+import 'dart:typed_data' show Uint8List;
 import 'dart:ui' show SemanticsFlag;
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind, kDoubleTapTimeout;
@@ -505,6 +507,92 @@ void main() {
     expect(find.text('Office'), findsNothing);
     expect(find.text('Work'), findsNothing);
     expect(find.text('Online (1)'), findsNothing);
+  });
+
+  testWidgets('Device cards and details use the available account and session previews',
+      (tester) async {
+    final thumb = Uint8List.fromList([1, 2, 3]);
+    final session = File('fixture-session.jpg');
+    Future<void> render(Uint8List? small, File? hd, {bool detail = false}) =>
+        tester.pumpWidget(MaterialApp(home: mobileDevicePreview(
+            small, hd, const Icon(Icons.computer), detail: detail)));
+    ImageProvider preview() => tester.widget<Image>(find.byType(Image)).image;
+
+    await render(null, session);
+    expect(preview(), FileImage(session));
+    await render(thumb, session);
+    expect(preview(), MemoryImage(thumb));
+    await render(thumb, session, detail: true);
+    expect(preview(), FileImage(session));
+    await render(thumb, null, detail: true);
+    expect(preview(), MemoryImage(thumb));
+    await render(null, null);
+    expect(find.byIcon(Icons.computer), findsOneWidget);
+  });
+
+  testWidgets('Conflicting devices retain distinct actions and never switch details',
+      (tester) async {
+    final mobile = isMobile, testing = isTest;
+    addTearDown(() {
+      isMobile = mobile;
+      isTest = testing;
+    });
+    isMobile = isTest = true;
+    platformFFI.setBindingForTesting(_Labels());
+    await initGlobalFFI();
+    addTearDown(gFFI.recentPeersModel.dispose);
+    addTearDown(miaoAccount.clear);
+    await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: MobileDevicesPage(onAssist: () {}))));
+    gFFI.userModel.userName.value = 'test';
+    miaoAccount.signIn('https://example.invalid', 'test', 'test', () {});
+    miaoAccount.directory = AccountDirectory.fromJson({
+      'owner': 'test', 'revision': 1, 'favorites': [],
+      'current_device_id': '100001', 'current_device_key': 'local',
+      'devices': [
+        {'id': '100001', 'device_key': 'local'},
+        {'id': '100003', 'device_key': 'installation-first', 'name': 'Office',
+          'online': true, 'os': 'macOS', 'cpu': 'Desk processor'},
+        {'id': '100003', 'device_key': 'installation-second', 'name': 'Laptop',
+          'online': true, 'os': 'Windows', 'cpu': 'Travel processor'},
+      ],
+    });
+    miaoAccount.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Office'), findsOneWidget);
+    expect(find.text('Laptop'), findsOneWidget);
+    expect(find.textContaining('Device ID conflict'), findsNWidgets(2));
+    await tester.tap(find.text('Laptop'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter desktop'), findsNothing);
+    expect(find.text('More'), findsNothing);
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Remove device'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Laptop (100003 · …second)'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('More'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Device details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Travel processor'), findsOneWidget);
+    expect(find.text('Desk processor'), findsNothing);
+    await tester.tap(find.text('Rename device'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextFormField>(find.byType(TextFormField)).initialValue, 'Laptop');
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    miaoAccount.directory!.devices.removeLast();
+    miaoAccount.notifyListeners();
+    await tester.pumpAndSettle();
+    expect(find.text('Device not found'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.text('Device not found'), findsOneWidget);
+    expect(find.text('Office'), findsNothing);
+    miaoAccount.clear();
   });
 
   testWidgets('Open device details follow a refreshed peer and its capabilities',

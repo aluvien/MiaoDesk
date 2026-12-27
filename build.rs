@@ -97,6 +97,13 @@ fn install_android_deps() {
     println!("cargo:rustc-link-lib=OpenSLES");
 }
 
+// The build dependency is compiled before this script runs. Require the policy
+// in the actual compiled crate. Run python3 res/prepare-miaodesk-id.py before Cargo.
+const _: () = {
+    let range = hbb_common::config::MIAODESK_ID_RANGE;
+    assert!(range.start >= 100_000_000 && range.start < range.end && range.end <= 1_000_000_000);
+};
+
 fn main() {
     hbb_common::gen_version();
     install_android_deps();

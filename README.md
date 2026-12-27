@@ -13,6 +13,7 @@
 ```sh
 git clone --recurse-submodules https://github.com/aluvien/MiaoDesk.git
 cd MiaoDesk
+python3 res/prepare-miaodesk-id.py
 cd flutter && flutter pub get --enforce-lockfile && cd ..
 ```
 
@@ -38,7 +39,7 @@ Any remote user can obtain the [corresponding source](https://github.com/aluvien
 ### 复现构建与发布新版本
 
 1. 在 `flutter/pubspec.yaml` 更新版本及递增的构建号，例如 `0.0.1+3`。运行 `flutter test`。从干净工作树构建，保留各平台相同的应用标识及签名身份。
-2. 在 Actions 手动启动 [MiaoDesk native libraries](.github/workflows/miaodesk-native.yml)，成功后在同一仓库为相应平台启动 [MiaoDesk installers](.github/workflows/miaodesk-package.yml)，填入原生构建的运行 ID。使用同一版原生代码。Windows 产物是当前用户安装包，Android 产物必须先用发行密钥执行 zipalign 和 apksigner 对齐、签名及验签。
+2. 在 Actions 手动启动 [MiaoDesk native libraries](.github/workflows/miaodesk-native.yml)，成功后在同一仓库为相应平台启动 [MiaoDesk installers](.github/workflows/miaodesk-package.yml)，填入原生构建的运行 ID。原生构建和安装包构建须使用 main 分支上的同一提交。Windows 产物是当前用户安装包，Android 产物必须先用发行密钥执行 zipalign 和 apksigner 对齐、签名及验签。
 3. 可选服务器地址与公钥通过同名 Actions Secrets 注入。自行构建时将两项放入仓库外的 JSON，给 Flutter 传入 `--dart-define-from-file=/path/to/config.json`。macOS 与 iOS 还需在编译 Rust 前导出同名环境变量。在应用里切换到自定义服务器会打开空白表单。打包配置可被客户端分析获得，不能作为凭据。
 4. 使用形如 `v0.0.1-build.3` 的稳定标签发布最新 Release，安装包文件名保持上表所示。附上对应源码、子模块、许可证、修改声明及 SHA-256 清单。草稿和预发布版本不触发客户端更新。iOS 单独通过 App Store Connect 上传。
 
@@ -49,4 +50,8 @@ Windows 发布时使用离线 RSA 3072 位密钥，对 ASCII 文本 `版本号:�
 
 ### Device ID policy for native builds
 
-After initializing submodules, apply the client patch once before compiling any native library. Run `git -C libs/hbb_common apply ../../res/miaodesk-nine-digit.patch` from the project root. The patch only changes automatic number generation and collision retries. Existing registered IDs remain valid.
+Run `python3 res/prepare-miaodesk-id.py` from the project root before Cargo builds any native library. The command is safe to repeat in a checkout or source archive. The native CI and `build.py` run it automatically. New automatic IDs and registration retries use nine digits. Existing registered IDs retain their full value.
+
+### macOS 设备升级
+
+先升级[账号服务](services/accounts/README.md)。本地用户通过各自的配置目录保存安装身份。已有的完整设备号会保留。在多用户 Mac 上，旧注册需要确认归属，确认后在 /Users/Shared 下用公钥摘要命名的空文件记录所属用户。它不保存密码、私钥或设备号。其他用户可选择新建独立身份，重启后使用私有的 macos-independent-v1 目录和新凭据。原目录保留，原用户的授权不会复制给新身份。系统切换用户时，只有当前控制台用户可以提供远控。

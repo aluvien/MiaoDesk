@@ -915,6 +915,9 @@ def main():
         print(feats)
         return
 
+    if not args.skip_cargo and not args.package:
+        subprocess.run([sys.executable, "res/prepare-miaodesk-id.py"], check=True)
+
     if os.path.exists(exe_path):
         os.unlink(exe_path)
     if os.path.isfile('/usr/bin/pacman'):
