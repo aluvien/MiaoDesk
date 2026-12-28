@@ -37,12 +37,15 @@ Widget macButton(String label, VoidCallback? action,
 
 Widget macSwitch(bool value, ValueChanged<bool>? change) => SizedBox(
     width: 36,
-    height: 19,
-    child: FittedBox(
-        child: CupertinoSwitch(
-            value: value,
-            onChanged: change,
-            activeColor: const Color(0xff007aff))));
+    height: isMacOS ? 20 : 19,
+    child: Transform.scale(
+        scaleX: isMacOS ? 59 / 51 : 1,
+        child: FittedBox(
+            fit: isMacOS ? BoxFit.fill : BoxFit.contain,
+            child: CupertinoSwitch(
+                value: value,
+                onChanged: change,
+                activeColor: const Color(0xff007aff)))));
 
 Widget macTool(IconData icon, String name, VoidCallback? onPressed,
         {double size = 18, Widget? artwork}) =>
@@ -56,8 +59,8 @@ Widget macTool(IconData icon, String name, VoidCallback? onPressed,
                 padding: EdgeInsets.zero,
                 constraints: const BoxConstraints.tightFor(width: 32, height: 32),
                 visualDensity: VisualDensity.standard,
-                splashRadius: 15,
-                hoverColor: const Color(0x15000000),
+                splashRadius: artwork == null ? 15 : 18,
+                hoverColor: artwork == null ? const Color(0x15000000) : const Color(0x10000000),
                 highlightColor: const Color(0x25000000),
                 icon: artwork ?? Icon(icon, size: size,
                     color: onPressed == null ? Colors.black26 : const Color(0xff656565)))));

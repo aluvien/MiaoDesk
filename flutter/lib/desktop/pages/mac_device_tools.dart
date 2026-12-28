@@ -179,17 +179,19 @@ class _ToolIconPainter extends CustomPainter {
     final paint = Paint()..color = color..style = PaintingStyle.stroke
       ..strokeWidth = 1.3..strokeCap = StrokeCap.round..strokeJoin = StrokeJoin.round;
     if (keyName == 'file_transfer') {
-      final folder = Path()..moveTo(3, 18)..lineTo(3, 5)..quadraticBezierTo(3, 3, 5, 3)
+      final folder = Path()..moveTo(8, 18)..lineTo(5, 18)..quadraticBezierTo(3, 18, 3, 16)..lineTo(3, 5)..quadraticBezierTo(3, 3, 5, 3)
         ..lineTo(9, 3)..lineTo(11, 5)..lineTo(19, 5)..quadraticBezierTo(21, 5, 21, 7);
       canvas.drawPath(folder, paint);
+      canvas.drawLine(const Offset(3, 7), const Offset(21, 7), paint);
       canvas.drawLine(const Offset(12, 12), const Offset(21, 12), paint);
-      canvas.drawLine(const Offset(19, 10), const Offset(21, 12), paint);
-      canvas.drawLine(const Offset(19, 14), const Offset(21, 12), paint);
+      canvas.drawLine(const Offset(14, 10), const Offset(12, 12), paint);
+      canvas.drawLine(const Offset(14, 14), const Offset(12, 12), paint);
       canvas.drawLine(const Offset(21, 18), const Offset(12, 18), paint);
-      canvas.drawLine(const Offset(14, 16), const Offset(12, 18), paint);
-      canvas.drawLine(const Offset(14, 20), const Offset(12, 18), paint);
+      canvas.drawLine(const Offset(19, 16), const Offset(21, 18), paint);
+      canvas.drawLine(const Offset(19, 20), const Offset(21, 18), paint);
     } else if (keyName == 'view_only' || keyName == 'terminal') {
-      canvas.drawRRect(RRect.fromRectAndRadius(const Rect.fromLTWH(2, 4, 20, 16),
+      canvas.drawRRect(RRect.fromRectAndRadius(
+          keyName == 'view_only' ? const Rect.fromLTWH(1, 4, 22, 16) : const Rect.fromLTWH(2, 4, 20, 16),
           const Radius.circular(2)), paint);
       if (keyName == 'view_only') {
         canvas.drawPath(Path()..moveTo(10, 8)..lineTo(16, 12)..lineTo(10, 16)..close(), paint);
@@ -198,11 +200,10 @@ class _ToolIconPainter extends CustomPainter {
         canvas.drawLine(const Offset(11, 15), const Offset(16, 15), paint);
       }
     } else if (keyName == 'port_forward') {
-      for (final x in [3.0, 14.0]) {
-        canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, 3, 7, 18),
+      for (final x in [2.0, 14.0]) {
+        canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(x, 4, 8, 16),
             const Radius.circular(3)), paint);
-        canvas.drawCircle(Offset(x + 3.5, 7), .7, paint);
-        canvas.drawCircle(Offset(x + 3.5, 17), .7, paint);
+        canvas.drawCircle(Offset(x + 4, x == 2 ? 8 : 16), .7, paint);
       }
       canvas.drawLine(const Offset(10, 12), const Offset(14, 12), paint);
     }

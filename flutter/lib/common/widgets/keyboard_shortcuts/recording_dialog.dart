@@ -14,8 +14,10 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import '../../../common.dart';
+import '../../../common.dart' hide Dialog;
 import '../../../desktop/widgets/miaodesk_dialog.dart';
+import '../../../models/shortcut_model.dart' show macLocalShortcutPrefix;
+import 'display.dart';
 import 'shortcut_utils.dart';
 
 /// Result of the recording dialog.
@@ -43,6 +45,7 @@ class RecordingResult {
 Future<RecordingResult?> showRecordingDialog({
   required BuildContext context,
   bool workspace = false,
+  bool macSettings = false,
   bool allowClear = false,
   required String actionId,
   required String actionLabel,
@@ -55,6 +58,7 @@ Future<RecordingResult?> showRecordingDialog({
     barrierColor: workspace ? const Color(0x33000000) : null,
     builder: (ctx) => _RecordingDialog(
       workspace: workspace,
+      macSettings: macSettings,
       allowClear: allowClear,
       actionId: actionId,
       actionLabel: actionLabel,
@@ -66,6 +70,7 @@ Future<RecordingResult?> showRecordingDialog({
 
 class _RecordingDialog extends StatefulWidget {
   final bool workspace;
+  final bool macSettings;
   final bool allowClear;
   final String actionId;
   final String actionLabel;
@@ -74,6 +79,7 @@ class _RecordingDialog extends StatefulWidget {
 
   const _RecordingDialog({
     required this.workspace,
+    required this.macSettings,
     required this.allowClear,
     required this.actionId,
     required this.actionLabel,
@@ -128,6 +134,15 @@ class _RecordingDialogState extends State<_RecordingDialog> {
   @override
   void initState() {
     super.initState();
+    if (widget.macSettings) {
+      for (final binding in widget.existingBindings) {
+        if (binding['action'] == widget.actionId) {
+          _key = binding['key'] as String?;
+          _mods = shortcutModSetFrom(binding['mods']);
+          break;
+        }
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _focusNode.requestFocus();
     });
@@ -192,6 +207,15 @@ class _RecordingDialogState extends State<_RecordingDialog> {
       if (HardwareKeyboard.instance.isControlPressed) mods.add('ctrl');
     } else {
       if (HardwareKeyboard.instance.isControlPressed) mods.add('primary');
+    }
+
+    if (widget.macSettings && logical == LogicalKeyboardKey.backspace && mods.isEmpty) {
+      setState(() {
+        _key = null;
+        _mods = {};
+        _unsupportedKey = null;
+      });
+      return KeyEventResult.handled;
     }
 
     // Let plain Tab move focus to the dialog buttons.
@@ -264,8 +288,19 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     return KeyEventResult.ignored;
   }
 
+  bool get _hasChanged {
+    for (final binding in widget.existingBindings) {
+      if (binding['action'] == widget.actionId) {
+        return binding['key'] != _key ||
+            !setEquals(shortcutModSetFrom(binding['mods']), _mods);
+      }
+    }
+    return _key != null;
+  }
+
   void _onSave() {
-    if (_key == null || !_hasRequiredPrefix) return;
+    if (_key == null || !_hasRequiredPrefix ||
+        (widget.macSettings && !_hasChanged)) return;
     final ordered = canonicalShortcutModsForSave(_mods);
     final binding = <String, dynamic>{
       'action': widget.actionId,
@@ -331,7 +366,7 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     return key.toUpperCase();
   }
 
-  Widget _workspaceCombo() {
+  Widget _workspaceCombo({bool macSettings = false}) {
     const symbols = {
       'Cmd': '⌘',
       'Option': '⌥',
@@ -342,8 +377,12 @@ class _RecordingDialogState extends State<_RecordingDialog> {
       'Enter': '↩',
     };
     final empty = _mods.isEmpty && _key == null;
+    final keys = empty ? <String>[] : _formatCombo().split('+');
+    if (macSettings && keys.length == 3 && keys[0] == 'Cmd' && keys[1] == 'Option') {
+      keys.setAll(0, ['Option', 'Cmd']);
+    }
     return Container(
-      constraints: const BoxConstraints(minHeight: 54),
+      constraints: BoxConstraints(minHeight: macSettings ? 94 : 54),
       padding: const EdgeInsets.all(10),
       alignment: Alignment.center,
       decoration: BoxDecoration(
@@ -352,24 +391,28 @@ class _RecordingDialogState extends State<_RecordingDialog> {
         borderRadius: BorderRadius.circular(6),
       ),
       child: empty
-          ? const Icon(Icons.keyboard_outlined, size: 22, color: Colors.black45)
+          ? macSettings
+              ? Text(Localizations.localeOf(context).languageCode == 'zh'
+                      ? '请设置快捷键' : 'Set a shortcut',
+                  style: const TextStyle(fontSize: 12, color: Colors.black38))
+              : const Icon(Icons.keyboard_outlined, size: 22, color: Colors.black45)
           : Wrap(
-              spacing: 6,
+              spacing: macSettings ? 20 : 6,
               runSpacing: 6,
               alignment: WrapAlignment.center,
               children: [
-                for (final key in _formatCombo().split('+'))
+                for (final key in keys)
                   Container(
-                    constraints: const BoxConstraints(minWidth: 27, minHeight: 20),
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    constraints: BoxConstraints(minWidth: macSettings ? 50 : 27, minHeight: macSettings ? 44 : 20),
+                    padding: EdgeInsets.symmetric(horizontal: 6, vertical: macSettings ? 10 : 2),
                     decoration: BoxDecoration(
                       color: const Color(0xffe1f0ff),
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      _isMac ? symbols[key] ?? key : key,
+                      macSettings ? ShortcutDisplay.nativeKeyLabel(key) : _isMac ? symbols[key] ?? key : key,
                       textAlign: TextAlign.center,
-                      style: const TextStyle(fontSize: 12, color: Color(0xff0065df)),
+                      style: TextStyle(fontSize: macSettings ? 18 : 12, color: const Color(0xff0065df)),
                     ),
                   ),
               ],
@@ -382,7 +425,8 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     final hasKey = _key != null;
     final conflictId = _conflictActionId;
     final hasConflict = conflictId != null;
-    final canSave = hasKey && _hasRequiredPrefix;
+    final canSave = hasKey && _hasRequiredPrefix &&
+        (!widget.macSettings || _hasChanged);
 
     Widget statusLine;
     if (_unsupportedKey != null) {
@@ -448,6 +492,77 @@ class _RecordingDialogState extends State<_RecordingDialog> {
     }
 
     final saveLabel = hasConflict ? 'Replace' : 'Save';
+
+    if (widget.macSettings) {
+      final zh = Localizations.localeOf(context).languageCode == 'zh';
+      final create = !hasConflict && widget.actionId == macLocalShortcutPrefix;
+      return Dialog(
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
+        shadowColor: Colors.black54,
+        elevation: 20,
+        insetPadding: const EdgeInsets.all(16),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        child: SizedBox(
+          width: 496,
+          child: Focus(
+            focusNode: _focusNode,
+            autofocus: true,
+            onKeyEvent: _onKeyEvent,
+            onKey: _onRawKeyEvent,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 20, 20, 25),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(widget.actionLabel, style: const TextStyle(
+                          fontSize: 16, fontWeight: FontWeight.w600)),
+                      const SizedBox(height: 26),
+                      Text(zh ? '按下组合键进行录入，按 ⌫ 清除本次输入。'
+                              : 'Press a shortcut to record it. Press ⌫ to clear the entry.',
+                          style: const TextStyle(fontSize: 12, color: Color(0xff48484a))),
+                      const SizedBox(height: 12),
+                      _workspaceCombo(macSettings: true),
+                      if (_unsupportedKey != null || (hasKey && !_hasRequiredPrefix) || hasConflict) ...[
+                        const SizedBox(height: 8),
+                        statusLine,
+                      ],
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, thickness: .5, color: Color(0xffe9e9e9)),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 17, 20, 18),
+                  child: Row(children: [
+                    if (widget.allowClear)
+                      MiaoDesktopDialogButton(
+                        label: translate('Clear'),
+                        onPressed: () => Navigator.of(context).pop(
+                            RecordingResult({}, null, clear: true)),
+                      ),
+                    const Spacer(),
+                    MiaoDesktopDialogButton(
+                      label: translate('Cancel'),
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                    const SizedBox(width: 8),
+                    MiaoDesktopDialogButton(
+                      label: create ? (zh ? '创建' : 'Create') : translate(saveLabel),
+                      primary: true,
+                      onPressed: canSave ? _onSave : null,
+                    ),
+                  ]),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     if (widget.workspace) {
       return MiaoDesktopDialog(

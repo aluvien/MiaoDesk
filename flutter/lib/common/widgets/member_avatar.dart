@@ -30,6 +30,14 @@ Uint8List prepareMemberAvatar(Uint8List input) {
   throw const FormatException();
 }
 
+void editMemberAvatar(BuildContext context,
+    {required int generation, required Uint8List? original}) {
+  if (!context.mounted || generation != miaoAccount.generation) return;
+  showDialog<void>(
+      context: context,
+      builder: (_) => _PhotoEditor(generation: generation, original: original));
+}
+
 class MemberAvatar extends StatelessWidget {
   const MemberAvatar(
       {super.key,
@@ -63,13 +71,8 @@ class MemberAvatar extends StatelessWidget {
                 : 'Edit photo',
             child: InkWell(
                 customBorder: const CircleBorder(),
-                onTap: () {
-                  if (generation != miaoAccount.generation) return;
-                  showDialog<void>(
-                      context: context,
-                      builder: (_) => _PhotoEditor(
-                          generation: generation, original: bytes));
-                },
+                onTap: () => editMemberAvatar(context,
+                    generation: generation, original: bytes),
                 child: Stack(children: [
                   image,
                   const Positioned(

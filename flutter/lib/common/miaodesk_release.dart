@@ -293,13 +293,20 @@ Future<_DesktopCheck?> _checkDesktopRelease() async {
   }
 }
 
-Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
+Future<void> _desktopUpdate(BuildContext context, bool automatic,
+    ValueChanged<MiaoRelease?>? onChecked) async {
   final zh = _zh(context);
   if (_downloadCard != null) {
     if (!automatic) _cardKey.currentState?.expand();
     return;
   }
-  var query = _checkDesktopRelease();
+  var active = true;
+  Future<_DesktopCheck?> check() async {
+    final result = await _checkDesktopRelease();
+    if (active && context.mounted && result != null) onChecked?.call(result.update);
+    return result;
+  }
+  var query = check();
   final initial = automatic ? await query : null;
   if (!context.mounted || (automatic && initial?.update == null)) return;
   final choice = await showMiaoDesktopDialog<Object>(
@@ -334,7 +341,7 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
                     primary: true,
                     autofocus: true,
                     onPressed: () =>
-                        setState(() => query = _checkDesktopRelease())),
+                        setState(() => query = check())),
               ],
             );
           }
@@ -371,18 +378,19 @@ Future<void> _desktopUpdate(BuildContext context, bool automatic) async {
       ),
     ),
   );
+  active = false;
   if (!context.mounted) return;
   if (choice is MiaoRelease) await _installUpdate(context, choice);
   if (choice is Uri) await _manualDownload(context, choice);
 }
 
 Future<void> checkMiaoDeskUpdate(BuildContext context,
-    {bool automatic = false}) async {
+    {bool automatic = false, ValueChanged<MiaoRelease?>? onChecked}) async {
   if (Platform.isIOS) {
     if (!automatic) await _testFlight(context);
     return;
   }
-  if (_desktop) return _desktopUpdate(context, automatic);
+  if (_desktop) return _desktopUpdate(context, automatic, onChecked);
   final zh = _zh(context);
   final messenger = ScaffoldMessenger.maybeOf(context);
   final checking = automatic
@@ -450,7 +458,8 @@ Future<void> checkMiaoDeskUpdate(BuildContext context,
   }
 }
 
-Future<void> showMiaoDeskAbout(BuildContext context) async {
+Future<void> showMiaoDeskAbout(BuildContext context,
+    {ValueChanged<MiaoRelease?>? onUpdateChecked}) async {
   final zh = _zh(context);
   final info = await PackageInfo.fromPlatform();
   if (!context.mounted) return;
@@ -546,7 +555,7 @@ Future<void> showMiaoDeskAbout(BuildContext context) async {
             label: zh ? '检查更新' : 'Check for updates',
             primary: true,
             autofocus: true,
-            onPressed: () => checkMiaoDeskUpdate(c),
+            onPressed: () => checkMiaoDeskUpdate(c, onChecked: onUpdateChecked),
           ),
         ],
       ),
@@ -579,14 +588,14 @@ class MiaoUpdateIndicator extends StatefulWidget {
   final ValueChanged<String?>? onAvailable;
 
   @override
-  State<MiaoUpdateIndicator> createState() => _MiaoUpdateIndicatorState();
+  State<MiaoUpdateIndicator> createState() => MiaoUpdateIndicatorState();
 }
 
-class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
+class MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
     with WidgetsBindingObserver {
   Timer? _timer;
   MiaoRelease? _available;
-  bool _checking = false;
+  Future<_DesktopCheck?>? _checking;
 
   @override
   void initState() {
@@ -596,6 +605,13 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
     _check();
   }
 
+  void applyCheck(MiaoRelease? update) {
+    // A completed manual check supersedes an older background request.
+    _checking = null;
+    setState(() => _available = widget.enabled() ? update : null);
+    widget.onAvailable?.call(_available?.label);
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) _check();
@@ -603,19 +619,15 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
 
   Future<void> _check() async {
     if (!widget.enabled()) {
-      if (_available != null) {
-        setState(() => _available = null);
-        widget.onAvailable?.call(null);
-      }
+      if (_available != null) applyCheck(null);
       return;
     }
-    if (_checking) return;
-    _checking = true;
-    final result = await _checkDesktopRelease();
-    _checking = false;
-    if (!mounted || result == null) return;
-    setState(() => _available = widget.enabled() ? result.update : null);
-    widget.onAvailable?.call(_available?.label);
+    if (_checking != null) return;
+    final query = _checking = _checkDesktopRelease();
+    final result = await query;
+    if (!mounted || !identical(_checking, query)) return;
+    _checking = null;
+    if (result != null) applyCheck(result.update);
   }
 
   @override
@@ -643,7 +655,8 @@ class _MiaoUpdateIndicatorState extends State<MiaoUpdateIndicator>
             tooltip: Platform.isMacOS
                 ? '${_zh(context) ? "查看更新" : "View update"} · ${release.label}'
                 : '${_zh(context) ? "下载更新" : "Download update"} · ${release.label}',
-            onPressed: Platform.isMacOS ? () => checkMiaoDeskUpdate(context)
+            onPressed: Platform.isMacOS ? () => checkMiaoDeskUpdate(context,
+                onChecked: applyCheck)
                 : () => _installUpdate(context, release),
             icon: const Icon(Icons.arrow_circle_up_outlined,
                 size: 22, color: Color(0xff21bd46)),

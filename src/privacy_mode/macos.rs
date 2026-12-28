@@ -9,6 +9,8 @@ extern "C" {
     fn MiaoCoverStop();
     fn MiaoCoverSetExclusiveInput(exclusive: bool) -> bool;
     fn MiaoCoverHealthy() -> bool;
+    fn MiaoPrivacyShortcutAvailable() -> bool;
+    fn MiaoPrivacyShortcutPoll(usage: u32, modifiers: u8) -> bool;
     fn MiaoCoverFrame(display: u32, data: *mut u8, width: usize, height: usize, first: bool) -> i32;
 }
 
@@ -38,6 +40,9 @@ impl PrivacyMode for PrivacyModeImpl {
     }
 
     fn clear(&mut self) {
+        if self.conn_id != 0 {
+            unsafe { MiaoPrivacyShortcutPoll(0, 0) };
+        }
         if super::is_screen(&self.impl_key) {
             if self.conn_id == 0 {
                 return;
@@ -83,6 +88,7 @@ impl PrivacyMode for PrivacyModeImpl {
             self.clear();
             return Ok(());
         }
+        unsafe { MiaoPrivacyShortcutPoll(0, 0) };
         let success = unsafe { MacSetPrivacyMode(false) };
         if !success {
             return Err(anyhow!("Failed to turn off privacy mode"));
@@ -109,6 +115,7 @@ impl PrivacyMode for PrivacyModeImpl {
         if was_exclusive && !exclusive {
             unsafe { MiaoCoverSetExclusiveInput(false) };
         }
+        unsafe { MiaoPrivacyShortcutPoll(0, 0) };
         self.impl_key = key.to_owned();
         Ok(())
     }
@@ -218,6 +225,98 @@ pub fn turn_off_before_lock(conn_id: i32) {
     if super::get_privacy_mode_conn_id() == Some(conn_id) {
         if let Some(Err(e)) = super::turn_off_privacy(conn_id, None) {
             hbb_common::log::error!("Failed to turn off privacy mode before locking: {}", e);
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn miao_privacy_shortcut_available() -> bool {
+    unsafe { MiaoPrivacyShortcutAvailable() }
+}
+
+fn privacy_shortcut(raw: &str) -> Option<(u32, u8)> {
+    use crate::keyboard::shortcuts::{event_to_key_name, match_normalized, Bindings, Modifier};
+
+    let bindings: Bindings = serde_json::from_str(raw).ok()?;
+    let mut matches = bindings.bindings.iter().filter(|b| b.action == "miao_exit_privacy");
+    let binding = matches.next()?;
+    if matches.next().is_some()
+        || match_normalized(&binding.key, &binding.mods, &bindings) != Some("miao_exit_privacy")
+    {
+        return None;
+    }
+    if bindings.bindings.iter().any(|other| {
+        other.action != binding.action && other.key == binding.key
+            && other.mods.len() == binding.mods.len()
+            && binding.mods.iter().all(|m| other.mods.contains(m))
+    }) {
+        return None;
+    }
+    let mut modifiers = 0;
+    for modifier in &binding.mods {
+        let bit = match modifier {
+            Modifier::Ctrl => 1,
+            Modifier::Shift => 2,
+            Modifier::Alt => 4,
+            Modifier::Primary => 8,
+        };
+        if modifiers & bit != 0 {
+            return None;
+        }
+        modifiers |= bit;
+    }
+    // The recorder names physical USB HID positions. Use the same canonical
+    // names as the session matcher, including digit0 and the two Enter keys.
+    let usage = (4..=82).find(|&usage| {
+        let event = rdev::Event {
+            time: std::time::SystemTime::now(),
+            unicode: None,
+            event_type: rdev::EventType::KeyPress(rdev::usb_hid_key_from_code(usage)),
+            platform_code: 0,
+            position_code: 0,
+            usb_hid: usage,
+            extra_data: 0,
+        };
+        event_to_key_name(&event).as_deref() == Some(binding.key.as_str())
+    })?;
+    Some((usage, modifiers))
+}
+
+pub fn check_local_privacy_shortcut(conn_id: i32) {
+    use crate::server::{AuthConnType, AUTHED_CONNS};
+
+    let mut mode = super::PRIVACY_MODE.lock().unwrap();
+    let Some(current) = mode.as_mut() else { return };
+    let owner = current.pre_conn_id();
+    let shared = current.get_impl_key() == super::SHARED_SCREEN;
+    if owner == 0 || (owner != conn_id && (!shared || has_remote(owner))) {
+        return;
+    }
+    if lock_pending(owner) || SHARED_LOCK_REQUESTED.load(Ordering::Relaxed) {
+        unsafe { MiaoPrivacyShortcutPoll(0, 0) };
+        return;
+    }
+    let raw = hbb_common::config::LocalConfig::get_option_from_file("keyboard-shortcuts");
+    let (usage, modifiers) = privacy_shortcut(&raw).unwrap_or_default();
+    if !unsafe { MiaoPrivacyShortcutPoll(usage, modifiers) } {
+        return;
+    }
+    if !crate::platform::can_host() || crate::platform::is_logon_screen() {
+        return;
+    }
+    let key = current.get_impl_key().to_owned();
+    if let Err(error) = current.turn_off_privacy(owner, Some(PrivacyModeState::OffByPeer)) {
+        hbb_common::log::error!("Cannot exit privacy mode locally: {}", error);
+        return;
+    }
+    for conn in AUTHED_CONNS.lock().unwrap().iter() {
+        if conn.conn_type == AuthConnType::Remote && (shared || conn.conn_id == owner) {
+            let message = crate::ipc::Data::PrivacyModeState((
+                owner, PrivacyModeState::OffByPeer, key.clone(),
+            ));
+            if let Err(error) = conn.sender.send(message) {
+                hbb_common::log::debug!("Cannot notify privacy mode exit: {}", error);
+            }
         }
     }
 }
@@ -411,5 +510,27 @@ pub fn release_screen(conn_id: i32) {
         {
             current.clear();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::privacy_shortcut;
+
+    #[test]
+    fn local_exit_requires_an_enabled_unambiguous_physical_binding() {
+        let binding = r#"{"action":"miao_exit_privacy","mods":["ctrl","primary"],"key":"digit0"}"#;
+        let config = |enabled, pass_through, bindings: &str| {
+            format!(r#"{{"enabled":{enabled},"pass_through":{pass_through},"bindings":[{bindings}]}}"#)
+        };
+        assert_eq!(privacy_shortcut(&config(true, false, binding)), Some((0x27, 9)));
+        assert_eq!(privacy_shortcut(&config(false, false, binding)), None);
+        assert_eq!(privacy_shortcut(&config(true, true, binding)), None);
+        assert_eq!(privacy_shortcut(&config(true, false, "")), None);
+        assert_eq!(privacy_shortcut(&config(true, false, &format!("{binding},{binding}"))), None);
+        let conflict = binding.replace("miao_exit_privacy", "screenshot");
+        assert_eq!(privacy_shortcut(&config(true, false, &format!("{binding},{conflict}"))), None);
+        assert_eq!(privacy_shortcut(&config(true, false, &binding.replace("digit0", "escape"))), None);
+        assert_eq!(privacy_shortcut(&config(true, false, &binding.replace("ctrl", "primary"))), None);
     }
 }

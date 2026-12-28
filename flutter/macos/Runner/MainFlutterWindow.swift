@@ -128,7 +128,8 @@ class MainFlutterWindow: NSWindow {
         guard flags != 0 else { return false }
         var next: EventHotKeyRef?
         guard RegisterEventHotKey(UInt32(code), flags, Self.hotKeyID,
-                GetApplicationEventTarget(), 0, &next) == noErr, let next = next else { return false }
+                GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &next) == noErr,
+              let next = next else { return false }
         if let old = bossKey, UnregisterEventHotKey(old) != noErr {
             UnregisterEventHotKey(next)
             return false
@@ -147,7 +148,24 @@ class MainFlutterWindow: NSWindow {
         if mods.contains("ctrl") { flags.insert(.control) }
         if mods.contains("alt") { flags.insert(.option) }
         if mods.contains("shift") { flags.insert(.shift) }
-        let character = key.hasPrefix("digit") ? String(key.suffix(1)) : key
+        let specialKeys: [String: Int] = [
+            "f1": NSF1FunctionKey, "f2": NSF2FunctionKey, "f3": NSF3FunctionKey,
+            "f4": NSF4FunctionKey, "f5": NSF5FunctionKey, "f6": NSF6FunctionKey,
+            "f7": NSF7FunctionKey, "f8": NSF8FunctionKey, "f9": NSF9FunctionKey,
+            "f10": NSF10FunctionKey, "f11": NSF11FunctionKey, "f12": NSF12FunctionKey,
+            "arrow_left": NSLeftArrowFunctionKey, "arrow_right": NSRightArrowFunctionKey,
+            "arrow_up": NSUpArrowFunctionKey, "arrow_down": NSDownArrowFunctionKey,
+            "home": NSHomeFunctionKey, "end": NSEndFunctionKey,
+            "page_up": NSPageUpFunctionKey, "page_down": NSPageDownFunctionKey,
+            "delete": NSDeleteFunctionKey,
+            "enter": 0x0d, "tab": 0x09, "space": 0x20, "backspace": 0x7f,
+        ]
+        let character: String
+        if let value = specialKeys[key], let scalar = UnicodeScalar(value) {
+            character = String(scalar)
+        } else {
+            character = key.hasPrefix("digit") ? String(key.suffix(1)) : key
+        }
         guard character.count == 1, let event = NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: character,
@@ -439,14 +457,26 @@ class MainFlutterWindow: NSWindow {
         channel.setMethodCallHandler({
             (call, result) -> Void in
                 switch call.method {
+                case "privacyShortcutAvailable":
+                    guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2),
+                                             "miao_privacy_shortcut_available") else {
+                        result(false)
+                        return
+                    }
+                    let available = unsafeBitCast(symbol, to: (@convention(c) () -> Bool).self)
+                    result(available())
                 case "setBossShortcut":
                     result(self.registerBossKey(call.arguments as? [String: Any]))
+                case "hideClientWindows":
+                    if self.bossKey != nil && NSApp.isActive { NSApp.hide(nil) }
+                    result(nil)
                 case "performLocalShortcut":
                     if let binding = call.arguments as? [String: Any] {
                         self.performLocalShortcut(binding)
                     }
                     result(nil)
                 case "enableSettingsCloseShortcut":
+                    registrar.view?.window?.identifier = AppDelegate.settingsWindowID
                     if let button = registrar.view?.window?.standardWindowButton(.closeButton) {
                         button.keyEquivalent = "w"
                         button.keyEquivalentModifierMask = .command

@@ -1281,6 +1281,7 @@ void logOutConfirmDialog() {
         title: translate('Logout'),
         content: Text(translate('logout_tip')),
         onCancel: close,
+        autofocusCancel: isMacOS,
         submitLabel: translate('Logout'),
         onSubmit: submit,
       );

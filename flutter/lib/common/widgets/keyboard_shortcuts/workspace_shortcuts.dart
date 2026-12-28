@@ -79,6 +79,8 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
     if (widget.macSettings) {
       available[macBossShortcut] = const KeyboardShortcutActionEntry(
           macBossShortcut, 'Hide or show all client windows');
+      available[macExitPrivacyShortcut] = const KeyboardShortcutActionEntry(
+          macExitPrivacyShortcut, 'Disable privacy mode while being controlled');
       available[macPrivacyShortcut] = const KeyboardShortcutActionEntry(
           macPrivacyShortcut, 'Turn the privacy screen on or off');
     }
@@ -99,7 +101,7 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
                             height: 1.4))),
                 if (controls != null) controls,
               ]),
-              const SizedBox(height: 2),
+              SizedBox(height: widget.macSettings && controls == null ? 2.5 : 2),
               Text(translate(description), style: grey),
             ]));
 
@@ -112,7 +114,7 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
             border: Border.all(color: const Color(0xffe9e9e9))),
         child: Column(children: [
           for (int i = 0; i < rows.length; i++) ...[
-            if (i > 0) const Divider(height: 1),
+            if (i > 0) Divider(height: 1, color: widget.macSettings ? const Color(0xffededed) : null),
             ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 39),
                 child: rows[i]),
@@ -145,9 +147,9 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
     }
 
     Widget keycap(String key) => Container(
-        constraints: const BoxConstraints(minWidth: 27, minHeight: 20),
+        constraints: BoxConstraints(minWidth: widget.macSettings ? 24 : 27, minHeight: 20),
         margin: const EdgeInsets.only(left: 6),
-        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        padding: EdgeInsets.symmetric(horizontal: widget.macSettings ? 8 : 6, vertical: 2),
         alignment: Alignment.center,
         decoration: BoxDecoration(
             color: enabled ? const Color(0xffe1f0ff) : const Color(0xffeaeaea),
@@ -158,12 +160,18 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
                 color: enabled ? const Color(0xff0065df) : Colors.black38)));
 
     Widget shortcutRow(String label, KeyboardShortcutActionEntry? entry) {
-      final active = enabled && entry != null;
+      final exitPrivacy = entry?.id == macExitPrivacyShortcut;
       final shortcut = entry == null
           ? null
           : ShortcutDisplay.formatFor(entry.id, requireEnabled: false);
+      final active = enabled && entry != null &&
+          (!exitPrivacy || _canExitPrivacy || shortcut != null);
       return Tooltip(
-          message: entry == null
+          message: exitPrivacy
+              ? (Localizations.localeOf(context).languageCode == 'zh'
+                  ? '仅在本机被控时生效，需已授权输入监控并使用可识别的内建或 USB 键盘。'
+                  : 'Requires Input Monitoring and a recognized built-in or USB keyboard on the controlled Mac.')
+              : entry == null
               ? dim
               : entry.id == macBossShortcut
                   ? (Localizations.localeOf(context).languageCode == 'zh'
@@ -210,7 +218,7 @@ extension _WorkspaceShortcuts on KeyboardShortcutsPageBodyState {
     final functions = <String, String?>{
       for (final item in _functions.entries) ...{
         if (widget.macSettings && item.value == kShortcutActionSwitchDisplayPrev)
-          'Disable privacy mode while being controlled': null,
+          'Disable privacy mode while being controlled': macExitPrivacyShortcut,
         if (widget.macSettings && item.value == kShortcutActionToggleMute)
           'Show or hide the floating button': null,
         if (widget.macSettings && item.value == kShortcutActionSendCtrlAltDel)

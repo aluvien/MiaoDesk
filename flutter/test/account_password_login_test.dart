@@ -245,6 +245,20 @@ void main() {
     expect(find.byType(MiaoDesktopDialog), findsNothing);
   }, skip: !compact);
 
+  testWidgets('Escape cancels Mac logout after focus moves', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+        navigatorKey: globalKey,
+        home: const Scaffold(body: TextField(autofocus: true))));
+    addTearDown(gFFI.dialogManager.dismissAll);
+    await tester.pumpAndSettle();
+    logOutConfirmDialog();
+    await tester.pumpAndSettle();
+    expect(find.text('logout_tip'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.byType(MiaoDesktopDialog), findsNothing);
+  }, skip: !isMacOS);
+
   for (final cancelAt in ['password', 'verification', 'none']) {
     testWidgets('Desktop two-step login, cancel at $cancelAt', (tester) async {
       binding.hidePasswordLogin = '';

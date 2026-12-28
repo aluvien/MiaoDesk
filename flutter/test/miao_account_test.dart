@@ -17,6 +17,15 @@ void main() {
         ],
       });
 
+  test('Device refresh reports an account mismatch instead of success', () async {
+    final account = MiaoAccount()
+      ..signIn('https://example.invalid', 'token', 'test', () {})
+      ..directory = directory();
+    addTearDown(account.clear);
+    expect(await account.refreshDevices('other'), isFalse);
+    expect(account.failed, isFalse);
+  });
+
   test('Session wallpaper scope waits only for an in-flight first account sync', () async {
     final account = MiaoAccount();
     addTearDown(account.clear);

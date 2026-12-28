@@ -271,8 +271,8 @@ def offline_wallpaper(db, owner, key, now):
         (owner, key, now, now - operations.ONLINE_SECONDS, now)).fetchone()
 
 
-def snapshot(db, owner, now, previews=False, saved=False, offline_previews=False):
-    devices = directory.saved_devices(db, owner, now) if saved else db.execute('''
+def snapshot(db, owner, now, previews=False, saved=False, offline_previews=False, device_key=None):
+    devices = directory.saved_devices(db, owner, now, device_key) if saved else db.execute('''
         SELECT id,name,os,seen,token,controllable,route_conflict FROM (
         SELECT s.*,d.route_conflict,row_number() OVER(PARTITION BY s.installation
             ORDER BY s.seen DESC,s.rowid DESC) AS n
@@ -347,6 +347,14 @@ def request(db, path, authorization, data, ip='unknown'):
     if 'wallpaper' in data:
         wallpaper(db, token, data['wallpaper'])
     op = data.get('op', 'list')
+    if op == 'get_device':
+        key = data.get('device_key')
+        if not isinstance(key, str) or not re.fullmatch(r'[a-f0-9]{32}', key):
+            raise ValueError('device_key')
+        result = snapshot(db, owner, now, data.get('previews') is True, True,
+                          data.get('offline_previews') is True, key)
+        return 200, {'owner': owner, 'device_key': key,
+                     'device': result['devices'][0] if result['devices'] else None}
     if op == 'remove_device':
         directory.remove(db, session, data.get('device_key'), now)
     elif op == 'rename_device':
@@ -385,6 +393,7 @@ def request(db, path, authorization, data, ip='unknown'):
         result['current_device_key'] = current['device_key'] if current else None
     if op == 'set_avatar':
         result['avatar_updated'] = True
+    result["capabilities"] = ["get_device_v1"]
     result["current_device_id"] = session["id"]
     return 200, result
 

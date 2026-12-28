@@ -1308,6 +1308,13 @@ impl Connection<'_> {
                             conn.on_close("privacy mode", false).await;
                             break;
                         }
+                        #[cfg(target_os = "macos")]
+                        ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffByPeer, impl_key)) => {
+                            conn.send(crate::common::make_privacy_mode_msg(
+                                back_notification::PrivacyModeState::PrvOffByPeer,
+                                impl_key,
+                            )).await;
+                        }
                         #[cfg(windows)]
                         ipc::Data::PrivacyModeState((_, privacy_mode::PrivacyModeState::OffUnknown, impl_key)) => {
                             if privacy_mode::get_cur_impl_key().as_deref() == Some(impl_key.as_str()) {
@@ -1348,6 +1355,7 @@ impl Connection<'_> {
                             conn.on_close("privacy screen failed", false).await;
                             break;
                         }
+                        privacy_mode::macos::check_local_privacy_shortcut(conn.inner.id);
                     }
                     #[cfg(windows)]
                     if let Some((impl_key, _)) = conn.privacy_preparation.as_ref() {

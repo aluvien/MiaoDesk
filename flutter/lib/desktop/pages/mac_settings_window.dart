@@ -351,8 +351,9 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
             if (!_changingAwake) _keepAwake = awake;
           }, null),
       read<String>('mobile transfer directory', () async {
+        final home = await bind.mainGetHomeDir();
         final path = bind.mainGetLocalOption(key: _mobilePathKey);
-        return path.isEmpty ? await bind.mainGetHomeDir() : path;
+        return path.isEmpty ? home : path;
       }, (path) {
         if (!_choosingPath) _mobilePath = path;
       }, ''),
@@ -402,8 +403,12 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
       final path = await kMacOSPermChannel.invokeMethod<String>(
           'selectMobileTransferDirectory', _mobilePath);
       if (!mounted || path == null || path.isEmpty) return;
-      await bind.mainSetLocalOption(key: _mobilePathKey, value: path);
-      if (bind.mainGetLocalOption(key: _mobilePathKey) != path) {
+      final home = await bind.mainGetHomeDir();
+      final previous = bind.mainGetLocalOption(key: _mobilePathKey);
+      final value = path == home ? '' : path;
+      await bind.mainSetLocalOption(key: _mobilePathKey, value: value);
+      if (bind.mainGetLocalOption(key: _mobilePathKey) != value) {
+        await bind.mainSetLocalOption(key: _mobilePathKey, value: previous);
         throw StateError('Directory preference could not be saved');
       }
       if (mounted) setState(() => _mobilePath = path);
@@ -434,10 +439,10 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
           const SizedBox(width: 7),
           macButton('Open folder', _mobilePath.isEmpty ? null : _openMobilePath),
         ]),
-        const SizedBox(height: 3),
+        SizedBox(height: isMacOS ? 7 : 3),
         Tooltip(
-            message: _text('用于移动设备首次连接时的默认目录，已保存的目录优先。',
-                'Default directory for a new mobile connection. A saved directory takes precedence.'),
+            message: '$_mobilePath\n${_text('用于移动设备首次连接时的默认目录，已保存的目录优先。',
+                'Default directory for a new mobile connection. A saved directory takes precedence.')}',
             child: Text(_mobilePath, maxLines: 1, overflow: TextOverflow.ellipsis,
                 style: const TextStyle(fontSize: 12, color: Colors.black54))),
       ]));
@@ -547,7 +552,9 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
   Widget _contents() {
     final standard = keyForPage;
     return Theme(
-        data: MyTheme.lightTheme.copyWith(dividerColor: macLine),
+        data: MyTheme.lightTheme.copyWith(
+            dividerColor: macLine,
+            visualDensity: isMacOS && !advanced ? VisualDensity.standard : null),
         child: Material(
             color: Colors.white,
             child: Column(children: [
@@ -627,8 +634,11 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
     final active = name == selected;
     final color = active ? const Color(0xff0069f7) : const Color(0xff666666);
     return Padding(
-        padding: const EdgeInsets.only(bottom: 9),
+        padding: isMacOS
+            ? const EdgeInsets.only(top: 1, bottom: 8)
+            : const EdgeInsets.only(bottom: 9),
         child: Material(
+            surfaceTintColor: isMacOS ? Colors.transparent : null,
             color: Colors.white,
             elevation: active ? 5 : 0,
             shadowColor: Colors.black26,
@@ -648,6 +658,7 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
                                 painter: _SettingsIcon(name, color))
                           else
                             Icon(icon, size: 23, color: color),
+                          if (isMacOS) const SizedBox(height: 2),
                           macLabel(label,
                               size: 11, weight: FontWeight.w600, color: color)
                         ])))));
@@ -664,12 +675,12 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
           ]),
           padding: const EdgeInsets.symmetric(horizontal: 9)));
   Widget _row(String title, Widget control,
-          {String? subtitle, VoidCallback? onTap, bool dim = false}) =>
+          {String? subtitle, VoidCallback? onTap, bool dim = false, double? minHeight}) =>
       InkWell(
           onTap: onTap,
           child: Container(
               constraints:
-                  BoxConstraints(minHeight: subtitle == null ? 38 : 54),
+                  BoxConstraints(minHeight: minHeight ?? (subtitle == null ? 38 : 54)),
               child: Row(children: [
                 Expanded(
                     child: Column(
@@ -692,11 +703,12 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
         macSwitch(false, null)
       ]),
       subtitle: subtitle,
+      minHeight: isMacOS && subtitle != null ? 55 : null,
       dim: true);
 
   Widget _choice(String label, {bool disabled = false}) =>
       Row(mainAxisSize: MainAxisSize.min, children: [
-        macLabel(label, size: 12,
+        macLabel(label, size: isMacOS ? 13 : 12,
             color: disabled ? Colors.black38 : Colors.black87),
         const SizedBox(width: 10),
         const CircleAvatar(
@@ -797,6 +809,7 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
                       _keepAwake == null || _changingAwake || securityLocked || keepAwakeFixed
                           ? null : _setAwake),
                 ]),
+                minHeight: 57,
                 onTap: securityLocked && !keepAwakeFixed
                     ? () => _unlockSection('safety') : null,
                 subtitle: _text('妙连运行时防止电脑自动睡眠，保持远程访问。屏幕仍可休眠。',
@@ -853,17 +866,17 @@ class _MacSettingsWindowState extends State<MacSettingsWindow>
       if (securityLocked) _unlockRow('safety', 'Unlock Security Settings'),
       if (bind.mainGetBuildinOption(key: kOptionHideStopService) != 'Y')
         _group([
-          if (isMacOS)
-            _unavailableSwitch('Allow devices on this account to control this device',
-                subtitle: _text('同账号设备仍须按下方方式验证。',
-                    'Devices on this account must use the verification method below.')),
           _row(
-              'Allow remote assistance',
+              isMacOS ? _text('允许远程协助', 'Allow remote assistance') : 'Allow remote assistance',
               Obx(() => desktopAssistanceSwitch(
                       !Get.find<RxBool>(tag: 'stop-service').value, (v) async {
                     await start_service(v);
                     if (mounted) _refreshAssistanceState();
-                  }, locked: securityLocked))),
+                  }, locked: securityLocked)),
+              subtitle: isMacOS
+                  ? _text('开启后，同账号设备也可发起连接，仍需按下方方式验证。',
+                      'Devices on this account can also request access when enabled. The verification method below still applies.')
+                  : null),
       ]),
       _group([
         AnimatedBuilder(
@@ -1071,7 +1084,7 @@ class _SettingsIcon extends CustomPainter {
           canvas.drawPath(tooth, pen);
           canvas.rotate(0.7853981633974483);
         }
-        canvas.drawCircle(Offset.zero, 3.5, pen);
+        canvas.drawCircle(Offset.zero, 2.5, pen);
       case 'safety':
         canvas.drawRRect(RRect.fromRectAndRadius(
             const Rect.fromLTWH(-6.1, -1.5, 12.2, 10.5), const Radius.circular(2)), pen);
@@ -1091,11 +1104,12 @@ class _SettingsIcon extends CustomPainter {
           ..lineTo(2.4, 1.5), pen);
       case 'network':
         canvas.drawCircle(Offset.zero, 9.8, pen);
+        canvas.rotate(.31);
         canvas.drawOval(const Rect.fromLTWH(-4.9, -9.8, 9.8, 19.6), pen);
         canvas.drawLine(const Offset(0, -9.8), const Offset(0, 9.8), pen);
-        canvas.drawLine(const Offset(-9.8, 0), const Offset(9.8, 0), pen);
+        canvas.drawPath(Path()..moveTo(-9.8, 0)..quadraticBezierTo(0, 5, 9.8, 0), pen);
         for (final y in [-5.0, 5.0]) {
-          canvas.drawPath(Path()..moveTo(-8.4, y)..quadraticBezierTo(0, y * .5, 8.4, y), pen);
+          canvas.drawPath(Path()..moveTo(-8.4, y)..quadraticBezierTo(0, y + 4, 8.4, y), pen);
         }
     }
     canvas.restore();

@@ -1248,6 +1248,10 @@ pub fn main_get_local_option(key: String) -> SyncReturn<String> {
     if key == "miaodesk-legacy-owner" {
         return SyncReturn(crate::platform::legacy_owner_status().to_owned());
     }
+    #[cfg(target_os = "macos")]
+    if key == "miaodesk-mobile-transfer-directory" {
+        return SyncReturn(LocalConfig::get_option_from_file(&key));
+    }
     SyncReturn(get_local_option(key))
 }
 

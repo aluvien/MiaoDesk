@@ -5,6 +5,7 @@ import '../../common.dart' show translate, showToast, isMacOS, isMobile;
 import '../../common/widgets/saved_devices.dart';
 import '../../models/miao_account.dart';
 import '../../desktop/pages/desktop_home_page.dart' show canUseWorkspaceSensitiveAction;
+import '../../desktop/pages/mac_workspace_style.dart' show macPanel, macLine;
 import '../../desktop/widgets/miaodesk_dialog.dart';
 import 'ios_workspace_style.dart';
 
@@ -175,11 +176,13 @@ class DeviceInformation extends StatelessWidget {
     required this.device,
     this.sessionName,
     this.sessionPlatform,
+    this.desktopPresentation = false,
   });
 
   final SavedDeviceRef device;
   final String? sessionName;
   final String? sessionPlatform;
+  final bool desktopPresentation;
 
   @override
   Widget build(BuildContext context) {
@@ -210,7 +213,7 @@ class DeviceInformation extends StatelessWidget {
               (memoryMb is int && memoryMb > 0 && memoryMb <= 33554432
                   ? '$memoryMb MB' : unknown);
           final adapters = row?['network_interfaces'];
-          final network = adapters is List
+          final network = !desktopPresentation && adapters is List
               ? adapters.whereType<Map>().map((adapter) =>
                   "${value(adapter['type']) ?? unknown} · ${value(adapter['mac']) ?? unknown}").join('\n')
               : '';
@@ -219,6 +222,129 @@ class DeviceInformation extends StatelessWidget {
               ? DateTime.fromMillisecondsSinceEpoch(stamp * 1000)
               : null;
           final strings = MaterialLocalizations.of(context);
+          if (desktopPresentation) {
+            final name = row == null ? value(sessionName) ?? unknown : AccountDirectory.deviceName(row);
+            final system = switch (platform?.toLowerCase()) {
+              'macos' || 'mac os' || 'darwin' => 'macOS',
+              'windows' => 'Windows',
+              'ios' => 'iOS',
+              'ipados' => 'iPadOS',
+              'android' => 'Android',
+              'linux' => 'Linux',
+              _ => platform,
+            };
+            final conflict = row?['route_conflict'] == true;
+            final online = row?['online'] == true && !conflict;
+            final seen = row?['seen'];
+            String date(DateTime time) =>
+                '${strings.formatShortDate(time)} ${strings.formatTimeOfDay(TimeOfDay.fromDateTime(time))}';
+            final macPattern = RegExp(r'^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$');
+            final interfaces = adapters is List
+                ? adapters.whereType<Map>().map((adapter) => (
+                    value(adapter['type']), value(adapter['mac'])))
+                    .where((adapter) => adapter.$2 != null && macPattern.hasMatch(adapter.$2!))
+                    .toList()
+                : <(String?, String?)>[];
+            final interfaceDetails = interfaces.map((adapter) =>
+                [adapter.$1, adapter.$2].whereType<String>().join(' · ')).join('\n');
+            String displayMemory(String input) {
+              final match = RegExp(r'^(\d+)(?:\.(\d{1,3}))?\s*GiB$',
+                  caseSensitive: false).firstMatch(input);
+              if (match == null) return input;
+              final whole = int.tryParse(match.group(1)!);
+              final fraction = match.group(2) ?? '';
+              if (whole == null || whole > 33554432) return input;
+              final divisor = fraction.isEmpty ? 1 : int.parse('1${'0' * fraction.length}');
+              final numerator = whole * divisor + (int.tryParse(fraction) ?? 0);
+              final mb = numerator * 1024;
+              return mb % divisor == 0 ? '${mb ~/ divisor} MB' : input;
+            }
+            final networkValue = interfaces.isNotEmpty
+                ? interfaces.first.$2! : field('nic') ?? unknown;
+            final systemValue = device.local
+                ? os ?? system ?? unknown
+                : [system, os].whereType<String>().join(' · ');
+            final adapterLabel = zh ? '网卡' : 'Network adapter';
+            final systemLabel = zh ? '系统版本' : 'System version';
+            final hardware = <(String, String)>[
+              (zh ? '处理器' : 'Processor', field('cpu') ?? unknown),
+              (adapterLabel, networkValue),
+              (zh ? '总内存' : 'Total memory', displayMemory(memory)),
+              (systemLabel, systemValue.isEmpty ? unknown : systemValue),
+              (zh ? '显卡' : 'Graphics', field('gpu') ?? unknown),
+              if (!device.local && conflict)
+                (zh ? '状态' : 'Status', devicePresence(context, device.id, false, deviceKey: device.deviceKey)),
+              if (!device.local && !conflict)
+                (zh ? '状态' : 'Status', translate(online ? 'Online' : 'Offline')),
+              if (!device.local && !online && !conflict && seen is int && seen > 0 && seen < 8640000000000)
+                (zh ? '最近在线' : 'Last online', date(DateTime.fromMillisecondsSinceEpoch(seen * 1000))),
+            ]..removeWhere((entry) => entry.$2 == unknown);
+            Widget detailRow(String label, String text, {String? tooltip, bool last = false}) {
+              Widget result = Text(text, textAlign: TextAlign.end,
+                  style: const TextStyle(fontSize: 13, color: Color(0xff656565)));
+              if (tooltip != null && tooltip.isNotEmpty) {
+                result = Tooltip(message: tooltip, child: result);
+              }
+              return ConstrainedBox(
+                constraints: BoxConstraints(minHeight: last ? 32 : 33),
+                child: Padding(
+                  padding: const EdgeInsets.only(top: 9.5, bottom: 3.5),
+                  child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Flexible(flex: 3, fit: FlexFit.tight, child: Text(label,
+                        style: const TextStyle(fontSize: 13, color: Color(0xff1b1b1b)))),
+                    const SizedBox(width: 10),
+                    Expanded(flex: 7, child: result),
+                  ]),
+                ),
+              );
+            }
+            String? hoverText(String label) {
+              if (label == adapterLabel) return interfaceDetails;
+              if (label == systemLabel && synced != null) {
+                return '${zh ? '资料同步时间' : 'Hardware last synced'}: ${date(synced)}';
+              }
+              return null;
+            }
+            final hardwarePanel = macPanel(Column(children: [
+              for (final entry in hardware) ...[
+                if (entry != hardware.first) const Divider(height: 1, color: macLine),
+                detailRow(entry.$1, entry.$2, tooltip: hoverText(entry.$1), last: entry == hardware.last),
+              ],
+            ]), padding: const EdgeInsets.symmetric(horizontal: 9));
+            return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              macPanel(Column(children: [
+                detailRow(zh ? '名称' : 'Name', name),
+                const Divider(height: 1, color: macLine),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(minHeight: 36),
+                  child: Align(alignment: Alignment.centerRight,
+                    child: row != null && device.hasKey
+                        ? TextButton(
+                            onPressed: miaoAccount.busy ? null : () => _rename(context, row, zh),
+                            style: TextButton.styleFrom(
+                              foregroundColor: const Color(0xff1b1b1b),
+                              backgroundColor: const Color(0xffe8e8e8),
+                              disabledForegroundColor: const Color(0xffa3a3a6),
+                              visualDensity: VisualDensity.standard,
+                              minimumSize: const Size(72, 24),
+                              padding: const EdgeInsets.symmetric(horizontal: 10),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
+                              textStyle: const TextStyle(fontSize: 13),
+                            ),
+                            child: Text(zh ? '重命名' : 'Rename'))
+                        : const SizedBox.shrink()),
+                ),
+              ]), padding: const EdgeInsets.symmetric(horizontal: 9)),
+              const SizedBox(height: 10),
+              if (hardware.isNotEmpty) hardwarePanel,
+              if (field('cpu') == null && memory == unknown &&
+                  field('gpu') == null && networkValue == unknown)
+                Padding(padding: const EdgeInsets.only(top: 9),
+                    child: Text(zh ? '此设备尚未上报硬件信息。' : 'This device has not reported hardware details yet.',
+                        style: const TextStyle(fontSize: 11.5, color: Color(0xff77777b)))),
+            ]);
+          }
           final groups = [
             [
               (zh ? '名称' : 'Name', row == null

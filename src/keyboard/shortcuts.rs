@@ -286,6 +286,7 @@ fn reload_from_raw(raw: &str, platform: &str, is_wayland: bool) {
 fn action_available_on_platform(action: &str, platform: &str, is_wayland: bool) -> bool {
     let mobile = matches!(platform, "android" | "ios");
     match action {
+        "miao_exit_privacy" => false,
         action_id::TOGGLE_MINI_WINDOW => matches!(platform, "macos" | "windows"),
         action_id::TOGGLE_RELATIVE_MOUSE_MODE => !mobile && !is_wayland,
         action_id::TOGGLE_FULLSCREEN | action_id::SCREENSHOT | action_id::SWITCH_TAB_NEXT

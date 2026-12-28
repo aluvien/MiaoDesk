@@ -400,6 +400,13 @@ void main() {
     }
   });
 
+  test('host exit stays editable without consuming keys on the controller', () {
+    final saved = ShortcutConfig.parse(
+        '{"enabled":true,"bindings":[{"action":"miao_exit_privacy","mods":["ctrl"],"key":"p"}]}');
+    expect(saved.forPlatform(capabilities()).bindings, isEmpty);
+    expect(saved.bindings.single['action'], 'miao_exit_privacy');
+  });
+
   test('Wayland active config preserves stored bindings and flags', () {
     const relative = {
       'action': kShortcutActionToggleRelativeMouseMode,

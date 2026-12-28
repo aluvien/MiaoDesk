@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -72,6 +73,70 @@ void main() {
           'browser_download_url':'https://github.com/aluvien/MiaoDesk/releases/download/$tag/$name',
           'digest':'sha256:${'a' * 64}'}],
       }), 200)));
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('manual check synchronizes the Mac update indicator', (tester) async {
+    final indicator = GlobalKey<MiaoUpdateIndicatorState>();
+    String? menuLabel;
+    var requests = 0;
+    final arch = Platform.version.contains('macos_x64') ? 'x64' : 'arm64';
+    final name = 'MiaoDesk-macOS-$arch.dmg';
+    const tag = 'v0.0.1-build.12';
+    await http.runWithClient(() async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: Column(children: [
+        MiaoUpdateIndicator(key: indicator, enabled: () => true, onAvailable: (label) => menuLabel = label),
+        Builder(builder: (context) => TextButton(
+            onPressed: () => checkMiaoDeskUpdate(context,
+                onChecked: (release) => indicator.currentState?.applyCheck(release)),
+            child: const Text('Check'))),
+      ]))));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.arrow_circle_up_outlined), findsOneWidget);
+      expect(menuLabel, isNotNull);
+      await tester.tap(find.text('Check'));
+      await tester.pumpAndSettle();
+      expect(find.text('Up to date'), findsOneWidget);
+      expect(menuLabel, isNull);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.arrow_circle_up_outlined), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }, () => MockClient((_) async => http.Response(jsonEncode({
+      'draft': false, 'prerelease': false,
+      'tag_name': ++requests == 1 ? tag : 'v0.0.1-build.4',
+      'assets': [{'name': name, 'state': 'uploaded', 'size': 123,
+        'browser_download_url': 'https://github.com/aluvien/MiaoDesk/releases/download/$tag/$name',
+        'digest': 'sha256:${'a' * 64}'}],
+    }), 200)));
+  }, skip: !Platform.isMacOS);
+
+  testWidgets('failed or closed manual checks leave update state unchanged', (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+    final context = tester.element(find.byType(Scaffold));
+    var notifications = 0;
+    final pending = Completer<http.Response>();
+    await http.runWithClient(() async {
+      final cancelled = checkMiaoDeskUpdate(context,
+          onChecked: (_) => notifications++);
+      await tester.pump();
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      pending.complete(http.Response(
+          '{"draft":false,"prerelease":false,"tag_name":"v0.0.1-build.4"}', 200));
+      await tester.pumpAndSettle();
+      await cancelled;
+      expect(notifications, 0);
+    }, () => MockClient((_) => pending.future));
+    await http.runWithClient(() async {
+      final failed = checkMiaoDeskUpdate(context,
+          onChecked: (_) => notifications++);
+      await tester.pumpAndSettle();
+      expect(find.text('Unable to check for updates'), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await failed;
+      expect(notifications, 0);
+    }, () => MockClient((_) async => http.Response('', 503)));
   }, skip: !Platform.isMacOS);
 
   testWidgets('manual download opens the matching Mac installer',

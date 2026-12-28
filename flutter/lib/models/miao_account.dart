@@ -181,6 +181,7 @@ class AccountDirectory {
   final String? currentDeviceId, currentDeviceKey;
   final List<String> toolOrder;
   final Uint8List? avatar;
+  final bool supportsDeviceRefresh;
 
   static Uint8List? _avatar(Object? value) {
     if (value is! String || value.isEmpty || value.length > 43692) return null;
@@ -203,6 +204,8 @@ class AccountDirectory {
         favorites = List<Map<String, dynamic>>.from(json['favorites']),
         membership = AccountMembership.fromJson(json['membership']),
         avatar = _avatar(json['avatar_jpeg']),
+        supportsDeviceRefresh = json['capabilities'] is List &&
+            (json['capabilities'] as List).contains('get_device_v1'),
         currentDeviceId = _deviceId(json['current_device_id']),
         currentDeviceKey = json['current_device_key'] is String
             ? json['current_device_key'] as String
@@ -300,6 +303,8 @@ class AccountDirectory {
     ];
   }
 }
+
+enum DeviceRefreshResult { device, full, missing, failed }
 
 class MiaoAccount extends ChangeNotifier {
   AccountDirectory? directory;
@@ -490,6 +495,138 @@ class MiaoAccount extends ChangeNotifier {
 
   Future<void> sync(String owner, {String? id, String? alias}) async {
     await _sync(owner, id: id, alias: alias);
+  }
+
+  Future<bool> refreshDevices(String owner) => _sync(owner);
+
+  Future<DeviceRefreshResult> refreshDevice(String owner, String key) async {
+    final snapshot = directoryFor(owner);
+    if (snapshot == null || busy || !RegExp(r'^[a-f0-9]{32}$').hasMatch(key) ||
+        !snapshot.devices.any((row) => row['device_key'] == key)) {
+      return DeviceRefreshResult.failed;
+    }
+    if (failed || !snapshot.supportsDeviceRefresh) {
+      if (!await _sync(owner)) return DeviceRefreshResult.failed;
+      return directory?.devices.any((row) => row['device_key'] == key) == true
+          ? DeviceRefreshResult.full : DeviceRefreshResult.missing;
+    }
+    final generation = _generation;
+    final token = _token;
+    final origin = _origin;
+    if (token == null || origin == null) return DeviceRefreshResult.failed;
+    var fallback = false;
+    busy = true;
+    notifyListeners();
+    try {
+      final base = await bind.mainGetApiServer();
+      if (generation != _generation) return DeviceRefreshResult.failed;
+      if (miaoAccountOrigin(base) != origin) {
+        final onExpired = _onExpired;
+        clear();
+        onExpired?.call();
+        return DeviceRefreshResult.failed;
+      }
+      final response = await miaoRequest(origin, '/api/miaodesk/sync', {
+        'op': 'get_device', 'device_key': key, 'previews': true,
+        if (_consoleInactive) 'controllable': false,
+        if (_previewCache != null) 'offline_previews': true,
+      }, token: token);
+      if (generation != _generation) return DeviceRefreshResult.failed;
+      if (miaoSessionExpired(response)) {
+        final onExpired = _onExpired;
+        clear();
+        onExpired?.call();
+        return DeviceRefreshResult.failed;
+      }
+      // An older server rejects the operation with 400 after a rollback.
+      Object? raw;
+      if (response.statusCode != 400) {
+        if (response.statusCode != 200) return DeviceRefreshResult.failed;
+        final body = jsonDecode(utf8.decode(response.bodyBytes));
+        if (body is! Map || body['owner'] != owner || body['device_key'] != key ||
+            !body.containsKey('device') || (body['device'] != null && body['device'] is! Map)) {
+          return DeviceRefreshResult.failed;
+        }
+        raw = body['device'];
+      }
+      final old = snapshot.devices.firstWhere((row) => row['device_key'] == key);
+      if (raw == null) {
+        fallback = true;
+      } else {
+        final row = Map<String, dynamic>.from(raw as Map);
+        if (row['device_key'] != key || row['id'] is! String ||
+            row['online'] is! bool || row['route_conflict'] is! bool) {
+          return DeviceRefreshResult.failed;
+        }
+        // Route changes and conflicts can affect other devices' authorization.
+        if (row['id'] != old['id'] || row['route_conflict'] == true ||
+            old['route_conflict'] == true) {
+          fallback = true;
+        } else {
+          final rows = snapshot.devices.map((device) =>
+              device['device_key'] == key ? row : Map<String, dynamic>.of(device)).toList();
+          final next = AccountDirectory.fromJson({
+            'owner': snapshot.owner, 'revision': snapshot.revision,
+            'devices': rows, 'favorites': snapshot.favorites,
+            'current_device_id': snapshot.currentDeviceId,
+            'current_device_key': snapshot.currentDeviceKey,
+            'tool_order': snapshot.toolOrder,
+            'avatar_jpeg': snapshot.avatar == null ? null : base64Encode(snapshot.avatar!),
+            'membership': {
+              'state': snapshot.membership.state.name,
+              'expires_at': snapshot.membership.expiresAt?.millisecondsSinceEpoch == null
+                  ? null : snapshot.membership.expiresAt!.millisecondsSinceEpoch ~/ 1000,
+            },
+            'capabilities': ['get_device_v1'],
+          });
+          if (next.routeConflict(row['id'] as String)) {
+            fallback = true;
+          } else {
+            final cache = _previewCache;
+            if (cache != null) {
+              await cache.sync([row], offlinePreviews: true, targetOnly: true,
+                  beforeSave: (invalidated, revoked) async {
+                if (generation != _generation) return;
+                await _sessionWallpapers?.retain(
+                    next.savedDevices(owner, '').where((d) => d['route_conflict'] != true)
+                        .map((d) => d['device_key']).whereType<String>()
+                        .where((k) => !revoked.contains(k)),
+                    invalidated: invalidated);
+              });
+            } else {
+              final image = row['wallpaper'];
+              if (image == null && row.containsKey('wallpaper')) {
+                _wallpapers.remove(row['id']);
+              } else if (row['online'] == true && image is String && image.length <= 43692) {
+                _wallpapers[row['id'] as String] = base64Decode(image);
+              }
+            }
+            if (generation != _generation || !identical(directory, snapshot)) {
+              return DeviceRefreshResult.failed;
+            }
+            row.remove('wallpaper');
+            row.remove('offline_wallpaper');
+            directory = next;
+            return DeviceRefreshResult.device;
+          }
+        }
+      }
+    } catch (_) {
+      return DeviceRefreshResult.failed;
+    } finally {
+      if (generation == _generation) {
+        busy = false;
+        notifyListeners();
+        if (_refreshConsole && !fallback) {
+          _refreshConsole = false;
+          unawaited(sync(owner));
+        }
+      }
+    }
+    if (!fallback || generation != _generation) return DeviceRefreshResult.failed;
+    if (!await _sync(owner)) return DeviceRefreshResult.failed;
+    return directory?.devices.any((row) => row['device_key'] == key) == true
+        ? DeviceRefreshResult.full : DeviceRefreshResult.missing;
   }
 
   Future<bool> removeDevice(String key) async {

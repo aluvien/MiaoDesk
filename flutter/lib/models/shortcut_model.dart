@@ -26,6 +26,7 @@ import '../models/state_model.dart';
 typedef ShortcutCallback = FutureOr<void> Function();
 
 const macBossShortcut = 'miao_toggle_client_windows';
+const macExitPrivacyShortcut = 'miao_exit_privacy';
 const macPrivacyShortcut = 'miao_toggle_shared_screen';
 const macLocalShortcutPrefix = 'miao_local_';
 
@@ -110,6 +111,14 @@ class ShortcutModel {
   /// belongs to RustDesk and is never forwarded to the remote.
   void onTriggered(String actionId) {
     if (parent.target?.closed != false) return;
+    if (isMacOS && actionId == macBossShortcut) {
+      // A grabbed shortcut may not reach Carbon. Hide only, so a second dispatch cannot unhide it.
+      if (isEnabled() && !isPassThrough()) {
+        unawaited(kMacOSPermChannel.invokeMethod<void>('hideClientWindows')
+            .catchError((Object error) => debugPrint('Hide windows failed: $error')));
+      }
+      return;
+    }
     if (isMacOS && actionId.startsWith(macLocalShortcutPrefix)) {
       final binding = config(active: true).bindings
           .where((item) => item['action'] == actionId).firstOrNull;
@@ -324,7 +333,7 @@ class ShortcutConfig {
     final hidden = allActionEntries(kKeyboardShortcutActionGroups)
         .map((entry) => entry.id)
         .where((id) => !visible.contains(id))
-        .toSet();
+        .toSet()..add(macExitPrivacyShortcut);
     return ShortcutConfig._(
       enabled,
       passThrough,

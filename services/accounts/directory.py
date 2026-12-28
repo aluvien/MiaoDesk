@@ -184,7 +184,7 @@ def set_avatar(db, owner, value):
                (owner, base64.b64encode(output.getvalue()).decode('ascii')))
 
 
-def saved_devices(db, owner, now):
+def saved_devices(db, owner, now, key=None):
     return db.execute('''SELECT d.device_key,d.id,d.name,d.os,d.seen,s.token,s.controllable,d.route_conflict,
         coalesce(details.custom_name,'') AS custom_name, coalesce(details.metadata,'{}') AS metadata,
         details.hardware_synced_at AS last_sync
@@ -192,5 +192,5 @@ def saved_devices(db, owner, now):
           AND details.installation=d.installation LEFT JOIN sessions s ON s.rowid=(
           SELECT x.rowid FROM sessions x WHERE x.owner=d.owner AND x.installation=d.installation
           AND x.id=d.id AND x.expires>? AND x.seen>=? ORDER BY x.seen DESC,x.rowid DESC LIMIT 1)
-        WHERE d.owner=? ORDER BY s.token IS NULL,d.seen DESC,d.id''',
-        (now, now - operations.ONLINE_SECONDS, owner))
+        WHERE d.owner=? AND (? IS NULL OR d.device_key=?) ORDER BY s.token IS NULL,d.seen DESC,d.id''',
+        (now, now - operations.ONLINE_SECONDS, owner, key, key))

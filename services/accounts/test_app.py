@@ -56,6 +56,25 @@ class Accounts(unittest.TestCase):
                          uuid='shared-machine', id=route, instance_id=instance_id,
                          deviceInfo={'name': name, 'os': 'macOS'}, **options)['access_token']
 
+    def test_single_device_refresh_is_scoped_to_owner_and_key(self):
+        viewer = self.login('alice', '30')
+        remote = self.login('alice', '40')
+        outsider = self.login('bob', '50')
+        full = self.post(token=viewer, include_saved=True)
+        self.assertIn('get_device_v1', full['capabilities'])
+        key = next(d['device_key'] for d in full['devices'] if d['id'] == '40')
+        other_key = self.post(token=outsider, include_saved=True)['current_device_key']
+        result = self.post(token=viewer, op='get_device', device_key=key, previews=True)
+        self.assertEqual(set(result), {'owner', 'device_key', 'device'})
+        self.assertEqual((result['owner'], result['device']['id']), ('alice', '40'))
+        expected = next(d for d in self.post(token=viewer, include_saved=True, previews=True)['devices'] if d['device_key'] == key)
+        self.assertEqual(result['device'], expected)
+        self.assertIsNone(self.post(token=viewer, op='get_device', device_key=other_key)['device'])
+        self.post(token=viewer, op='get_device', device_key='bad', status=400)
+        self.post(token=viewer, op='remove_device', device_key=key)
+        self.assertIsNone(self.post(token=viewer, op='get_device', device_key=key)['device'])
+        self.post(token=remote, status=401)
+
     def test_instances_keep_independent_routes_previews_and_status(self):
         a, b = 'a' * 32, 'b' * 32
         first = self.instance_login(a, '123456789', 'A', controllable=True)
@@ -108,6 +127,11 @@ class Accounts(unittest.TestCase):
         self.post('logout', second)
         self.assertTrue(all(d['route_conflict'] for d in self.post(
             token=first, instance_id=a, include_saved=True)['devices']))
+        conflicting = self.post(token=first, instance_id=a, include_saved=True)['devices'][0]
+        single = self.post(token=first, instance_id=a, op='get_device',
+                           device_key=conflicting['device_key'])['device']
+        self.assertTrue(single['route_conflict'])
+        self.assertFalse(single['online'])
         result = self.post(token=first, instance_id=a, device_id='11', include_saved=True,
                            op='put', id='42', revision=0)
         self.assertEqual((result['current_device_id'], result['current_device_key']), ('11', key))

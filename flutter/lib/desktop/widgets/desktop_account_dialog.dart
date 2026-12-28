@@ -16,6 +16,7 @@ class DesktopAccountDialog extends StatelessWidget {
     this.submitLabel,
     this.onSubmit,
     this.autofocusSubmit = false,
+    this.autofocusCancel = false,
     this.fieldEnter,
   });
 
@@ -25,6 +26,7 @@ class DesktopAccountDialog extends StatelessWidget {
   final String? submitLabel;
   final VoidCallback? onSubmit;
   final bool autofocusSubmit;
+  final bool autofocusCancel;
   final KeyEventResult Function(KeyEvent)? fieldEnter;
 
   @override
@@ -85,7 +87,10 @@ class DesktopAccountDialog extends StatelessWidget {
         ),
         actions: [
           MiaoDesktopDialogButton(
-              label: translate('Cancel'), onPressed: onCancel),
+            label: translate('Cancel'),
+            autofocus: autofocusCancel,
+            onPressed: onCancel,
+          ),
           if (submitLabel != null)
             MiaoDesktopDialogButton(
               label: submitLabel!,

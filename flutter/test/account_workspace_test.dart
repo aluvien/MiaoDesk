@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_hbb/common.dart';
@@ -104,7 +105,8 @@ void _loadFixture({String state = 'active', bool withComputer = false, bool with
       {
         'id': '700003',
         'name': 'Offline laptop',
-        'os': 'macOS',
+        'seen': 1780000000,
+        'os': 'macos',
         'online': false
       },
       if (withComputer)
@@ -184,6 +186,13 @@ void main() {
   testWidgets('macOS legacy split is explicit and the workspace PIN blocks access', (tester) async {
     isMobile = false;
     final messenger = tester.binding.defaultBinaryMessenger;
+    const menus = MethodChannel('me.aluvien.miaodesk/workspace-menus');
+    double? moreCenter;
+    messenger.setMockMethodCallHandler(menus, (call) async {
+      moreCenter = call.arguments['x'] as double;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(menus, null));
     const links = MethodChannel('uni_links/events');
     const status = MethodChannel('me.aluvien.miaodesk/status-menu');
     messenger.setMockMethodCallHandler(links, (_) async => null);
@@ -211,8 +220,10 @@ void main() {
     await tap('New profile');
     expect(binding.choice, 'separate:1234567890');
     expect(find.textContaining('Independent profile ready'), findsOneWidget);
+    final avatarCenter = tester.getCenter(find.byTooltip('Account')).dx;
     await tester.tap(find.byTooltip('More'));
     await tester.pumpAndSettle();
+    expect(moreCenter! + 70, closeTo(avatarCenter + 120, .5));
     await tap('Lock main window');
     expect(find.text('All devices'), findsNothing);
     await tap('Unlock with PIN');
@@ -237,6 +248,12 @@ void main() {
       (tester) async {
     isMobile = false;
     final messenger = tester.binding.defaultBinaryMessenger;
+    const profile = MethodChannel('miao/profile_popover');
+    messenger.setMockMethodCallHandler(profile, (_) async => 'unavailable');
+    addTearDown(() => messenger.setMockMethodCallHandler(profile, null));
+    const menus = MethodChannel('me.aluvien.miaodesk/workspace-menus');
+    messenger.setMockMethodCallHandler(menus, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(menus, null));
     const links = MethodChannel('uni_links/events');
     const status = MethodChannel('me.aluvien.miaodesk/status-menu');
     messenger.setMockMethodCallHandler(links, (_) async => null);
@@ -300,6 +317,37 @@ void main() {
       expect(find.text('Demo iPhone'), findsOneWidget);
       await tester.drag(deviceList, const Offset(0, 1250));
       await tester.pumpAndSettle();
+      if (Platform.isMacOS) {
+        final offline = find.byKey(const ValueKey('device-row-700003'));
+        await tester.ensureVisible(offline);
+        await tester.pumpAndSettle();
+        final info = find.descendant(of: offline, matching: find.byTooltip('Details'));
+        expect(tester.getSize(info), const Size.square(32));
+        final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+        await mouse.addPointer(location: Offset.zero);
+        await mouse.moveTo(tester.getCenter(info));
+        await tester.pump(const Duration(milliseconds: 650));
+        await tester.pumpAndSettle();
+        expect(find.text('Details'), findsNothing);
+        await mouse.removePointer();
+        await tester.pumpAndSettle();
+        await tester.tap(info);
+        await tester.pumpAndSettle();
+        expect(find.text('Last online'), findsOneWidget);
+        expect(find.text('macOS'), findsOneWidget);
+        expect(find.text('Not reported'), findsNothing);
+        expect(find.text('Done').hitTestable(), findsOneWidget);
+        final panel = find.ancestor(of: find.text('Done'), matching: find.byType(Column)).first;
+        expect(tester.getSize(panel), Size(width < 672 ? width - 32 : 640, 460));
+        await tester.tap(find.text('Done'));
+        await tester.pumpAndSettle();
+        await tester.tap(offline);
+        await tester.pumpAndSettle();
+        expect(find.byKey(const ValueKey('device-tools')), findsOneWidget);
+        expect(find.text('Enter desktop'), findsNothing);
+        await tester.tap(find.text('All devices').first);
+        await tester.pumpAndSettle();
+      }
       final onlineComputer = find.byKey(const ValueKey('device-sidebar-700004'));
       expect(onlineComputer, findsOneWidget);
       await tester.tap(onlineComputer);

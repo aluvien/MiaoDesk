@@ -4,8 +4,12 @@ import FlutterMacOS
 @main
 class AppDelegate: FlutterAppDelegate {
     @IBOutlet weak var settingsMenuItem: NSMenuItem!
+    private let restoreSettingsKey = "MiaoDeskReopenGeneralSettings"
+    static let settingsWindowID = NSUserInterfaceItemIdentifier("MiaoDeskSettingsWindow")
     private var statusItem: NSStatusItem?
     private var statusChannel: FlutterMethodChannel?
+    private var workspaceMenus: MiaoWorkspaceMenus?
+    private var profilePopover: MiaoProfilePopover?
     var launched = false;
   override func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
       dummy_method_to_enforce_bundling()
@@ -24,6 +28,8 @@ class AppDelegate: FlutterAppDelegate {
         launched = true;
         NSApplication.shared.activate(ignoringOtherApps: true);
         guard let controller = mainFlutterWindow?.contentViewController as? FlutterViewController else { return }
+        workspaceMenus = MiaoWorkspaceMenus(controller: controller)
+        profilePopover = MiaoProfilePopover(controller: controller)
         let channel = FlutterMethodChannel(name: "me.aluvien.miaodesk/status-menu",
                                            binaryMessenger: controller.engine.binaryMessenger)
         statusChannel = channel
@@ -36,6 +42,7 @@ class AppDelegate: FlutterAppDelegate {
             if installed {
                 self?.settingsMenuItem.target = self
                 self?.settingsMenuItem.action = #selector(AppDelegate.showSettings)
+                self?.installKeepWindows(labels["keepWindows"])
             }
             result(installed)
         }
@@ -64,6 +71,28 @@ class AppDelegate: FlutterAppDelegate {
         item.menu = menu
         statusItem = item
         return true
+    }
+
+    private func installKeepWindows(_ title: String?) {
+        guard let title, let menu = settingsMenuItem.menu,
+              let index = menu.items.firstIndex(where: { $0.action == #selector(NSApplication.terminate(_:)) }),
+              !menu.items.contains(where: { $0.keyEquivalent == "q" && $0.isAlternate }) else { return }
+        let item = NSMenuItem(title: title, action: #selector(quitKeepingWindows), keyEquivalent: "q")
+        item.target = self
+        item.keyEquivalentModifierMask = [.command, .option]
+        item.isAlternate = true
+        menu.insertItem(item, at: index + 1)
+        if UserDefaults.standard.bool(forKey: restoreSettingsKey) {
+            UserDefaults.standard.removeObject(forKey: restoreSettingsKey)
+            DispatchQueue.main.async { [weak self] in self?.showSettings() }
+        }
+    }
+
+    @objc private func quitKeepingWindows() {
+        // Only the existence of the settings window survives. Never restore sessions or editors.
+        let reopen = NSApp.windows.contains { $0.identifier == Self.settingsWindowID && $0.isVisible }
+        UserDefaults.standard.set(reopen, forKey: restoreSettingsKey)
+        NSApp.terminate(nil)
     }
 
     @objc private func showMainWindow() {

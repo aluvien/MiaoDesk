@@ -103,6 +103,22 @@ void main() {
     }
   });
 
+  test('single device refresh preserves the other device preview', () async {
+    const otherKey = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const otherId = '234567';
+    final other = {'id': otherId, 'device_key': otherKey, 'online': true,
+      'wallpaper': base64Encode(b)};
+    final list = cache();
+    await list.sync([fresh, other]);
+    await list.sync([{...offline, 'wallpaper': null}],
+        offlinePreviews: true, targetOnly: true);
+    expect(list.wallpaperFor(id, key), isNull);
+    expect(list.wallpaperFor(otherId, otherKey), b);
+    final restored = cache();
+    await restored.sync([other]);
+    expect(restored.wallpaperFor(otherId, otherKey), b);
+  });
+
   test(
       'removal, explicit clear and sign out discard images, including pending writes',
       () async {

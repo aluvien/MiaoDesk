@@ -2,6 +2,8 @@
 #import <AppKit/AppKit.h>
 #import <ImageIO/ImageIO.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#import <IOKit/hid/IOHIDManager.h>
+#import <IOKit/hid/IOHIDUsageTables.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
 
@@ -747,6 +749,178 @@ CGEventRef MyEventTapCallback(CGEventTapProxy proxy, CGEventType type, CGEventRe
         return NULL;
     }
     return event;
+}
+
+// Quartz keyboard events (including events posted at kCGHIDEventTap) have no
+// authenticated hardware provenance. Only accept input from a hardware driver.
+static bool PhysicalKeyboard(IOHIDDeviceRef device) {
+    if (!device || !IOHIDDeviceConformsTo(device, kHIDPage_GenericDesktop, kHIDUsage_GD_Keyboard)) {
+        return false;
+    }
+    io_service_t service = IOHIDDeviceGetService(device);
+    if (!service || IOObjectRetain(service) != KERN_SUCCESS) return false;
+    bool hardware = false;
+    while (service) {
+        if (IOObjectConformsTo(service, "IOHIDUserDevice")) break;
+        if (IOObjectConformsTo(service, "IOUSBHostInterface") ||
+            IOObjectConformsTo(service, "AppleHIDTransportDevice") ||
+            IOObjectConformsTo(service, "AppleHIDTransportInterface")) {
+            hardware = true;
+            break;
+        }
+        io_registry_entry_t parent = IO_OBJECT_NULL;
+        IORegistryEntryGetParentEntry(service, kIOServicePlane, &parent);
+        IOObjectRelease(service);
+        service = parent;
+    }
+    if (service) IOObjectRelease(service);
+    return hardware;
+}
+
+static bool CanListenForPrivacyShortcut() {
+    if (@available(macOS 10.15, *)) {
+        return IOHIDCheckAccess(kIOHIDRequestTypeListenEvent) == kIOHIDAccessTypeGranted;
+    }
+    return false;
+}
+
+static IOHIDManagerRef KeyboardManager() {
+    if (!CanListenForPrivacyShortcut()) return nullptr;
+    IOHIDManagerRef manager = IOHIDManagerCreate(kCFAllocatorDefault, kIOHIDManagerOptionNone);
+    if (!manager) return nullptr;
+    NSDictionary *keyboard = @{
+        @kIOHIDDeviceUsagePageKey: @(kHIDPage_GenericDesktop),
+        @kIOHIDDeviceUsageKey: @(kHIDUsage_GD_Keyboard)
+    };
+    IOHIDManagerSetDeviceMatching(manager, (CFDictionaryRef)keyboard);
+    return manager;
+}
+
+static bool HasPhysicalKeyboard(IOHIDManagerRef manager) {
+    CFSetRef devices = IOHIDManagerCopyDevices(manager);
+    if (!devices) return false;
+    bool available = false;
+    for (id device in (NSSet *)devices) {
+        if (PhysicalKeyboard((IOHIDDeviceRef)device)) {
+            available = true;
+            break;
+        }
+    }
+    CFRelease(devices);
+    return available;
+}
+
+extern "C" bool MiaoPrivacyShortcutAvailable() {
+    @autoreleasepool {
+        IOHIDManagerRef manager = KeyboardManager();
+        if (!manager) return false;
+        const bool available = HasPhysicalKeyboard(manager);
+        CFRelease(manager);
+        return available;
+    }
+}
+
+// Accessed only on the main run loop. The manager receives only the configured
+// trigger and the modifier keys needed to reject a different combination.
+static IOHIDManagerRef privacyKeyboard;
+static uint32_t privacyKey;
+static uint8_t privacyModifiers;
+static std::map<IOHIDDeviceRef, uint8_t> heldModifiers;
+static bool privacyShortcutPressed;
+
+static void PrivacyKeyboardRemoved(void *, IOReturn, void *, IOHIDDeviceRef device) {
+    heldModifiers.erase(device);
+}
+
+static void PrivacyKeyboardValue(void *, IOReturn result, void *, IOHIDValueRef value) {
+    if (result != kIOReturnSuccess || !value || !privacyKeyboard) return;
+    IOHIDElementRef element = IOHIDValueGetElement(value);
+    if (!element || IOHIDElementGetUsagePage(element) != kHIDPage_KeyboardOrKeypad) return;
+    const uint32_t usage = IOHIDElementGetUsage(element);
+    const bool modifier = usage >= kHIDUsage_KeyboardLeftControl && usage <= kHIDUsage_KeyboardRightGUI;
+    if (!modifier && usage != privacyKey &&
+        !(privacyKey == kHIDUsage_KeyboardReturnOrEnter && usage == kHIDUsage_KeypadEnter)) return;
+    IOHIDDeviceRef device = IOHIDElementGetDevice(element);
+    if (!PhysicalKeyboard(device)) return;
+    const CFIndex pressed = IOHIDValueGetIntegerValue(value);
+    if (pressed != 0 && pressed != 1) return;
+    if (modifier) {
+        const uint8_t bit = 1u << (usage - kHIDUsage_KeyboardLeftControl);
+        if (pressed) heldModifiers[device] |= bit;
+        else heldModifiers[device] &= ~bit;
+        return;
+    }
+    if (!pressed || !CanListenForPrivacyShortcut()) return;
+    const uint8_t held = heldModifiers[device];
+    if (((held | (held >> 4)) & 0x0f) != privacyModifiers) return;
+    for (const auto &other : heldModifiers) {
+        if (other.first != device && other.second) return;
+    }
+    privacyShortcutPressed = true;
+}
+
+static void StopPrivacyKeyboard() {
+    if (privacyKeyboard) {
+        IOHIDManagerUnscheduleFromRunLoop(privacyKeyboard, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+        IOHIDManagerClose(privacyKeyboard, kIOHIDOptionsTypeNone);
+        CFRelease(privacyKeyboard);
+        privacyKeyboard = nullptr;
+    }
+    heldModifiers.clear();
+    privacyShortcutPressed = false;
+    privacyKey = 0;
+    privacyModifiers = 0;
+}
+
+static void StartPrivacyKeyboard(uint32_t usage, uint8_t modifiers) {
+    IOHIDManagerRef manager = KeyboardManager();
+    if (!manager) return;
+    if (!HasPhysicalKeyboard(manager)) {
+        CFRelease(manager);
+        return;
+    }
+    NSMutableArray *matching = [NSMutableArray array];
+    void (^addKey)(uint32_t) = ^(uint32_t key) {
+        [matching addObject:@{
+            @kIOHIDElementUsagePageKey: @(kHIDPage_KeyboardOrKeypad),
+            @kIOHIDElementUsageKey: @(key)
+        }];
+    };
+    addKey(usage);
+    if (usage == kHIDUsage_KeyboardReturnOrEnter) addKey(kHIDUsage_KeypadEnter);
+    for (uint32_t key = kHIDUsage_KeyboardLeftControl; key <= kHIDUsage_KeyboardRightGUI; ++key) {
+        addKey(key);
+    }
+    IOHIDManagerSetInputValueMatchingMultiple(manager, (CFArrayRef)matching);
+    IOHIDManagerRegisterInputValueCallback(manager, PrivacyKeyboardValue, nullptr);
+    IOHIDManagerRegisterDeviceRemovalCallback(manager, PrivacyKeyboardRemoved, nullptr);
+    if (!CanListenForPrivacyShortcut() ||
+        IOHIDManagerOpen(manager, kIOHIDOptionsTypeNone) != kIOReturnSuccess) {
+        CFRelease(manager);
+        return;
+    }
+    privacyKeyboard = manager;
+    privacyKey = usage;
+    privacyModifiers = modifiers;
+    IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), kCFRunLoopCommonModes);
+}
+
+extern "C" bool MiaoPrivacyShortcutPoll(uint32_t usage, uint8_t modifiers) {
+    __block bool pressed = false;
+    void (^update)(void) = ^{
+        @autoreleasepool {
+            if (usage != privacyKey || modifiers != privacyModifiers ||
+                (privacyKeyboard && !CanListenForPrivacyShortcut())) {
+                StopPrivacyKeyboard();
+                if (usage && modifiers) StartPrivacyKeyboard(usage, modifiers);
+            }
+            pressed = privacyShortcutPressed;
+            privacyShortcutPressed = false;
+        }
+    };
+    if (NSThread.isMainThread) update();
+    else dispatch_sync(dispatch_get_main_queue(), update);
+    return pressed;
 }
 
 // Helper function to set up EventTap on the main thread

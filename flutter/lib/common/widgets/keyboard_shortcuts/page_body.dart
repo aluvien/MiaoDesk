@@ -82,6 +82,23 @@ class KeyboardShortcutsPageBody extends StatefulWidget {
 /// Public state so platform shells can call [resetToDefaultsWithConfirm] from
 /// their AppBar action.
 class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
+  bool _canExitPrivacy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.macSettings && isMacOS) _checkPrivacyShortcut();
+  }
+
+  Future<void> _checkPrivacyShortcut() async {
+    try {
+      final available = await kMacOSPermChannel.invokeMethod<bool>('privacyShortcutAvailable');
+      if (mounted && available == true) setState(() => _canExitPrivacy = true);
+    } catch (e) {
+      debugPrint('Cannot check privacy shortcut availability: ${e.runtimeType}');
+    }
+  }
+
   // ----- Persistence helpers -----
 
   Map<String, dynamic> _readJson() {
@@ -99,7 +116,19 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
 
   Future<void> _writeJson(Map<String, dynamic> json) async {
     if (widget.macSettings && !await ShortcutModel.updateMacBossKey(json)) {
-      if (mounted) showToast(translate('Operation failed'));
+      if (mounted) {
+        final zh = Localizations.localeOf(context).languageCode == 'zh';
+        await showMiaoDesktopDialog<void>(context,
+            builder: (dialog) => MiaoDesktopDialog(
+              title: zh ? '老板键设置失败' : 'Could not set the hide shortcut',
+              content: Text(zh ? '请检查组合键是否已被占用。原有快捷键已保留。'
+                  : 'Check whether the key combination is in use. Your shortcuts were kept.'),
+              actions: [
+                MiaoDesktopDialogButton(label: translate('OK'), primary: true,
+                    autofocus: true, onPressed: () => Navigator.pop(dialog)),
+              ],
+            ));
+      }
       return;
     }
     await bind.mainSetLocalOption(
@@ -175,8 +204,12 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
 
   String _labelFor(String actionId) {
     if (widget.workspace) {
+      if (widget.macSettings && actionId == macLocalShortcutPrefix) {
+        return translate('Add local shortcut');
+      }
       if (actionId.startsWith(macLocalShortcutPrefix)) return translate('Local-only shortcuts');
       if (actionId == macBossShortcut) return translate('Hide or show all client windows');
+      if (actionId == macExitPrivacyShortcut) return translate('Disable privacy mode while being controlled');
       if (actionId == macPrivacyShortcut) return translate('Turn the privacy screen on or off');
       for (final action in _WorkspaceShortcuts._functions.entries) {
         if (action.value == actionId) return translate(action.key);
@@ -224,6 +257,7 @@ class KeyboardShortcutsPageBodyState extends State<KeyboardShortcutsPageBody> {
     final result = await showRecordingDialog(
       context: context,
       workspace: widget.workspace,
+      macSettings: widget.macSettings,
       actionId: entry.id,
       actionLabel: widget.workspace
           ? _labelFor(entry.id)

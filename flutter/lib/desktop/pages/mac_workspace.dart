@@ -91,6 +91,7 @@ Future<void> _installMacStatusMenu() async {
         'security': zh ? '安全设置…' : 'Security settings…',
       'help': translate('Help and feedback'),
       'quit': translate('Quit'),
+      'keepWindows': zh ? '退出并保留窗口' : 'Quit and Keep Windows',
     });
     if (installed == true) {
       DesktopHomePage.hasStatusMenu = true;
@@ -126,6 +127,9 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
   SavedDeviceRef? _selectedDevice;
   bool _showAddDevice = true;
   String? _updateLabel;
+  final _updateIndicator = GlobalKey<MiaoUpdateIndicatorState>();
+  void _applyUpdate(MiaoRelease? release) =>
+      _updateIndicator.currentState?.applyCheck(release);
   bool _locked = false;
   final target = TextEditingController();
   final _panel = GlobalKey();
@@ -185,20 +189,27 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     setState(() => _selectedDevice = ref);
   }
 
+  bool _sidebarDeviceSelected(SavedAccountPeer peer) =>
+      page == HomeDestination.devices &&
+      _selectedDevice?.id == peer.id && _selectedDevice?.deviceKey == peer.deviceKey &&
+      _selectedDevice?.current != null;
+
   Widget _deviceSidebar(bool tight) => ListenableBuilder(
         listenable: miaoAccount,
         builder: (_, __) => Column(children: [
           for (final peer in _savedDevices().where((p) => !isMobileAccountPeer(p)))
             if (isMacOS)
-              Material(
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 1),
+                child: Material(
                 key: ValueKey('device-sidebar-${peer.deviceKey ?? peer.id}'),
-                color: page == HomeDestination.devices &&
-                    _selectedDevice?.id == peer.id && _selectedDevice?.deviceKey == peer.deviceKey &&
-                    _selectedDevice?.current != null
+                color: _sidebarDeviceSelected(peer)
                     ? const Color(0xffdfdfdf) : Colors.transparent,
                 borderRadius: BorderRadius.circular(5),
                 child: InkWell(
                   borderRadius: BorderRadius.circular(5),
+                  hoverColor: !isMacOS ? null : _sidebarDeviceSelected(peer)
+                      ? Colors.transparent : const Color(0x0c000000),
                   onTap: () => _selectDevice(peer),
                   child: Padding(
                     padding: EdgeInsets.only(left: tight ? 20 : 35, right: 8),
@@ -210,14 +221,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                         Expanded(child: Tooltip(
                           message: devicePresence(context, peer.id, peer.online, deviceKey: peer.deviceKey),
                           child: Text(_name(peer), maxLines: 1, overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(fontSize: 14)))),
+                              style: TextStyle(fontSize: 14, color: peer.online
+                                  ? const Color(0xff1b1b1b) : const Color(0xff5d5d5d))))),
                         if (peer.routeConflict)
                           const Icon(Icons.warning_amber_rounded, color: Colors.deepOrange, size: 15),
                       ]),
                     ),
                   ),
                 ),
-              )
+              ))
             else
             ListTile(
               dense: true, visualDensity: VisualDensity.compact,
@@ -306,7 +318,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           left: !isMacOS && page == HomeDestination.devices
                               ? deviceGutter
                               : narrow ? 18 : 32,
-                          right: 8),
+                          right: isMacOS ? 7.5 : 8),
                       child: Row(children: [
                         Expanded(child: ListenableBuilder(
                           listenable: miaoAccount,
@@ -343,9 +355,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           },
                         )),
                         MiaoUpdateIndicator(
+                            key: isMacOS ? _updateIndicator : null,
                             onAvailable: isMacOS ? (label) => _updateLabel = label : null,
                             enabled: () => mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)),
-                        _tools(),
+                        if (isMacOS)
+                          TooltipVisibility(visible: false, child: _tools())
+                        else
+                          _tools(),
                         if (isWindows && !kUseCompatibleUiMode) ...[
                           const SizedBox(width: 12),
                           ActionIcon(message: 'Minimize', icon: IconFont.min,
@@ -426,28 +442,34 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                       style: const TextStyle(fontSize: 13.5,
                           fontWeight: FontWeight.w500)),
                 ),
-                Icon(
-                    expanded
-                        ? Icons.keyboard_arrow_up
-                        : Icons.keyboard_arrow_down,
-                    size: 16),
-                const SizedBox(width: 6)
+                if (isMacOS)
+                  RotatedBox(quarterTurns: expanded ? 0 : 2,
+                      child: const MacWorkspaceIcon(MacWorkspaceGlyph.sectionChevron, size: 20))
+                else
+                  Icon(expanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down, size: 16),
+                SizedBox(width: isMacOS ? 4 : 6)
               ])));
 
-  Widget _item(HomeDestination name, bool tight) => Container(
+  Widget _item(HomeDestination name, bool tight) {
+    final selected = page == name &&
+        (name != HomeDestination.devices || _selectedDevice?.current == null);
+    return Container(
       margin: const EdgeInsets.symmetric(vertical: 1),
       child: Material(
-          color: page == name &&
-                  (name != HomeDestination.devices || _selectedDevice?.current == null)
-              ? const Color(0xffdfdfdf) : Colors.transparent,
+          color: selected ? const Color(0xffdfdfdf) : Colors.transparent,
           borderRadius: BorderRadius.circular(5),
           child: InkWell(
+              borderRadius: isMacOS ? BorderRadius.circular(5) : null,
+              hoverColor: !isMacOS ? null
+                  : selected ? Colors.transparent : const Color(0x0c000000),
               onTap: () => _go(name),
               child: ConstrainedBox(
                 constraints: const BoxConstraints(minHeight: 34),
                 child: Row(children: [
                 SizedBox(width: tight ? 20 : 35),
-                if (name == HomeDestination.devices)
+                if (isMacOS && name == HomeDestination.devices)
+                  const MacWorkspaceIcon(MacWorkspaceGlyph.allDevices, size: 20, color: macBlue)
+                else if (name == HomeDestination.devices)
                   SizedBox.square(
                       dimension: 20,
                       child: GridView.count(
@@ -465,6 +487,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                           ? macBlue
                                           : const Color(0xff83adf2)))
                           ]))
+                else if (isMacOS && name == HomeDestination.favorites)
+                  const MacWorkspaceIcon(MacWorkspaceGlyph.favorite, size: 20, color: macBlue)
                 else if (name == HomeDestination.favorites)
                   const Stack(alignment: Alignment.center, children: [
                     Icon(Icons.bookmark_rounded, color: macBlue, size: 20),
@@ -483,6 +507,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 ),
                 const SizedBox(width: 8),
               ])))));
+  }
 
   void _lockOrConfigure() {
     workspaceSensitiveAction(() {
@@ -492,6 +517,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
         return;
       }
       _revealTimer?.cancel();
+      closeMiaoProfileMenu();
       setState(() {
         reveal = false;
         _locked = true;
@@ -653,49 +679,72 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     return Row(children: [
       const SizedBox(width: 4),
       Tooltip(message: presence, child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
         decoration: BoxDecoration(borderRadius: BorderRadius.circular(12),
             color: online ? const Color(0xffdff6e8) : const Color(0xffe6e6e6)),
         child: Text(peer.routeConflict ? (zh ? '冲突' : 'Conflict') :
             translate(online ? 'Online' : 'Offline'), maxLines: 1,
             style: TextStyle(fontSize: 11, color: online ? const Color(0xff168657) : Colors.black54)),
       )),
-      const SizedBox(width: 9),
+      const SizedBox(width: 11),
       Flexible(child: InkWell(onTap: () => _deviceInformation(ref, peer: peer),
         child: Tooltip(message: translate('Details'), child: Text(_name(peer),
-            maxLines: 1, overflow: TextOverflow.ellipsis, style: style)))),
+            maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: online ? style : style.copyWith(color: const Color(0xff656565)))))),
       RemoveSavedDevice(peer.id, deviceKey: ref.deviceKey, closeDetails: false,
-        menu: (label, remove) => PopupMenuButton<String>(
-          key: const ValueKey('device-actions'), tooltip: translate('More'),
-          shape: shape, elevation: 8, position: PopupMenuPosition.under,
-          menuPadding: const EdgeInsets.symmetric(vertical: 5),
-          offset: const Offset(0, 2),
-          constraints: const BoxConstraints(minWidth: 140, maxWidth: 206),
-          onSelected: (action) async {
-            if (generation != miaoAccount.generation || ref.current == null || !mounted) return;
+        menu: (label, remove) => Builder(builder: (anchor) {
+          Future<void> open() async {
+            final refresh = zh ? '刷新' : translate('Refresh');
+            final rename = zh ? '重命名' : 'Rename';
+            final idle = !miaoAccount.busy;
+            final canRename = ref.hasKey && idle;
+            var action = await _nativeMenu(anchor, 2, [
+              _menuEntry('refresh', refresh, enabled: ref.hasKey && idle),
+              _menuEntry('rename', rename, enabled: canRename),
+              _menuEntry('delete', label, enabled: remove != null),
+            ]);
+            if (!anchor.mounted || !mounted || _locked || generation != miaoAccount.generation) return;
+            if (action == null) {
+              final box = anchor.findRenderObject() as RenderBox;
+              final overlay = Overlay.of(anchor).context.findRenderObject() as RenderBox;
+              final point = box.localToGlobal(box.size.bottomCenter(Offset.zero), ancestor: overlay);
+              action = await showMenu<String>(
+                context: anchor, shape: shape, elevation: 8,
+                position: RelativeRect.fromRect(
+                    Rect.fromLTWH(point.dx - 70, point.dy + 2, 140, 0), Offset.zero & overlay.size),
+                menuPadding: const EdgeInsets.symmetric(vertical: 5),
+                constraints: const BoxConstraints(minWidth: 140, maxWidth: 206),
+                items: [
+                  item('refresh', Icons.refresh, refresh, enabled: ref.hasKey && idle),
+                  item('rename', Icons.edit_outlined, rename, enabled: canRename),
+                  item('delete', Icons.delete_outline, label, enabled: remove != null),
+                ],
+              );
+            }
+            if (!mounted || !anchor.mounted || _locked || generation != miaoAccount.generation ||
+                ref.current == null || miaoAccount.busy) return;
             switch (action) {
               case 'refresh':
-                await miaoAccount.sync(gFFI.userModel.userName.value);
-                if (!mounted || generation != miaoAccount.generation) return;
-                if (miaoAccount.failed || ref.current == null) {
-                  showToast(translate(miaoAccount.failed ? 'Operation failed' : 'Device not found'));
-                } else {
-                  showToast(zh ? '设备状态已刷新' : 'Device refreshed');
-                }
+                final key = ref.deviceKey;
+                if (key == null) return;
+                final result = await miaoAccount.refreshDevice(gFFI.userModel.userName.value, key);
+                if (!mounted || _locked || generation != miaoAccount.generation) return;
+                showToast(switch (result) {
+                  DeviceRefreshResult.failed => translate('Operation failed'),
+                  DeviceRefreshResult.missing => translate('Device not found'),
+                  DeviceRefreshResult.full => zh ? '设备列表已刷新' : 'Device list refreshed',
+                  DeviceRefreshResult.device => zh ? '设备状态已刷新' : 'Device refreshed',
+                });
               case 'rename':
                 await showMacDeviceRename(context, ref);
               case 'delete':
                 remove?.call();
             }
-          },
-          itemBuilder: (_) => [
-            item('refresh', Icons.refresh, zh ? '刷新' : translate('Refresh'), enabled: !miaoAccount.busy),
-            item('rename', Icons.edit_outlined, zh ? '重命名' : 'Rename',
-                enabled: ref.hasKey && !miaoAccount.busy),
-            item('delete', Icons.delete_outline, label, enabled: remove != null),
-          ],
-          child: const SizedBox.square(dimension: 26, child: Icon(Icons.more_vert, size: 17, color: Colors.black54)),
-        )),
+          }
+          return _popupTrigger('More', open,
+              const MacWorkspaceIcon(MacWorkspaceGlyph.dots, size: 26, color: Color(0xff1b1b1b)),
+              key: const ValueKey('device-actions'), size: 26);
+        })),
     ]);
   }
 
@@ -719,8 +768,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text(compact ? (zh ? '添加设备' : 'Add device') : (zh ? '添加你的其他设备' : 'Add your other devices'),
             style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w600, height: 1.45)),
-        const SizedBox(height: 4),
-        DefaultTextStyle(style: const TextStyle(fontSize: 12, height: 1.5, color: Color(0xff56565a)),
+        const SizedBox(height: 3),
+        DefaultTextStyle(style: const TextStyle(fontSize: 12, height: 1.5, color: Color(0xff656565)),
           child: Text.rich(TextSpan(children: [
             if (!compact) TextSpan(text: zh ? '在另一台设备打开 ' : 'On another device, visit '),
             WidgetSpan(alignment: PlaceholderAlignment.middle, child: InkWell(
@@ -733,10 +782,43 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                 : ' to download MiaoDesk. Sign in with the same account to access its desktop and transfer files.'),
           ]))),
       ])),
-      SizedBox(width: 22, height: titleHeight, child: IconButton(
+      SizedBox(width: 22, height: titleHeight, child: TooltipVisibility(
+          visible: false, child: IconButton(
           padding: EdgeInsets.zero, iconSize: 16, color: Colors.black54, tooltip: translate('Close'),
-          onPressed: () => setState(() => _showAddDevice = false), icon: const Icon(Icons.close))),
+          splashRadius: 11, hoverColor: Colors.transparent,
+          onPressed: () => setState(() => _showAddDevice = false),
+          icon: const MacWorkspaceIcon(MacWorkspaceGlyph.close, size: 16, color: Color(0xff656565))))),
     ]), padding: const EdgeInsets.fromLTRB(14, 11, 13, 11));
+  }
+
+  // AppKit tracks the pointer while a popover or menu is open, so Flutter
+  // may never receive an exit event for the button that presented it.
+  Widget _popupTrigger(String label, VoidCallback? open, Widget icon,
+      {Key? key, double size = 32}) {
+    if (!isMacOS) {
+      return IconButton(
+          padding: EdgeInsets.zero, splashRadius: 15, tooltip: translate(label),
+          hoverColor: const Color(0x15000000), onPressed: open, icon: icon);
+    }
+    var hover = false;
+    return TooltipVisibility(visible: false, child: Tooltip(
+      message: translate(label),
+      child: StatefulBuilder(builder: (_, refresh) {
+        void highlight(bool value) {
+          if (hover != value) refresh(() => hover = value);
+        }
+        return InkResponse(
+            key: key, onTap: open, radius: size == 32 ? 18 : 14,
+            onHover: highlight, onTapDown: (_) => highlight(false),
+            hoverColor: Colors.transparent, highlightColor: Colors.transparent,
+            splashFactory: NoSplash.splashFactory,
+            child: Container(
+                width: size, height: size, alignment: Alignment.center,
+                decoration: BoxDecoration(shape: BoxShape.circle, boxShadow: [
+                  if (hover) BoxShadow(color: const Color(0x10000000), spreadRadius: size == 32 ? 2 : 1),
+                ]),
+                child: icon));
+      })));
   }
 
   Widget _tools() => Container(
@@ -744,8 +826,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       height: 37,
       decoration: BoxDecoration(
           border: Border.all(
-              width: isMacOS ? .75 : 1,
-              color: isMacOS ? const Color(0xffdadadd) : const Color(0xffededed)),
+              width: isMacOS ? .5 : 1,
+              color: isMacOS ? const Color(0xffe8e8ea) : const Color(0xffededed)),
           borderRadius: BorderRadius.circular(23),
           gradient: const LinearGradient(
               begin: Alignment.topCenter,
@@ -754,7 +836,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       child: Material(
           type: MaterialType.transparency,
           child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 2.5),
+              padding: EdgeInsets.symmetric(horizontal: isMacOS ? 2 : 2.5),
               child: Row(mainAxisSize: MainAxisSize.min, children: [
                 ListenableBuilder(
                     listenable: _inbox,
@@ -765,19 +847,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                             'Message center', () => DesktopMessageCenter.open(context, _inbox),
                             size: 20, artwork: isMacOS
                                 ? const MacWorkspaceIcon(MacWorkspaceGlyph.bell,
-                                    size: 20, color: Color(0xff8c8c8e))
+                                    size: 20, color: Color(0xff656565))
                                 : null))),
                 SizedBox(width: isMacOS ? 12 : 6),
                 Obx(() {
                   final signedIn = gFFI.userModel.isLogin;
                   return SizedBox.square(
                       dimension: 32,
-                      child: Builder(builder: (anchor) => IconButton(
-                          padding: EdgeInsets.zero,
-                          splashRadius: 15,
-                          tooltip: translate('Account'),
-                          hoverColor: const Color(0x15000000),
-                          onPressed: bind.isDisableAccount()
+                      child: Builder(builder: (anchor) => _popupTrigger('Account',
+                          bind.isDisableAccount()
                               ? null
                               : () => workspaceSensitiveAction(() {
                                     if (!mounted) return;
@@ -790,7 +868,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                       _popover(2);
                                     }
                                   }),
-                          icon: Stack(clipBehavior: Clip.none, children: [
+                          Stack(clipBehavior: Clip.none, children: [
                             const MemberAvatar(size: 20, fallback: Icon(Icons.account_circle_outlined,
                                 size: 20, color: Color(0xff656565))),
                             if (signedIn)
@@ -807,11 +885,12 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                           ]))));
                 }),
                 SizedBox(width: isMacOS ? 12 : 6),
-                macTool(Icons.menu_rounded, 'More', () => _popover(3),
-                    size: 20, artwork: isMacOS
-                        ? const MacWorkspaceIcon(MacWorkspaceGlyph.menu,
-                            size: 20, color: Color(0xff8c8c8e))
-                        : null),
+                if (isMacOS)
+                  Builder(builder: (anchor) => _popupTrigger('More',
+                      () => _showMore(anchor), const MacWorkspaceIcon(MacWorkspaceGlyph.menu,
+                          size: 20, color: Color(0xff656565))))
+                else
+                  macTool(Icons.menu_rounded, 'More', () => _popover(3), size: 20),
               ]))));
 
   Widget _avatar(double radius) => CircleAvatar(
@@ -819,6 +898,64 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
       backgroundColor: const Color(0xff226ce1),
       child:
           Icon(Icons.person_rounded, size: radius * 1.65, color: Colors.white));
+
+  // A native cancellation returns an empty string. Only a missing host uses Flutter.
+  Future<String?> _nativeMenu(BuildContext anchor, double offset,
+      List<Map<String, Object>> items, {double horizontalOffset = 0}) async {
+    final box = anchor.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final point = box.localToGlobal(box.size.bottomCenter(Offset.zero));
+    try {
+      return await const MethodChannel('me.aluvien.miaodesk/workspace-menus')
+          .invokeMethod<String>('show', {'x': point.dx + horizontalOffset, 'y': point.dy + offset, 'items': items});
+    } on MissingPluginException {
+      return null;
+    } on PlatformException catch (error) {
+      debugPrint('Native workspace menu unavailable: ${error.code}');
+      return null;
+    }
+  }
+
+  Map<String, Object> _menuEntry(String id, String title,
+      {bool enabled = true, String? subtitle}) =>
+      {'id': id, 'title': title, 'enabled': enabled, if (subtitle != null) 'subtitle': subtitle};
+
+  Future<void> _showMore(BuildContext anchor) async {
+    final zh = translate('Login') == '登录';
+    final generation = miaoAccount.generation;
+    // Align the trailing edge of the 140-point menu with the 240-point account
+    // popover. The two toolbar buttons are 44 points apart.
+    final action = await _nativeMenu(anchor, 9, [
+      if (settings && MacSettingsWindow.installed && !isUnlockPinDisabled())
+        _menuEntry('lock', bind.mainGetUnlockPin().isNotEmpty
+            ? (zh ? '锁定主界面' : 'Lock main window')
+            : (zh ? '设置安全锁' : 'Set up PIN')),
+      if (settings) _menuEntry('settings', translate('Settings')),
+      _menuEntry('help', translate('Help and feedback')),
+      _menuEntry('about', translate('About')),
+      {'id': 'separator'},
+      _menuEntry('update', translate('Check for updates'),
+          subtitle: _updateLabel != null && mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate)
+              ? _updateLabel : null),
+    ], horizontalOffset: 120 - 70 - 44);
+    if (!mounted || _locked) return;
+    // About is independent of the account restored while the menu is open.
+    if (action != 'about' && (!anchor.mounted || generation != miaoAccount.generation)) return;
+    switch (action) {
+      case null:
+        _popover(3);
+      case 'lock':
+        if (settings && MacSettingsWindow.installed && !isUnlockPinDisabled()) _lockOrConfigure();
+      case 'settings':
+        if (settings) MacSettingsWindow.openDefault();
+      case 'help':
+        openMiaoDeskFeedback(context);
+      case 'about':
+        showMiaoDeskAbout(context, onUpdateChecked: isMacOS ? _applyUpdate : null);
+      case 'update':
+        checkMiaoDeskUpdate(context, onChecked: isMacOS ? _applyUpdate : null);
+    }
+  }
 
   void _popover(int index) {
     final anchor = _panel.currentContext!.findRenderObject() as RenderBox;
@@ -924,11 +1061,11 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                                 action(
                                     'About',
                                     Icons.info_outline,
-                                    () => showMiaoDeskAbout(context)),
+                                    () => showMiaoDeskAbout(context, onUpdateChecked: isMacOS ? _applyUpdate : null)),
                                 const Divider(height: 9),
                                 action('Check for updates',
                                     Icons.arrow_circle_up_outlined, () {
-                                  checkMiaoDeskUpdate(context);
+                                  checkMiaoDeskUpdate(context, onChecked: isMacOS ? _applyUpdate : null);
                                 }),
                                 if (isMacOS && _updateLabel != null &&
                                     mainGetLocalBoolOptionSync(kOptionEnableCheckUpdate))
@@ -1072,11 +1209,14 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             {required bool first}) =>
         Row(children: [
           Expanded(flex: 3, child: InkWell(
+            hoverColor: isMacOS ? Colors.transparent : null,
             onTap: tap,
             child: SizedBox(
-                height: 45,
-                child: Row(children: [
-                  const SizedBox(width: 4),
+                height: isMacOS && !first ? 48 : 45,
+                child: Padding(
+                    padding: EdgeInsets.only(bottom: isMacOS && first ? 2 : 0),
+                    child: Row(children: [
+                  SizedBox(width: isMacOS ? 5 : 4),
                   if (isMacOS)
                     RotatedBox(quarterTurns: expanded ? 1 : 0,
                       child: const MacWorkspaceIcon(MacWorkspaceGlyph.chevron, size: 18))
@@ -1094,7 +1234,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   Text(' $count',
                       style:
                           const TextStyle(color: Colors.black54, fontSize: 14)),
-                ])))),
+                ]))))),
           if (first) Expanded(flex: 2, child: refresh),
         ]);
     return [
@@ -1138,23 +1278,60 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
             builder: (_, __) {
               final current = ref.current;
               final mayShow = generation == miaoAccount.generation;
+              final information = DeviceInformation(
+                device: ref,
+                desktopPresentation: isMacOS,
+                sessionName: ref.local && mayShow ? _systemName() : null,
+                sessionPlatform: ref.local && mayShow ? (isWindows ? 'Windows' : 'macOS') : null,
+              );
+              if (isMacOS) {
+                return Dialog(
+                  backgroundColor: Colors.white, surfaceTintColor: Colors.transparent,
+                  insetPadding: const EdgeInsets.all(16), elevation: 20,
+                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16),
+                      side: const BorderSide(color: Color(0x30000000), width: .5)),
+                  child: Semantics(namesRoute: true, label: translate('Details'), child: SizedBox(
+                    width: 640, height: 460,
+                    child: Column(children: [
+                      Expanded(child: SingleChildScrollView(
+                          padding: const EdgeInsets.all(20), child: information)),
+                      const Divider(height: 1, thickness: .75, color: Color(0xffececec)),
+                      SizedBox(height: 60, child: Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 0, 20, 2),
+                        child: Row(children: [
+                          if (mayShow && current != null && peer != null && ref.hasKey)
+                            Expanded(child: Align(alignment: Alignment.centerLeft,
+                              child: RemoveSavedDevice(peer.id, deviceKey: ref.deviceKey,
+                              menu: (label, confirm) => TextButton(
+                                style: TextButton.styleFrom(foregroundColor: const Color(0xffce3535),
+                                    minimumSize: const Size(0, 24),
+                                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                                    padding: const EdgeInsets.all(3),
+                                    textStyle: const TextStyle(fontSize: 12.5)),
+                                onPressed: confirm, child: Text(label),
+                              ))))
+                          else
+                            const Spacer(),
+                          MiaoDesktopDialogButton(primary: true, autofocus: true,
+                              label: zh ? '完成' : translate('Done'),
+                              onPressed: () => Navigator.pop(dialog)),
+                        ]),
+                      )),
+                    ]),
+                  )),
+                );
+              }
               return MiaoDesktopDialog(
                 title: zh ? '设备资料' : 'Device information',
+                width: 392,
                 content: SizedBox(width: 420, child: ConstrainedBox(
                   constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(dialog).height * .58),
-                  child: SingleChildScrollView(
-                    child: DeviceInformation(
-                      device: ref,
-                      sessionName: ref.local && mayShow ? _systemName() : null,
-                      sessionPlatform: ref.local && mayShow ? (isWindows ? 'Windows' : 'macOS') : null,
-                    ),
-                  ),
+                  child: SingleChildScrollView(child: information),
                 )),
                 actions: [
                   if (current != null && peer != null)
                     RemoveSavedDevice(peer.id, deviceKey: ref.deviceKey),
-                  MiaoDesktopDialogButton(
-                    label: translate('Close'), onPressed: () => Navigator.pop(dialog)),
+                  MiaoDesktopDialogButton(label: translate('Close'), onPressed: () => Navigator.pop(dialog)),
                 ],
               );
             }));
@@ -1280,20 +1457,23 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   onTap: canUse ? () => _deviceTool(peer, ref, key) : null,
                   child: Center(child: Padding(padding: const EdgeInsets.symmetric(horizontal: 5),
                     child: FittedBox(fit: BoxFit.scaleDown, child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      macDeviceToolIcon(key, size: 17, color: color),
+                      macDeviceToolIcon(key, size: key == 'view_only' ? 17 : 18, color: color),
                       if (!compact) ...[
                         const SizedBox(width: 8),
-                        Text(_toolLabel(key, zh), style: TextStyle(fontSize: 14, color: color)),
+                        Text(_toolLabel(key, zh), style: TextStyle(fontSize: 15, color: color)),
                       ],
                     ]))),
                   ),
                 ))),
                 divider,
               ],
-              SizedBox(width: 50, height: 52, child: IconButton(
-                key: const ValueKey('device-tools'),
-                onPressed: tools, tooltip: zh ? '更多工具' : 'More tools',
-                icon: const MacWorkspaceIcon(MacWorkspaceGlyph.more))),
+              SizedBox(width: 51, height: 52, child: Semantics(
+                button: true, label: zh ? '更多工具' : 'More tools',
+                child: InkWell(
+                  key: const ValueKey('device-tools'),
+                  onTap: tools, hoverColor: const Color(0x08000000),
+                  child: const Center(child: MacWorkspaceIcon(MacWorkspaceGlyph.more, size: 17)),
+                ))),
             ]));
           }),
         ]),
@@ -1366,6 +1546,17 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     });
   }
 
+  Widget _rowTool(String label, Widget icon, VoidCallback onTap) => TooltipVisibility(
+      visible: false,
+      child: Tooltip(
+          message: label == 'Open device' && translate('Login') == '登录'
+              ? '打开设备' : translate(label),
+          child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(5),
+              hoverColor: Colors.transparent,
+              child: SizedBox.square(dimension: 32, child: Center(child: icon)))));
+
   Widget _device(Peer? peer, {bool favorite = false}) {
     final generation = miaoAccount.generation;
     final ref = SavedDeviceRef(peer?.id ?? trimID(gFFI.serverModel.serverId.text),
@@ -1377,10 +1568,7 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
     final thumb = preview ? miaoAccount.wallpaperFor(peer.id) : null;
     final session = preview && (isMacOS || isWindows)
         ? miaoAccount.sessionWallpaperFor(peer.id) : null;
-    return Padding(
-        key: ValueKey(peer == null ? 'own-device' : 'device-row-${ref.deviceKey ?? peer.id}'),
-        padding: const EdgeInsets.only(bottom: 8),
-        child: macPanel(SizedBox(
+    final row = SizedBox(
             height: 54,
             child: Row(children: [
               const SizedBox(width: 15),
@@ -1395,15 +1583,15 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
               else
                 AppleDeviceBadge(
                     platform: peer?.platform ?? (isWindows ? kPeerPlatformWindows : kPeerPlatformMacOS), size: 32),
-              const SizedBox(width: 7),
+              SizedBox(width: isMacOS ? 6 : 7),
               Expanded(
                   child: Row(children: [
                 Flexible(
                     child: Text(name,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                            fontSize: 14, fontWeight: FontWeight.w500))),
+                        style: TextStyle(fontSize: 14,
+                            fontWeight: isMacOS ? FontWeight.w400 : FontWeight.w500))),
                 if (peer == null)
                   Container(
                       padding: const EdgeInsets.symmetric(horizontal: 4),
@@ -1453,15 +1641,13 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                             ])),
               ] else ...[
                 if (isMacOS) ...[
-                  SizedBox.square(dimension: 32, child: IconButton(
-                    padding: EdgeInsets.zero, tooltip: translate('Details'),
-                    onPressed: () => _deviceInformation(ref, peer: peer),
-                    icon: const MacWorkspaceIcon(MacWorkspaceGlyph.info, size: 17, color: Color(0xff646464)))),
+                  _rowTool('Details',
+                      const MacWorkspaceIcon(MacWorkspaceGlyph.info, size: 17, color: Color(0xff646464)),
+                      () => _deviceInformation(ref, peer: peer)),
                   if (peer != null && !isMobileAccountPeer(peer))
-                    SizedBox.square(dimension: 32, child: IconButton(
-                      padding: EdgeInsets.zero, tooltip: translate('Open device'),
-                      onPressed: () => _selectDevice(peer),
-                      icon: const MacWorkspaceIcon(MacWorkspaceGlyph.deviceChevron, size: 12, color: Color(0xffa0a0a0))))
+                    _rowTool('Open device',
+                        const MacWorkspaceIcon(MacWorkspaceGlyph.deviceChevron, size: 12, color: Color(0xffa0a0a0)),
+                        () => _selectDevice(peer))
                   else
                     const SizedBox(width: 32),
                   const SizedBox(width: 7),
@@ -1474,7 +1660,21 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                   const SizedBox(width: 15),
                 ],
               ]
-            ]))));
+            ]));
+    return Padding(
+        key: ValueKey(peer == null ? 'own-device' : 'device-row-${ref.deviceKey ?? peer.id}'),
+        padding: const EdgeInsets.only(bottom: 8),
+        child: macPanel(isMacOS && !favorite
+            ? Material(
+                color: Colors.transparent,
+                child: InkWell(
+                    borderRadius: BorderRadius.circular(4),
+                    hoverColor: const Color(0x05000000),
+                    onTap: peer != null && !isMobileAccountPeer(peer)
+                        ? () => _selectDevice(peer)
+                        : () => _deviceInformation(ref, peer: peer),
+                    child: row))
+            : row));
   }
 
   List<String> storedFavorites = [];
@@ -1674,7 +1874,8 @@ class _MacWorkspaceState extends State<_MacWorkspace> with WidgetsBindingObserve
                     if (bind.mainGetBuildinOption(
                             key: kOptionHideStopService) !=
                         'Y') ...[
-                      macLabel('Allow remote assistance', size: 13),
+                      macLabel(isMacOS && translate('Login') == '登录'
+                          ? '允许远程协助' : 'Allow remote assistance', size: 13),
                       const SizedBox(width: 12),
                       Obx(() => desktopAssistanceSwitch(
                           !widget.host.svcStopped.value,

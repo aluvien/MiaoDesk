@@ -119,14 +119,20 @@ class IosAccountWallpapers {
 
   Future<void> sync(List<Map<String, dynamic>> devices,
           {bool offlinePreviews = false,
+          bool targetOnly = false,
           Future<void> Function(Set<String> invalidated, Set<String> revoked)? beforeSave}) =>
       _pending = _pending.then((_) async {
         final now = DateTime.now().millisecondsSinceEpoch;
         final old = _saved ?? await _restore(now);
-        final keep = <String, _Preview>{};
+        final keep = targetOnly ? Map<String, _Preview>.of(old) : <String, _Preview>{};
         final invalidated = <String>{};
         final revoked = <String>{};
-        _visible.clear();
+        if (targetOnly) {
+          final keys = devices.map((d) => d['device_key']).toSet();
+          _visible.removeWhere((key, _) => keys.contains(key.$2));
+        } else {
+          _visible.clear();
+        }
         for (final device in devices) {
           if (device['route_conflict'] == true) continue;
           final id = device['id'];
@@ -137,6 +143,7 @@ class IosAccountWallpapers {
               ? sha256.convert(utf8.encode('$key:$id')).toString()
               : null;
           final prior = old[slot];
+          if (targetOnly && slot != null) keep.remove(slot);
           // Explicit deletion takes precedence over either image field.
           if (device.containsKey('wallpaper') && device['wallpaper'] == null) {
             if (eligible) {

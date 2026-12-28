@@ -59,6 +59,17 @@ void main() {
     await tester.tap(edit);
     await tester.pumpAndSettle();
     expect(find.text('Clear'), findsOneWidget);
+    expect(find.text('B'), findsNWidgets(2));
+    expect(tester.widget<TextButton>(find.widgetWithText(TextButton, 'Save')).onPressed, isNull);
+    await tester.sendKeyEvent(LogicalKeyboardKey.backspace);
+    await tester.pumpAndSettle();
+    expect(find.text('Set a shortcut'), findsOneWidget);
+    expect(find.text('B'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('B'), findsOneWidget);
+    await tester.tap(edit);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(find.text('B'), findsOneWidget);
@@ -80,6 +91,7 @@ void main() {
       ),
     )));
 
+    final add = find.text('Add local shortcut');
     Future<void> record(Finder button, LogicalKeyboardKey key) async {
       await tester.tap(button);
       await tester.pumpAndSettle();
@@ -87,7 +99,7 @@ void main() {
       await tester.sendKeyEvent(key);
       await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
       await tester.pump();
-      await tester.tap(find.text('Save'));
+      await tester.tap(find.text(button == add ? 'Create' : 'Save'));
       await tester.pumpAndSettle();
     }
 
@@ -98,7 +110,6 @@ void main() {
                 widget is Row && widget.children.lastOrNull is TextButton)),
         matching: find.text('Edit'));
 
-    final add = find.text('Add local shortcut');
     await record(add, LogicalKeyboardKey.keyM);
     expect(find.text('No shortcuts configured'), findsNothing);
     expect(find.text('M'), findsOneWidget);
